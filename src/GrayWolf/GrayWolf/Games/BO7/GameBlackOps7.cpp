@@ -136,24 +136,6 @@ namespace
     };
     static_assert(sizeof(BO7XSurface) == 0xf0, "XSurface 0xf0");
 
-    // Material (0x78, 0x386e2d0): name hash 0, techset 0x20, the image index table 0x28 (u8 0x68
-    // records of 2 bytes: semantic, image index), the images 0x30 (u8 0x6d asset pointers by hash)
-    struct BO7XMaterial
-    {
-        uint64_t Hash;
-        uint8_t Pad8[0x20 - 8];
-        uint64_t TechsetPtr;
-        uint64_t ImageIndexPtr;
-        uint64_t ImageTablePtr;
-        uint8_t Pad38[0x67 - 0x38];
-        uint8_t SortKey;                // Games/IW/IwMaterialAlpha.h
-        uint8_t ImageIndexCount;
-        uint8_t Pad69[4];
-        uint8_t ImageCount;
-        uint8_t Pad6e[0x78 - 0x6e];
-    };
-    static_assert(sizeof(BO7XMaterial) == 0x78, "Material 0x78");
-
 #pragma pack(pop)
 
     // The game's image formats to DXGI (C2M BO7DXGIFormats)
@@ -205,7 +187,7 @@ std::string GameBlackOps7::BoneName(uint64_t Hash)
     return std::format("bone_{:x}", Hash);
 }
 
-std::unique_ptr<XModel_t> GameBlackOps7::ReadXModel(const CoDModel_t* Model)
+std::unique_ptr<XModel_t> GameBlackOps7::ReadXModel(const CoDModel_t* Model, const BO7MaterialLayout& Material)
 {
     const auto Data = Read<BO7XModel>(Model->AssetPointer);
     auto Asset = std::make_unique<XModel_t>(Data.NumLods);
@@ -266,8 +248,8 @@ std::unique_ptr<XModel_t> GameBlackOps7::ReadXModel(const CoDModel_t* Model)
             }
             for (int W = 0; W < 8; W++) Sub.WeightCounts[W] = Info.WeightCounts[W];
             Sub.MaterialIndex = -1;
-            const uint64_t Material = Handles != 0 ? Read<uint64_t>(Handles) : 0;
-            Ref.Materials.emplace_back(ReadXMaterial(Material));
+            const uint64_t Handle = Handles != 0 ? Read<uint64_t>(Handles) : 0;
+            Ref.Materials.emplace_back(ReadXMaterial(Handle, Material));
             Handles += Handles != 0 ? 8 : 0;
         }
     }
@@ -277,7 +259,7 @@ std::unique_ptr<XModel_t> GameBlackOps7::ReadXModel(const CoDModel_t* Model)
 thread_local GameReaders::ImagesElsewhereFn GameBlackOps7::ImagesElsewhere;
 thread_local std::function<bool(const std::string&, std::string&, int&)> GameBlackOps7::DetailsElsewhere;
 
-const XMaterial_t GameBlackOps7::ReadXMaterial(uint64_t MaterialPointer)
+const XMaterial_t GameBlackOps7::ReadXMaterial(uint64_t MaterialPointer, const BO7MaterialLayout& L)
 {
     if (MaterialPointer == 0 || !Mapped(MaterialPointer))
     {
@@ -293,18 +275,22 @@ const XMaterial_t GameBlackOps7::ReadXMaterial(uint64_t MaterialPointer)
         }
         return None;
     }
-    const auto Data = Read<BO7XMaterial>(MaterialPointer);
-    XMaterial_t Result(Data.ImageIndexCount);
-    Result.MaterialName = HashName("xmaterial", Data.Hash);
-    Result.SortKey = Data.SortKey;
-    if (Data.TechsetPtr != 0 && Mapped(Data.TechsetPtr))
-        Result.TechsetName = HashName("xtechset", Read<uint64_t>(Data.TechsetPtr));
-    for (uint32_t K = 0; K < Data.ImageIndexCount && Data.ImageIndexPtr != 0 && Data.ImageTablePtr != 0; K++)
+    // (the fields of BO7MaterialLayout: Black Ops 7's or Modern Warfare 4's)
+    const uint64_t M = MaterialPointer;
+    const uint8_t ImageIndexCount = Read<uint8_t>(M + L.SlotCount), ImageCount = Read<uint8_t>(M + L.ImageCount);
+    const uint64_t TechsetPtr = Read<uint64_t>(M + L.Techset), ImageIndexPtr = Read<uint64_t>(M + L.Slots),
+                   ImageTablePtr = Read<uint64_t>(M + L.Images);
+    XMaterial_t Result(ImageIndexCount);
+    Result.MaterialName = HashName("xmaterial", Read<uint64_t>(M));
+    Result.SortKey = Read<uint8_t>(M + L.SortKey);   // Games/IW/IwMaterialAlpha.h
+    if (TechsetPtr != 0 && Mapped(TechsetPtr))
+        Result.TechsetName = HashName("xtechset", Read<uint64_t>(TechsetPtr));
+    for (uint32_t K = 0; K < ImageIndexCount && ImageIndexPtr != 0 && ImageTablePtr != 0; K++)
     {
-        const uint8_t Semantic = Read<uint8_t>(Data.ImageIndexPtr + K * 2);
-        const uint8_t Index = Read<uint8_t>(Data.ImageIndexPtr + K * 2 + 1);
-        if (Index >= Data.ImageCount) continue;
-        const uint64_t Image = Read<uint64_t>(Data.ImageTablePtr + (uint64_t)Index * 8);
+        const uint8_t Semantic = Read<uint8_t>(ImageIndexPtr + K * 2);
+        const uint8_t Index = Read<uint8_t>(ImageIndexPtr + K * 2 + 1);
+        if (Index >= ImageCount) continue;
+        const uint64_t Image = Read<uint64_t>(ImageTablePtr + (uint64_t)Index * 8);
         // (an image no zone served holds: its hash, named when the caller looks materials up
         // elsewhere, as the zone holding it writes it)
         const bool Elsewhere = Image >> 63 && !Mapped(Image) && ImagesElsewhere;

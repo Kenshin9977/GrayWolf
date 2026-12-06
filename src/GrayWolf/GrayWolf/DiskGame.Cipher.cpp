@@ -6,6 +6,8 @@
 // zones' files), then the table in strings.cipher.txt's format. Made while the install index is
 // built (CipherHarvest: the zones it opens give their strings as it has them, the others are read
 // after it), else at the start of a run whose kinds read the strings (EnsureStringCipher).
+// Before any rebuild, the table published for the install's build (wolff::GetStringTable, by its
+// exe: CipherSource::Exe), kept when a sample of the zones' strings passes the hash check.
 
 #include "DiskGame.h"
 #include "ExportNaming.h"
@@ -19,11 +21,15 @@
 #include <Windows.h>
 #include <psapi.h>
 
+#include <wolff/StringTables.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -112,6 +118,7 @@ namespace
         std::string Key;
         fs::path File;
         std::string Once, OnceGiven;   // the install as found and as given (Rebuilt)
+        std::string Unpublished;       // why no published table stands for it (said when rebuilding)
     };
 
     // the installs whose table this process has (kept, rebuilt, or not makeable): not looked at again
@@ -129,17 +136,146 @@ namespace
         Rebuilt.insert(P.OnceGiven);
     }
 
+    // ------------------------------------------------------------------ the published table
+    // The table published for the install's build (wolff::GetStringTable, by the exe's size and PE
+    // timestamp), per install as found and as given: nullptr when there is none (or it failed
+    // its sample). Once per process and install.
+    struct Published
+    {
+        std::shared_ptr<const StringCipher::Table> Table;
+        std::string Why;   // none: why
+    };
+    std::mutex FetchLock;
+    std::map<std::string, Published> FetchedFor;
+
+    std::string NoTable(const std::string& Why) { return "no string cipher table for this build" + (Why.empty() ? std::string() : " (" + Why + ")"); }
+
+    // The exe naming the build: CipherSource::Exe under the install, or under the folder above it
+    fs::path ExeOf(const CipherSource& Src, const std::string& Install, const std::string& Given)
+    {
+        std::error_code Ec;
+        for (const fs::path& Dir : { fs::path(Install), fs::path(Given), fs::path(Install).parent_path(), fs::path(Given).parent_path() })
+            if (!Dir.empty() && fs::is_regular_file(Dir / Src.Exe, Ec)) return Dir / Src.Exe;
+        return {};
+    }
+
+    // Whether T decrypts a sample of the plan's encrypted strings (script strings, and the localized
+    // texts of the language's zones) to texts their hash (b1) agrees with: up to 24 zones (spread
+    // over the sizes of the files up to 64 MB: many small zones hold no script string; where the size
+    // is not known, a CASC install's, the language's zones first, then in order), 256 plain-ASCII
+    // texts; 90 % of them must pass (an exact table: 99 % of the whole install's, a table of another
+    // build: under 1 %)
+    bool SampleChecks(const IDiskGame& Game, const ExportOptions& Options, const Plan& P, const StringCipher::Table* T, std::string& Why)
+    {
+        if (!P.Src->Strings)
+        {
+            Why = "no zone strings to check it on";
+            return false;
+        }
+        constexpr size_t Picks = 24;
+        std::vector<std::pair<uintmax_t, size_t>> Sized;   // (size, zone)
+        std::vector<size_t> Unsized, Order;
+        for (size_t Z = 0; Z < P.Zones.size(); Z++)
+        {
+            std::error_code Ec;
+            const uintmax_t Size = fs::file_size(fs::path(P.Install) / P.Zones[Z].first, Ec);
+            if (Ec) Unsized.push_back(Z);
+            else if (Size <= (64u << 20)) Sized.push_back({ Size, Z });
+        }
+        std::sort(Sized.begin(), Sized.end());
+        for (size_t K = 0; K < Picks && K < Sized.size(); K++) Order.push_back(Sized[Sized.size() <= Picks ? K : (2 * K + 1) * Sized.size() / (2 * Picks)].second);
+        std::stable_partition(Unsized.begin(), Unsized.end(), [&](size_t Z) { return P.Zones[Z].second; });
+        Order.insert(Order.end(), Unsized.begin(), Unsized.end());
+        size_t Checked = 0, Passed = 0, Zones = 0;
+        for (size_t K = 0; K < Order.size() && Zones < Picks && Checked < 256; K++)
+        {
+            const std::string& Name = P.Zones[Order[K]].first;
+            std::vector<std::string> Paths;
+            std::string Error;
+            ZoneBytes Bytes;
+            if (!Game.ResolveZones(P.Install, { Name }, Options, Paths, Error) || Paths.empty() || !FastFile::Decompress(Paths.front(), Bytes, Error))
+                continue;
+            Zones++;
+            std::vector<std::string> S, L;
+            P.Src->Strings(Name, ByteView(Bytes), P.Zones[Order[K]].second, S, L);
+            S.insert(S.end(), L.begin(), L.end());
+            for (const auto& Raw : S)
+            {
+                if (!CipherFit::Encrypted(Raw)) continue;
+                std::string Text;
+                const bool Got = StringCipher::Decrypt(T, Raw, Text);
+                // (the hash is of the lower-cased text: an accented letter is not lowered as the game does)
+                if (Got && std::any_of(Text.begin(), Text.end(), [](char C) { return (uint8_t)C >= 0x80; })) continue;
+                Checked++;
+                Passed += Got && StringCipher::HashChecks(Raw, Text);
+            }
+        }
+        Why = std::to_string(Passed) + " of " + std::to_string(Checked) + " sample strings of " + std::to_string(Zones) + " zones pass the hash check";
+        return Checked >= 16 && Passed * 10 >= Checked * 9;
+    }
+
+    // The published table for the plan's install, kept for it (FetchedFor) and given to
+    // StringCipher::Load; nullptr when none fits. GRAYWOLF_NO_STRING_CIPHER=1: none (the regress's
+    // checks of a user without a table, offline).
+    std::shared_ptr<const StringCipher::Table> Fetch(const IDiskGame& Game, const ExportOptions& Options, const Plan& P, const std::string& Given,
+                                                     std::map<std::string, size_t>* Counters, std::string& Why)
+    {
+        if (P.Src->Exe == nullptr || Env("GRAYWOLF_NO_STRING_CIPHER")) return nullptr;
+        const fs::path Exe = ExeOf(*P.Src, P.Install, Given);
+        if (Exe.empty())
+        {
+            Why = std::string("no ") + P.Src->Exe + " in the install";
+            return nullptr;
+        }
+        std::string Text, Error;
+        if (!wolff::GetStringTable(wolff::DefaultContext(), P.Src->Profile, Exe, Text, Error))
+        {
+            Why = Error;
+            return nullptr;
+        }
+        auto T = StringCipher::ReadText(Text, std::string(P.Src->Profile) + "'s published table", Error);
+        if (T == nullptr)
+        {
+            Why = Error;
+            return nullptr;
+        }
+        if (P.Src->HashChecked && !SampleChecks(Game, Options, P, T.get(), Why))
+        {
+            Why = "the published table does not fit this install: " + Why;
+            if (Counters) (*Counters)["cipher_published_refused"]++;
+            return nullptr;
+        }
+        if (Counters) (*Counters)["cipher_published"]++;
+        return T;
+    }
+
     // The plan of Game's cipher for the install Given; false with nothing to do (no cipher, the
-    // profile's own table, done already in this process: Error empty) or none possible (Error)
-    bool MakePlan(const IDiskGame& Game, const ExportOptions& Options, const std::string& Given, Plan& P, std::string& Error)
+    // profile's own table, the table published for the build, done already in this process: Error
+    // empty) or none possible (Error)
+    bool MakePlan(const IDiskGame& Game, const ExportOptions& Options, const std::string& Given, Plan& P, std::string& Error,
+                  std::map<std::string, size_t>* Counters = nullptr)
     {
         P.Src = Game.CipherStrings();
-        if (P.Src == nullptr || Given.empty() || Env("GRAYWOLF_NO_ZONE_CIPHER")) return false;
+        if (P.Src == nullptr || Given.empty()) return false;
         const auto* Profile = ExportWriters::ZoneProfile(P.Src->Profile, Error);
         if (Profile == nullptr) return false;
         P.Dir = Profile->Profile.Dir;
         if (StringCipher::HasOwn(P.Dir)) return false;   // the exe-made table wins
         P.OnceGiven = Lower(P.Dir) + "|" + Lower(fs::absolute(Given).string());
+        {
+            // the table published for this install, when it was looked for already
+            const std::lock_guard<std::mutex> G(FetchLock);
+            if (const auto It = FetchedFor.find(P.OnceGiven); It != FetchedFor.end())
+            {
+                StringCipher::UseFetched(P.Dir, It->second.Table);
+                if (It->second.Table) return false;
+                if (!P.Src->Rebuilds)
+                {
+                    Error = NoTable(It->second.Why);
+                    return false;
+                }
+            }
+        }
         if (RebuiltAlready(P.OnceGiven)) return false;
         // a zone's folder given as the install (MWIII's cod23 when no --install names it): the one above
         P.Install = Given;
@@ -169,6 +305,28 @@ namespace
             Error = "no zone to rebuild the string cipher from";
             return false;
         }
+        // the table published for the install's build, when one fits it
+        if (P.Src->Exe != nullptr)
+        {
+            const std::lock_guard<std::mutex> G(FetchLock);
+            auto It = FetchedFor.find(P.Once);
+            if (It == FetchedFor.end())
+            {
+                Published F;
+                F.Table = Fetch(Game, Options, P, Given, Counters, F.Why);
+                It = FetchedFor.emplace(P.Once, std::move(F)).first;
+            }
+            FetchedFor[P.OnceGiven] = It->second;
+            StringCipher::UseFetched(P.Dir, It->second.Table);
+            if (It->second.Table) return false;
+            P.Unpublished = It->second.Why;
+        }
+        if (!P.Src->Rebuilds)
+        {
+            Error = NoTable(P.Unpublished);
+            return false;
+        }
+        if (Env("GRAYWOLF_NO_ZONE_CIPHER")) return false;
         std::vector<std::string> Listed;
         for (size_t Z = 0; Z < P.Zones.size(); Z++)
         {
@@ -331,13 +489,15 @@ namespace
 }
 
 std::unique_ptr<CipherHarvest> CipherHarvest::Begin(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install,
-                                                    std::map<std::string, size_t>* Counters)
+                                                    std::map<std::string, size_t>* Counters, const CipherProgress* Progress)
 {
     auto S = std::make_unique<State>();
     std::string Error;
-    if (!MakePlan(Game, Options, Install, S->P, Error)) return nullptr;
+    if (!MakePlan(Game, Options, Install, S->P, Error, Counters)) return nullptr;
     if (UseKept(S->P))
     {
+        if (Progress && Progress->Log && !S->P.Unpublished.empty())
+            Progress->Log("string cipher: no published table for this build (" + S->P.Unpublished + "); the one rebuilt earlier from the zones is read");
         if (Counters) (*Counters)["cipher_rebuilt_kept"]++;
         return nullptr;
     }
@@ -379,6 +539,7 @@ bool CipherHarvest::Finish(const IDiskGame& Game, const ExportOptions& Options, 
     const auto Start = std::chrono::steady_clock::now();
     size_t Left = 0;
     for (const char R : S->Read) Left += !R;
+    if (!P.Unpublished.empty()) Log("string cipher: no published table for this build (" + P.Unpublished + ")");
     Log("rebuilding the string cipher from the install's zones, once for this install: " + std::to_string(P.Zones.size()) + " zones" +
         (S->Riding ? " (" + std::to_string(S->Riding) + " read by the install index, " + std::to_string(Left) + " to read)" : std::string()) +
         "; later runs read it, made again only when the game's files change");
@@ -528,7 +689,7 @@ bool EnsureStringCipher(const IDiskGame& Game, const ExportOptions& Options, con
                         std::map<std::string, size_t>& Counters, std::string& Error)
 {
     Error.clear();
-    auto H = CipherHarvest::Begin(Game, Options, Given, &Counters);
+    auto H = CipherHarvest::Begin(Game, Options, Given, &Counters, &Progress);
     if (H == nullptr)
     {
         // (nothing to do, or a plan that could not be made: said)

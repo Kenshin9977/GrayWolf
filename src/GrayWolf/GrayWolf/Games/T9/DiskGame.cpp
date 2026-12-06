@@ -28,12 +28,18 @@
 #include "ZonekitZone.h"
 #include "WraithNameIndex.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <functional>
+#include <map>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <unordered_map>
 
 uint32_t GetFrameRate(uint8_t Index);   // GameBlackOpsCW.cpp's: a sound_asset's rate index in Hz
@@ -198,6 +204,8 @@ namespace
                                             return true;
                                         } } });
             });
+            // the weapon camos (weaponcamo, camo table, camo items, localized names): ExportCamos below
+            Exports(Kind::Camo, [this](const Context& C, Totals& T) { ExportCamos(C, T); });
             Exports(Kind::Data, [this](const Context& C, Totals& T) {
                 ExportStringTables(C, T, "stringtable", [this](int64_t Pos, uint32_t& Columns, uint32_t& Rows, std::vector<std::string>& Cells) {
                     return TypedCells(Pos, Columns, Rows, Cells);
@@ -416,6 +424,57 @@ namespace
             return Name.empty();
         }
 
+
+        // The camo kind (ColdWarZone::ExportCamos): one JSON per camo the zone's weaponcamo assets
+        // hold, its images by the image kind; the install index lists them (DefinesAt)
+        void ExportCamos(const Context& C, Totals& T);
+        // what the zone says of its camos (ReadCamos): camo number -> its camo materials (each one's
+        // position, the weapon families using it), its item's fields, its name, the localize hashes
+        // of its display name and group name (0 for none)
+        struct CamoUse
+        {
+            int64_t Pos = -1;
+            std::set<uint64_t> Families;
+        };
+        struct CamoFacts
+        {
+            uint32_t Number = 0;
+            uint64_t Bundle = 0;   // its item's scriptbundle hash, 0 for none
+            std::map<std::string, CamoUse> Materials;
+            std::set<uint64_t> Families;
+            nlohmann::ordered_json Item;
+            std::string Name;      // the item's name, else camo_<n>: what the index lists
+            uint64_t DisplayName = 0, GroupName = 0;
+        };
+        // (read once)
+        const std::vector<CamoFacts>& ReadCamos() const;
+        mutable std::optional<std::vector<CamoFacts>> CamosRead;
+        mutable std::mutex CamosLock;
+
+    public:
+        // the game and options it was opened with (ColdWarGame::Open): the install index its camos'
+        // display names are read from
+        const DiskGame::IDiskGame* Owner = nullptr;
+        DiskGame::ExportOptions Options;
+
+    protected:
+        // its camos' display names and group names, in the language zones of it and core_common
+        // (fr_core_common, the install index's labels)
+        void Labels(std::vector<LabelAsk>& Out) const override
+        {
+            const std::string Stem = fs::path(Name()).stem().string();
+            for (const auto& K : ReadCamos())
+                for (const auto& [H, Role] : { std::pair<uint64_t, const char*>{ K.DisplayName, "name" }, { K.GroupName, "group" } })
+                {
+                    if (H == 0) continue;
+                    // the key as LocalizeEntry names it: its name when known, else localize_<hash>
+                    std::vector<std::string> Keys{ std::format("localize_{:x}", (unsigned long long)H) };
+                    if (const std::string Key = HashName(H); !Key.empty()) Keys.insert(Keys.begin(), Key);
+                    Out.push_back({ { Kind::Camo, K.Name }, Role, std::move(Keys), { Stem, "core_common" } });
+                }
+        }
+
+    protected:
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
         // the entitylist as the map_ents text ("" without one), a brush entity naming its brush model ("*N")
         std::string EntityString();
@@ -560,15 +619,20 @@ namespace
         }
 
         // with the images it holds (the install index then finds a map's textures in the zone
-        // defining them)
+        // defining them) and its camos (ReadCamos: camo_mastery_mp_gold; their display names are
+        // the index's labels, Labels)
         void DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const override
         {
             ZonekitZone::DefinesAt(Out);
             for (const auto& I : Walk().Instances)
                 if (OwnerIs(I, "image") && At<uint8_t>(Image(), I.Pos + offsetof(BOCWGfxImage, GfxMipMaps)) != 0)
                     Out.push_back({ { Kind::Image, AssetName(Kind::Image, I.Pos) }, I.Pos });
+            std::set<std::string> Seen;
+            for (const auto& K : ReadCamos())   // no resume point (-1): a camo asked reads the zone whole
+                if (Seen.insert(ExportNaming::Lower(K.Name)).second) Out.push_back({ { Kind::Camo, K.Name }, -1 });
         }
-        // (+sounds2: its sounds listed and weighed from their headers, TellSoundHeaders, in every zone)
+        // (+sounds2: its sounds listed and weighed from their headers, TellSoundHeaders, in every
+        // zone; its camos: ZonekitZone::IndexKey's)
         std::string IndexKey() const override { return ZonekitZone::IndexKey() + "+images1+anims1+sounds2"; }
 
         // The array an instance read inline (an ARRAY row the walk does not link): its read of
@@ -725,6 +789,203 @@ namespace
             Scene.StaticInstances.push_back(In);
             Models.emplace(In.Model, Found->second);
         }
+    }
+
+    // Cold War's camos (graywolf-tools docs/games/T9.md, Camos): camo n is entry n - 1 of each
+    // weaponcamo (0x20 {hash, u64 count 8, entries 0x10: -1 inline after it, 0x20 each {base
+    // materials 0, images 8, records 0x10 of 0x40 {camo material 0}, u16 count 0x18}}); the camo
+    // table (stringtable rows {id, "camo", item bundle hash}) names its item, a scriptbundle {name,
+    // image (menu swatch), #b1337846 display name, #09801ce6 group name: localized hashes, their
+    // texts in the language's zones, the install index's labels}.
+    const std::vector<ColdWarZone::CamoFacts>& ColdWarZone::ReadCamos() const
+    {
+        const std::lock_guard<std::mutex> G(CamosLock);
+        if (CamosRead) return *CamosRead;
+        auto& Out = CamosRead.emplace();
+        using Json = nlohmann::ordered_json;
+        const auto& Img = Image();
+        const int64_t Size = (int64_t)Img.size();
+        std::string CipherError;
+        const bool Cipher = CipherTable(CipherError);
+        const auto& W = Walk();
+
+        // the camos the weaponcamo assets hold: number -> its materials and the weapon families using them
+        std::map<uint32_t, CamoFacts> All;
+        for (const auto& I : W.Instances)
+        {
+            if (I.Parent >= 0 || !OwnerIs(I, "weaponcamo") || At<int64_t>(Img, I.Pos + 0x10) != -1) continue;
+            const uint64_t Count = At<uint64_t>(Img, I.Pos + 8), Family = At<uint64_t>(Img, I.Pos) & HashMask;
+            if (Count == 0 || Count > 4096 || I.Pos + 0x20 + (int64_t)Count * 0x20 > std::min(I.End, Size)) continue;
+            for (uint64_t E = 0; E < Count; E++)
+            {
+                const int64_t Entry = I.Pos + 0x20 + (int64_t)E * 0x20;
+                const uint16_t N = At<uint16_t>(Img, Entry + 0x18);
+                const int64_t Records = Off(PointerAt(Entry + 0x10));
+                if (N == 0 || Records < 0 || Records + (int64_t)N * 0x40 > Size) continue;
+                for (uint16_t Q = 0; Q < N; Q++)
+                {
+                    const int64_t M = Off(PointerAt(Records + (int64_t)Q * 0x40));
+                    if (M < 0) continue;
+                    auto& K = All[(uint32_t)E + 1];
+                    auto& U = K.Materials[NamedAsset("material", M)];
+                    U.Pos = M;
+                    U.Families.insert(Family);
+                    K.Families.insert(Family);
+                }
+            }
+        }
+        if (All.empty()) return Out;
+
+        // the camo table: camo number -> its item's bundle hash
+        for (const auto& I : W.Instances)
+        {
+            if (I.Parent >= 0 || !OwnerIs(I, "stringtable")) continue;
+            const uint32_t Cols = At<uint32_t>(Img, I.Pos + 8), Rows = At<uint32_t>(Img, I.Pos + 0xc);
+            const int64_t Cells = Off(PointerAt(I.Pos + 0x18));
+            if (Cols < 3 || Rows == 0 || Cells < 0 || Cells + (int64_t)Cols * Rows * 0x10 > Size) continue;
+            for (uint32_t Row = 0; Row < Rows; Row++)
+            {
+                const int64_t Cell = Cells + (int64_t)Row * Cols * 0x10;
+                const auto Type = [&](int K) { return At<uint8_t>(Img, Cell + K * 0x10 + 0xc); };
+                if (Type(0) != 4 || Type(2) != 2 || (Type(1) >= 2 && Type(1) <= 8)) continue;
+                const auto It = All.find(At<uint32_t>(Img, Cell));
+                if (It == All.end() || It->second.Bundle != 0) continue;
+                std::string Text;
+                const std::string Raw = TextAt(Cell + 0x10);
+                if (!(Cipher && ColdWar::DecryptString(Raw, Text))) Text = Raw;
+                if (Text == "camo") It->second.Bundle = At<uint64_t>(Img, Cell + 0x20) & HashMask;
+            }
+        }
+
+        // the camo items: the zone's scriptbundles by name hash, their fields
+        std::unordered_map<uint64_t, const ZoneTables::ZoneResult::Instance*> Bundles;
+        for (const auto& I : W.Instances)
+            if (I.Parent < 0 && OwnerIs(I, "scriptbundle")) Bundles.emplace(At<uint64_t>(Img, I.Pos) & HashMask, &I);
+        const std::vector<std::string> Own = SlotsRead ? std::vector<std::string>() : const_cast<ColdWarZone*>(this)->ZoneStrings(Zone());
+        const std::vector<std::string>& Strings = SlotsRead ? Slots : Own;
+        const Treyarch::BundleZone Z{ &Img, [this](uint64_t A) { return Off(A); },
+                                      [&Strings](uint32_t I) { return I < Strings.size() ? Strings[I] : std::string(); },
+                                      [this](uint64_t H) { return HashName(H); }, HashMask };
+        for (auto& [Number, K] : All)
+        {
+            K.Number = Number;
+            if (const auto It = Bundles.find(K.Bundle); K.Bundle != 0 && It != Bundles.end())
+            {
+                std::vector<std::pair<int64_t, int64_t>> Reads;
+                for (uint32_t Rd = It->second->FirstRead; Rd < It->second->EndRead && Rd < W.Reads.size() && Rd < W.ReadPos.size(); Rd++)
+                    if (W.ReadPos[Rd] >= 0) Reads.emplace_back(W.ReadPos[Rd], W.Reads[Rd]);
+                std::string Folder, Text;
+                if (Treyarch::ReadScriptBundle(Z, Treyarch::BundleLayout::ColdWar, It->second->Pos, Reads, Folder, Text) && !Text.empty())
+                    if (Json B = Json::parse(Text, nullptr, false); B.is_object() && B.contains("fields") && B["fields"].is_object())
+                        K.Item = std::move(B["fields"]);
+            }
+            if (K.Item.is_object() && K.Item.contains("name") && K.Item["name"].is_string()) K.Name = K.Item["name"].get<std::string>();
+            if (K.Name.empty()) K.Name = std::format("camo_{}", Number);
+            // the camo's display name (the item's #b1337846) and its group's (#09801ce6): localized
+            // hashes, their texts the index's (Labels)
+            for (const auto& [Field, As] : { std::pair<const char*, const char*>{ "#b1337846", "display_name" }, { "#09801ce6", "group_name" } })
+            {
+                if (!K.Item.is_object() || !K.Item.contains(Field) || !K.Item[Field].is_string()) continue;
+                const std::string V = K.Item[Field].get<std::string>();
+                if (V.rfind("localized#", 0) != 0) continue;
+                const uint64_t H = std::strtoull(V.c_str() + 10, nullptr, 16) & HashMask;
+                K.Item[std::string(As) + "_key"] = std::format("localize_{:x}", (unsigned long long)H);
+                (std::string(As) == "display_name" ? K.DisplayName : K.GroupName) = H;
+            }
+            Out.push_back(std::move(K));
+        }
+        return Out;
+    }
+
+    // Each camo: camos/<item name>.json and the images of its materials (material 0x158: records
+    // 0x30 of 0x18 {image 0, semantic u32 8}, u8 count 0x148) and its swatch; its display name and
+    // group name as the install index kept them (Labels)
+    void ColdWarZone::ExportCamos(const Context& C, Totals& T)
+    {
+        using Json = nlohmann::ordered_json;
+        auto& Kt = T.Kinds[Kind::Camo];
+        const auto& Img = Image();
+        const int64_t Size = (int64_t)Img.size();
+        std::vector<CamoFacts> Found;
+        std::set<std::string> Seen;
+        for (const auto& K : ReadCamos())
+            if (C.Wants(Kind::Camo, K.Name) && Seen.insert(ExportNaming::Lower(K.Name)).second) Found.push_back(K);
+        if (Found.empty()) return;
+        const auto Index = Owner != nullptr && !Options.Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Options.Install) : nullptr;
+
+        const fs::path Dir = C.KindDir(Kind::Camo);
+        std::set<std::string> Images;
+        for (size_t N = 0; N < Found.size(); N++)
+        {
+            auto& K = Found[N];
+            if (!C.Advance(N, Found.size(), K.Name)) break;
+            Kt.Seen++;
+            Json J;
+            J["name"] = K.Name;
+            J["id"] = K.Number;
+            J["zone"] = Name();
+            if (K.Bundle != 0) J["item_bundle"] = std::format("{:x}", (unsigned long long)K.Bundle);
+            for (const auto& [F, Role] : { std::pair<const char*, const char*>{ "display_name", "name" }, { "group_name", "group" } })
+            {
+                if (const std::string L = Index ? Index->Label({ Kind::Camo, K.Name }, Role) : std::string(); !L.empty()) J[F] = L;
+                const std::string Key = std::string(F) + "_key";
+                if (K.Item.is_object() && K.Item.contains(Key))
+                {
+                    J[Key] = K.Item[Key];
+                    K.Item.erase(Key);
+                }
+            }
+            J["weapon_families"] = K.Families.size();
+            // each camo material's images, slot by slot
+            Json Slots = Json::array(), Mats = Json::array();
+            for (const auto& [Material, U] : K.Materials)
+            {
+                Json M;
+                M["material"] = Material;
+                M["weapon_families"] = U.Families.size();
+                Mats.push_back(std::move(M));
+                const uint8_t Count = At<uint8_t>(Img, U.Pos + 0x148);
+                const int64_t Records = Off(PointerAt(U.Pos + 0x30));
+                for (uint8_t Q = 0; Records >= 0 && Q < Count && Records + (Q + 1) * 0x18 <= Size; Q++)
+                {
+                    const int64_t Here = Off(PointerAt(Records + Q * 0x18));
+                    if (Here < 0 || Here + (int64_t)sizeof(BOCWGfxImage) > Size) continue;
+                    const auto G = At<BOCWGfxImage>(Img, Here);
+                    Json S;
+                    S["material"] = Material;
+                    S["slot"] = Q;
+                    S["semantic"] = std::format("{:08x}", At<uint32_t>(Img, Records + Q * 0x18 + 8));
+                    S["image"] = AssetName(Kind::Image, Here);
+                    S["image_id"] = std::format("{:016x}", (unsigned long long)(At<uint64_t>(Img, Here) & HashMask));
+                    S["width"] = G.LoadedMipWidth;
+                    S["height"] = G.LoadedMipHeight;
+                    S["format"] = G.ImageFormat;
+                    S["where"] = G.GfxMipMaps != 0 ? "zone" : "named";
+                    Images.insert(S["image"].get<std::string>());
+                    Slots.push_back(std::move(S));
+                }
+            }
+            J["materials"] = std::move(Mats);
+            J["images"] = std::move(Slots);
+            if (K.Item.is_object())
+            {
+                // its menu swatch (image#menu_camo_..._pattern) written too
+                if (K.Item.contains("image") && K.Item["image"].is_string() && K.Item["image"].get<std::string>().rfind("image#", 0) == 0)
+                {
+                    J["icon"] = K.Item["image"].get<std::string>().substr(6);
+                    Images.insert(J["icon"].get<std::string>());
+                }
+                J["item"] = K.Item;
+            }
+            const std::string Text = J.dump(1, '\t', false, nlohmann::json::error_handler_t::replace) + "\n";
+            if (ExportWriters::WriteBytes(Dir / (ExportNaming::SafeFileName(K.Name) + ".json"), reinterpret_cast<const uint8_t*>(Text.data()), Text.size()))
+                Kt.Written++;
+            else T.Fail(Name(), Kind::Camo, K.Name, "write failed");
+        }
+        C.Advance(Found.size(), Found.size());
+        Counter("camo_images") += Images.size();
+        // their images, as a material's: this zone's, the others from the zones that define them
+        ExportMaterialImages(std::move(Images), C, T);
     }
 
     std::string ColdWarZone::EntityString()
@@ -932,6 +1193,14 @@ namespace
         // fast file (from the cache ResolveZones, serialized, pulled it into) and is walked; its
         // fixups, weights and its sounds' dry run (under the package lock too) hold the session lock
         bool IndexInParallel() const override { return true; }
+        // the zones holding weaponcamo (core_common 121 camos, core_frontend, zm_common and the zombies
+        // maps' zm_<map>), which an index of before them reads again
+        bool IndexRereads(Kind K, const std::string& Zone) const override
+        {
+            if (K != Kind::Camo) return true;
+            const std::string S = ExportNaming::Lower(std::filesystem::path(Zone).stem().string());
+            return S == "core_common" || S == "core_frontend" || (S.rfind("zm_", 0) == 0 && S.find('_', 3) == std::string::npos);
+        }
         bool IndexWeighsSounds() const override { return true; }
 
         // each picked fast file pulled from CASC (with its .fd patch) into the cache
@@ -952,6 +1221,7 @@ namespace
             }
             auto Zone = std::make_unique<ColdWarZone>(Path);
             Zone->ServesPackages(std::move(Packages));
+            Zone->Owner = this, Zone->Options = Options;   // (the index its camos' labels are read from)
             if (!Zone->Open(Error)) return nullptr;
             return Zone;
         }
@@ -963,6 +1233,7 @@ namespace
             static const DiskGame::CipherSource Source = [] {
                 DiskGame::CipherSource S;
                 S.Profile = "t9";
+                S.Exe = "BlackOpsColdWar.exe";
                 S.HashChecked = false;
                 S.Strings = [](const std::string&, ByteView Z, bool, std::vector<std::string>& Script, std::vector<std::string>&) {
                     if (Z.size() < 0x28) return;

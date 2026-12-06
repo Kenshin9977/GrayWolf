@@ -7,6 +7,7 @@
 
 #include "DiskGame.h"
 #include "Games/BO7/BO7Family.h"
+#include "Games/MW4/GameMW4.h"
 #include "Games/MW4/VfxLayout.h"
 #include "Games/MW4/WeaponStats.h"
 #include "Games/IW/IwctxReaders.h"
@@ -28,6 +29,8 @@ namespace
         // (the index lists Black Ops 7's parts: xmodelsurfs, xmodel, material, image; parts1 had
         // the xmodelsurfs alone)
         S.IndexSuffix = "+parts2";
+        // material: 0x70 since the 2026-12-04 update (GameMW4::Material, Black Ops 7's fields 8 bytes earlier)
+        S.Material = GameMW4::Material;
         // soundbank (0x48, 0x1d24830): aliases 0x20, u32 count 0x38 (Black Ops 7: 0x34); an alias
         // (0x48, 0x1c5b5b0) as Black Ops 7's
         S.SoundLinks = { 0x20, 0x38, 0x48, 0x18, 0x10, 0x34, 0x30, 0x20 };
@@ -58,11 +61,17 @@ namespace
         // map_spawn_points (0x18, 0x2070b70): the list map_ents had, inline at 8 (u16 count, 0x48
         // records at 0x10, the record's table 0x20c7500 as Black Ops 7's)
         S.SpawnPoints = 8;
-        // scriptable (0xe8): its models u32 0xc4, xmodel pointers 0xc8 (Black Ops 7: 0xb4, 0xb8)
-        S.ScriptableSize = 0xe8, S.ScriptableModelCount = 0xc4, S.ScriptableModels = 0xc8;
-        // perk (0xd0, 0x20905b0): its settings table at 8 (Black Ops 7's), two impulsemotions at 0x60
-        // and 0x78 (the perks kind, Games/BO7/Perks.h)
-        S.PerkAssets = { { "impulsemotion", 0x60 }, { "impulsemotion_2", 0x78 } };
+        // scriptable (0xe0 since the 2026-12-04 update, 0xe8 before): its models u32 0xbc, xmodel
+        // pointers 0xc0 (November 0xc4, 0xc8; Black Ops 7: 0xb4, 0xb8)
+        S.ScriptableSize = 0xe0, S.ScriptableModelCount = 0xbc, S.ScriptableModels = 0xc0;
+        // perk (0xe8 since the 2026-12-04 update, 0xd0 before): its settings table at 8 (Black Ops
+        // 7's), two impulsemotions at 0x60 and 0x90 (November 0x78; the perks kind, Games/BO7/Perks.h)
+        S.PerkAssets = { { "impulsemotion", 0x60 }, { "impulsemotion_2", 0x90 } };
+        // character (0xf0 since the update, 0xe8 before): body, head and archetype script strings
+        // 0x68, 0x74, 0x8c (November 0x68, 0x70, 0x88: the same values in ingame_mp's characters)
+        S.CharacterStrings = { 0x68, 0x74, 0x8c };
+        // camo (0x510 since the update): image slots 8 to 0x128, its materialanimation 0x138
+        S.CamoImagesTo = 0x130, S.CamoAssets = { { "materialanimation", 0x138 } };
         S.Terrain = &IwTerrain::ModernWarfare4;
         // col_map (0x2220, 0x2122860): its shape list's size u32 0xe8 (Black Ops 7: 0xd8)
         S.ClipShapeListSize = 0xe8;
@@ -87,6 +96,14 @@ namespace
             // its live readers "MW4SP" (Games/MW4/LiveGame.cpp): the anim header is Black Ops 7's
             S.Id = "mw4sp", S.Title = "Call of Duty: Modern Warfare 4 (campaign)", S.Engine = "MW4SP", S.LiveGame = "MW4SP";
             S.Profile = "mw4sp", S.Folder = "sp26";
+            // material, character and camo: Black Ops 7's (the campaign's tables, its own exe; the
+            // multiplayer's moved with its 2026-12-04 update)
+            {
+                const BO7Family::Spec Base;
+                S.Material = Base.Material, S.CharacterStrings = Base.CharacterStrings;
+                S.CamoImagesTo = Base.CamoImagesTo, S.CamoAssets = Base.CamoAssets;
+                S.VfxLayout = &MW4::CampaignVfxLayout;
+            }
             // a level loads after code_pre_gfx, code_post_gfx, global, global_sp, ingame and ingame_sp
             // (sp26 has no _mp zone); the campaign's anim sets and characters are in global_sp and ingame_sp
             S.LevelZones = { "code_pre_gfx", "code_post_gfx", "global", "global_sp", "ingame", "ingame_sp" };

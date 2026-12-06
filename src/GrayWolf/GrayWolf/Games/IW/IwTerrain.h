@@ -81,11 +81,14 @@ namespace IwTerrain
 
     // The grid's resolution: every sample of the finest grid the tiles give unless its quads exceed
     // MaxDrawnQuads (then every 2nd, 4th... sample), in meshes of at most MaxMeshQuads (Cold War's
-    // Terrain.h budget per mesh)
+    // Terrain.h budget per mesh); where the grid is coarser than the game's lattice (a finest
+    // node's 33 x 33 points), the play's tiles at the lattice from the finest level, within
+    // MaxRefinedQuads
     struct Options
     {
         uint32_t MaxDrawnQuads = 1u << 20;
         uint32_t MaxMeshQuads = 1u << 18;
+        uint32_t MaxRefinedQuads = 1u << 18;
     };
 
     // The terrain material's layers (Read's textures: semantic LayerSemantic + layer * 4 + 0 colour,

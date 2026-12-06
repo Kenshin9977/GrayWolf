@@ -355,7 +355,7 @@ namespace
         if (!ReadOptions(*Game, Options, O, Error) || !ParseKinds(Options.Type, Kinds, Error)) return Fail(Error);
         if (O.Install.empty()) O.Install = Install;
         // the kept index whatever its tables (what the panel counts with), else built
-        auto Ix = ZoneIndex::Kept(*Game, O, Install);
+        auto Ix = ZoneIndex::Kept(*Game, O, Install, true);
         if (!Ix) Ix = ZoneIndex::Build(*Game, O, Install, nullptr, nullptr, Error);
         if (!Ix) return Fail(Error);
         std::vector<size_t> Picked;
@@ -434,7 +434,8 @@ namespace
 
     // disk-where <install> --game <id> --names a,b [--type kinds]: the zones the install index
     // (ZoneIndex, the kept file, else built) says define each asset, the smallest zone first; with
-    // --name-filter instead, every indexed asset whose name holds one of its substrings
+    // --name-filter instead, every indexed asset whose name or display name (ZoneIndex::Label: a
+    // camo's "Rosette") holds one of its substrings
     int RunDiskWhere(const CliOptions& Options, const std::string& Install)
     {
         const auto Fail = [&](const std::string& Why) {
@@ -452,7 +453,7 @@ namespace
         const std::vector<std::string> Names = SplitNameFilter(Options.WhereNames), Parts = SplitNameFilter(Options.NameFilter);
         if (Names.empty() && Parts.empty()) return Fail("no --names and no --name-filter");
         // the kept index whatever its tables (as disk-estimate), else built
-        auto Ix = ZoneIndex::Kept(*Game, O, Install);
+        auto Ix = ZoneIndex::Kept(*Game, O, Install, true);
         if (!Ix) Ix = ZoneIndex::Build(*Game, O, Install, nullptr, nullptr, Error);
         if (!Ix) return Fail(Error);
         // each asset asked for: its zones (an asset defined in several zones: each)
@@ -463,7 +464,8 @@ namespace
                 if (!Kinds.empty() && !Kinds.count(A.K)) continue;
                 const std::string N = ExportNaming::Lower(A.Name);
                 bool Wanted = std::find(Names.begin(), Names.end(), N) != Names.end();
-                for (size_t P = 0; !Wanted && P < Parts.size(); P++) Wanted = N.find(Parts[P]) != std::string::npos;
+                const std::string Shown = Ix->Labelled() && !Parts.empty() ? ExportNaming::Lower(Ix->Shown(A)) : N;
+                for (size_t P = 0; !Wanted && P < Parts.size(); P++) Wanted = Shown.find(Parts[P]) != std::string::npos;
                 if (Wanted) Found[A].push_back(Z);
             }
         std::string Lines;
@@ -474,13 +476,15 @@ namespace
             std::stable_sort(Zones.begin(), Zones.end(), [&](size_t L, size_t R) { return Ix->Footprint(L) < Ix->Footprint(R); });
             Seen.insert(ExportNaming::Lower(A.Name));
             for (const size_t Z : Zones)
-                Lines += std::string("asset=") + KindName(A.K) + "\t" + A.Name + "\t" + Ix->Zones()[Z] + "\t" + std::to_string(Ix->Footprint(Z)) + "\n", Rows++;
+                Lines += std::string("asset=") + KindName(A.K) + "\t" + A.Name + "\t" + Ix->Zones()[Z] + "\t" + std::to_string(Ix->Footprint(Z)) +
+                         (Ix->Label(A).empty() ? std::string() : "\t" + Ix->Label(A)) + "\n",
+                    Rows++;
         }
         for (const auto& N : Names)
             if (!Seen.count(N)) Lines += "missing=" + N + "\n";
         CliReport(Options, std::string("result=ok\ngame=") + Game->Id() + "\nassets=" + std::to_string(Found.size()) + "\nrows=" +
                                std::to_string(Rows) + "\nindex=" + Ix->File + "\nbuilt=" + (Ix->Built ? "1" : "0") +
-                               "\n# asset=<kind>\\t<name>\\t<zone>\\t<zone footprint, bytes>, the smallest zone first\n" + Lines);
+                               "\n# asset=<kind>\\t<name>\\t<zone>\\t<zone footprint, bytes>[\\t<display name>], the smallest zone first\n" + Lines);
         return 0;
     }
 

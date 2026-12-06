@@ -648,8 +648,9 @@ namespace
             std::stringstream SS(L);
             std::string Part;
             while (std::getline(SS, Part, '\t')) F.push_back(Part);
-            F.resize(4);
+            F.resize(5);
             Rows.push_back({ { "kind", F[0] }, { "name", F[1] }, { "zone", F[2] }, { "zone_bytes", ToInt(F[3]) } });
+            if (!F[4].empty()) Rows.back()["display_name"] = F[4];
         }
         Json Out = Page(Rows, OptInt(Args, "offset", 0), OptInt(Args, "limit", 100));
         Out["game"] = I.Game;

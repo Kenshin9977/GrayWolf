@@ -139,6 +139,7 @@ public:
 
     const std::string& Name() const override { return ZoneName; }
     bool WalkedToEnd() const override { return Walked; }
+    std::string WalkStop() const override { return Walked ? std::string() : R.Why; }
     void Measures(DiskGame::Totals& T) const override;
     // DefinesAt's assets (the install index's)
     void Defines(std::vector<DiskGame::AssetId>& Out) const final;
@@ -465,6 +466,40 @@ protected:
     // Images some materials name (a game's own fx kind), as the material kind writes them: by the
     // image kind, those not in the zone needed from the one that defines them
     void ExportMaterialImages(std::set<std::string> Images, const DiskGame::Context& C, DiskGame::Totals& T);
+    // The camo kind (ZonekitZone.Materials.cpp), for Modern Warfare 2019, III and 4, Vanguard, Black Ops 6
+    // and 7: each camo asset of Type {its 63-bit name hash at 0, image pointers from ImagesFrom to
+    // ImagesTo, 8 bytes each, null for a slot it leaves empty; other assets' pointers at Assets},
+    // named AssetName(Kind::Camo), written as camos/<name>.json (each slot's image with its size and
+    // format, the assets it names, what Describe says of it) and its images by the image kind, as a
+    // material's (those another zone holds needed from there). The install index lists the zone's camos.
+    struct CamoLayout
+    {
+        const char* Type = "camo";
+        int64_t ImagesFrom = 8, ImagesTo = 0x120;
+        std::vector<std::pair<std::string, int64_t>> Assets;   // {type, offset} of its other asset pointers
+        // an image's record: GfxImage (0x40) {hash 0, width u16 0x20, height u16 0x22, format u8 0x2a}
+        int64_t ImageHash = 0, ImageWidth = 0x20, ImageHeight = 0x22, ImageFormat = 0x2a;
+        // an asset another zone defines (bit 63 set: its hash alone) named as the game names one of
+        // its type ("image" as the image kind does)
+        std::function<std::string(const std::string& Type, uint64_t Hash)> HashName;
+        // what the game says of its camos beyond the asset (the camo items: display name, weapon,
+        // unlock), for the camos written (63-bit id -> name), by id: each object's members added to
+        // the camo's JSON
+        std::function<void(const std::map<uint64_t, std::string>& Camos, std::map<uint64_t, nlohmann::ordered_json>& Out)> Describe;
+        // Modern Warfare 2019's and Vanguard's camo: its images a list (ImagesFrom/To unused) {its
+        // pointer at ImageList, its u32 count at ImageListCount}, records of ImageStride bytes {u32
+        // semantic at ImageSemantic, image* at ImageRecordImage}, as a material's image slots
+        int64_t ImageList = -1, ImageListCount = 0, ImageStride = 0x10, ImageSemantic = 0, ImageRecordImage = 8;
+        // the camo, its images and assets named by text (a string at 0, AssetName; "," a header
+        // another zone defines) rather than by a hash: no ids written
+        bool Hashed = true;
+        // an image's full size when its record gives the level the zone holds only (IW8's GfxImage:
+        // its largest streamed level), from its record here; {0, 0}: the record's
+        std::function<std::pair<uint32_t, uint32_t>(int64_t Image)> FullSize;
+        // what else the camo holds, written into its JSON
+        std::function<void(int64_t Camo, nlohmann::ordered_json& Out)> Extra;
+    };
+    void ExportsCamos(CamoLayout L);
 
     // The rawfile kind (ZonekitZone.Data.cpp), for a game whose zones hold rawfiles or Lua files
     // (Exports(Kind::Rawfile, ...)): each top-level asset of a type of Readers, its name first
@@ -576,6 +611,29 @@ protected:
         };
     };
     void ExportsScriptBundles(const ScriptBundleLayout& L, std::function<std::string(const std::string&)> Decrypt = nullptr);
+    // The zone's script bundles holding a string field Must (the FNV-1a 64 of its key), read
+    // without their trees: their top-level strings (through Decrypt) and hashes (a localize, hash
+    // or asset value: its raw 8 bytes) by key, and each record among their fields holding a
+    // localized "label" with its "arguments" (each argument record's first string, in key order:
+    // what the label's &&1, &&2... stand for). Bundle: its name as the script bundles kind gives
+    // it (Context::Wants')
+public:
+    struct BundleItem
+    {
+        struct Label
+        {
+            uint64_t Key = 0;
+            std::vector<std::string> Args;
+        };
+        std::string Bundle;
+        std::map<uint64_t, std::string> Strings;
+        std::map<uint64_t, uint64_t> Hashes;
+        std::vector<Label> Labels;
+    };
+    std::vector<BundleItem> BundleItems(const ScriptBundleLayout& L, uint64_t Must,
+                                        const std::function<std::string(const std::string&)>& Decrypt = nullptr) const;
+
+protected:
     // Another asset type holding a script bundle's key/value table at Table (Black Ops 7's mapinfo
     // at 0xc8), written by K the same way: <kind>/<zone>/<name>.json, plus its string fields (by
     // name, from Strings) and hash fields (Hashes); its name, when no index knows its hash, the one
@@ -755,6 +813,7 @@ private:
     } Whole;                          // a partial open's: its resume index's keys and hashes
     std::map<std::string, std::vector<int64_t>> WholeRanked;   // a partial open's: Ranked's instances
     const char* MaterialType = nullptr;   // ExportsMaterials' type: Defines lists those materials
+    const char* CamoType = nullptr;       // ExportsCamos' type: Defines lists those camos
     std::function<XMaterial_t(uint64_t Address)> MaterialOf;   // ReadsMaterials'
     // the model kind's: the images of the material headers this zone names (MaterialImages, its
     // own or Context::MaterialsElsewhere's), for ModelTextures::Fill; empty when none is

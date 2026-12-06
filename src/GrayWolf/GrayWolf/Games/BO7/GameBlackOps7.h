@@ -14,12 +14,32 @@
 
 #include "CoDXModelTranslator.h"
 
+// A material's fields on this engine. Black Ops 7's (0x78, 0x386e2d0): name hash 0, flags 0x18,
+// techset 0x20, the image index table 0x28 (u8 0x68 records of 2 bytes: semantic, image index), the
+// images 0x30 (u8 0x6d asset pointers by hash), constants 0x40 (u8 0x6e), sort key u8 0x67, layers
+// u8 0x6c. Modern Warfare 4 since its 2026-12-04 update (0x70): the name hash's copy at 8 gone, every
+// field from 0x10 on 8 bytes earlier (Shifted(-8)).
+struct BO7MaterialLayout
+{
+    int64_t Size = 0x78, Flags = 0x18, Techset = 0x20, Slots = 0x28, Images = 0x30, Constants = 0x40, SortKey = 0x67,
+            SlotCount = 0x68, Layers = 0x6c, ImageCount = 0x6d, ConstantCount = 0x6e;
+    static constexpr BO7MaterialLayout Shifted(int64_t By)
+    {
+        BO7MaterialLayout L;
+        for (int64_t* F : { &L.Size, &L.Flags, &L.Techset, &L.Slots, &L.Images, &L.Constants, &L.SortKey, &L.SlotCount, &L.Layers,
+                            &L.ImageCount, &L.ConstantCount })
+            *F += By;
+        return L;
+    }
+};
+
 class GameBlackOps7
 {
 public:
-    static std::unique_ptr<XModel_t> ReadXModel(const CoDModel_t* Model);
+    // (a model's materials read with the material layout given: Black Ops 7's by default)
+    static std::unique_ptr<XModel_t> ReadXModel(const CoDModel_t* Model, const BO7MaterialLayout& Material = {});
     static void LoadXModel(const std::unique_ptr<XModel_t>& Model, const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel);
-    static const XMaterial_t ReadXMaterial(uint64_t MaterialPointer);
+    static const XMaterial_t ReadXMaterial(uint64_t MaterialPointer, const BO7MaterialLayout& L = {});
     static std::unique_ptr<XImageDDS> LoadXImage(const XImage_t& Image);
     // An image's format byte as DXGI's, 0 when unknown
     static uint32_t DxgiFormat(uint8_t Format);

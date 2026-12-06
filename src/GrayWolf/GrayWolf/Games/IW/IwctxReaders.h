@@ -145,8 +145,9 @@ namespace IwctxReaders
     // found for that game's FNV-1a 64 asset hashes), each file loaded once whichever game asks for it
     void LoadGameNames(const std::vector<const char*>& Packages);
     // the string cipher's strings of a profile's zones (DiskGame::EnsureStringCipher): every zone's
-    // script strings but the transient ones' (its list's size the profile's zone_load.asset_list_size)
-    DiskGame::CipherSource ScriptStringCipher(const char* Profile);
+    // script strings but the transient ones' (its list's size the profile's zone_load.asset_list_size);
+    // Exe: the one whose build names the published table (CipherSource::Exe)
+    DiskGame::CipherSource ScriptStringCipher(const char* Profile, const char* Exe = nullptr);
 
     // A map's entity string from a GfxEntityPairs (0x40) at Pairs, one "{ "key" "value" ... }" per
     // entity, its keys named by IwEntityKeys (Scheme): Off maps an address to a position of Img,

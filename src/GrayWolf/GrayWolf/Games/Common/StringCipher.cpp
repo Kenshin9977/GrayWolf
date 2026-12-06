@@ -29,14 +29,9 @@ namespace
 
     int Hex(char C) { return C >= '0' && C <= '9' ? C - '0' : C >= 'a' && C <= 'f' ? C - 'a' + 10 : C >= 'A' && C <= 'F' ? C - 'A' + 10 : -1; }
 
-    bool Read(const std::string& Path, Table& T)
+    // a table in strings.cipher.txt's format, from In (Path: what it is, for an error)
+    bool Read(std::istream& In, const std::string& Path, Table& T)
     {
-        std::ifstream In(Path);
-        if (!In)
-        {
-            T.Error = "cannot open " + Path;
-            return false;
-        }
         std::string Line;
         while (std::getline(In, Line))
         {
@@ -86,12 +81,24 @@ namespace
                 }
         return true;
     }
+
+    bool ReadPath(const std::string& Path, Table& T)
+    {
+        std::ifstream In(Path);
+        if (!In)
+        {
+            T.Error = "cannot open " + Path;
+            return false;
+        }
+        return Read(In, Path, T);
+    }
 }
 
 namespace
 {
     std::mutex Lock;
     std::map<std::string, std::unique_ptr<Table>> Tables;                 // the profiles' own (from the exe)
+    std::map<std::string, std::shared_ptr<const Table>> FetchedTables;    // the install's build's, published (DiskGame.Cipher.cpp)
     std::map<std::string, std::shared_ptr<const Table>> RebuiltTables;    // from the install's zones (DiskGame.Cipher.cpp)
 
     // the profile's own table, read once; GRAYWOLF_NO_STRING_CIPHER=1: as on a machine without
@@ -103,9 +110,24 @@ namespace
         {
             T = std::make_unique<Table>();
             if (GetEnvironmentVariableA("GRAYWOLF_NO_STRING_CIPHER", nullptr, 0) != 0) T->Error = "GRAYWOLF_NO_STRING_CIPHER";
-            else T->Loaded = Read((std::filesystem::path(Dir) / "strings.cipher.txt").string(), *T);
+            else T->Loaded = ReadPath((std::filesystem::path(Dir) / "strings.cipher.txt").string(), *T);
         }
         return *T;
+    }
+
+    const Table* In(const std::map<std::string, std::shared_ptr<const Table>>& Slots, const std::string& Dir)
+    {
+        const auto It = Slots.find(Dir);
+        return It != Slots.end() ? It->second.get() : nullptr;
+    }
+
+    // (a table replaced is kept: a reader may hold what Load gave it)
+    void Put(std::map<std::string, std::shared_ptr<const Table>>& Slots, const std::string& Dir, std::shared_ptr<const Table> T)
+    {
+        static std::vector<std::shared_ptr<const Table>> Replaced;
+        auto& Slot = Slots[Dir];
+        if (Slot) Replaced.push_back(std::move(Slot));
+        Slot = std::move(T);
     }
 }
 
@@ -114,7 +136,8 @@ const StringCipher::Table* StringCipher::Load(const std::string& Dir, std::strin
     std::lock_guard<std::mutex> Guard(Lock);
     const Table& T = Own(Dir);
     if (T.Loaded) return &T;
-    if (const auto It = RebuiltTables.find(Dir); It != RebuiltTables.end() && It->second) return It->second.get();
+    if (const Table* F = In(FetchedTables, Dir)) return F;
+    if (const Table* R = In(RebuiltTables, Dir)) return R;
     Error = T.Error;
     return nullptr;
 }
@@ -125,22 +148,39 @@ bool StringCipher::HasOwn(const std::string& Dir)
     return Own(Dir).Loaded;
 }
 
+bool StringCipher::Exact(const std::string& Dir)
+{
+    std::lock_guard<std::mutex> Guard(Lock);
+    return Own(Dir).Loaded || In(FetchedTables, Dir) != nullptr;
+}
+
 std::shared_ptr<const StringCipher::Table> StringCipher::ReadFile(const std::string& Path, std::string& Error)
 {
     auto T = std::make_shared<Table>();
-    T->Loaded = Read(Path, *T);
+    T->Loaded = ReadPath(Path, *T);
     Error = T->Error;
     return T->Loaded ? std::shared_ptr<const Table>(std::move(T)) : nullptr;
 }
 
+std::shared_ptr<const StringCipher::Table> StringCipher::ReadText(const std::string& Text, const std::string& What, std::string& Error)
+{
+    auto T = std::make_shared<Table>();
+    std::istringstream In(Text);
+    T->Loaded = Read(In, What, *T);
+    Error = T->Error;
+    return T->Loaded ? std::shared_ptr<const Table>(std::move(T)) : nullptr;
+}
+
+void StringCipher::UseFetched(const std::string& Dir, std::shared_ptr<const Table> T)
+{
+    std::lock_guard<std::mutex> Guard(Lock);
+    Put(FetchedTables, Dir, std::move(T));
+}
+
 void StringCipher::UseRebuilt(const std::string& Dir, std::shared_ptr<const Table> T)
 {
-    // (a table replaced is kept: a reader may hold what Load gave it)
-    static std::vector<std::shared_ptr<const Table>> Replaced;
     std::lock_guard<std::mutex> Guard(Lock);
-    auto& Slot = RebuiltTables[Dir];
-    if (Slot) Replaced.push_back(std::move(Slot));
-    Slot = std::move(T);
+    Put(RebuiltTables, Dir, std::move(T));
 }
 
 bool StringCipher::Decrypt(const Table* Cipher, const std::string& Raw, std::string& Text)

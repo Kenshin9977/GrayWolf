@@ -14,6 +14,7 @@
 #include "CoDRawImageTranslator.h"
 #include "DBGameAssets.h"
 #include "GameBlackOps4.h"
+#include "T8StringDecrypt.h"
 #include "SettingsManager.h"
 #include "Strings.h"
 #include "FastFile.h"
@@ -86,8 +87,16 @@ std::string ZoneString(ByteView Zone, size_t Start, size_t& End)
     End = std::find(Zone.begin() + (ptrdiff_t)Start, Zone.end(), 0) - Zone.begin();
     const uint8_t* S = Zone.data() + Start;
     const size_t Len = End - Start;
-    if (Len >= 2 && (S[0] & 0xC0) == 0x80)
+    if (Len >= 1 && (S[0] & 0xC0) == 0x80)
     {
+        // the newer ciphers, [id][text] up to the NUL (T8StringDecrypt; the DLC zombies maps use them)
+        if (T8StringDecrypt::NulTerminated(S[0]))
+        {
+            std::vector<char> Copy(S, S + Len + 1);
+            const char* Text = T8StringDecrypt::DecryptString(Copy.data());
+            return std::string(Text, strnlen(Text, Copy.size() - (size_t)(Text - Copy.data())));
+        }
+        if (Len < 2) return std::string();
         // DecryptString works over the declared length (S[1]), which the bytes up to the NUL
         // may not reach: pad the copy to it
         std::vector<uint8_t> Copy(S + 2, S + Len);

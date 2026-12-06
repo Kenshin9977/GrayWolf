@@ -34,7 +34,7 @@ namespace DiskGame
 {
     // The asset kinds, one row each in Kinds below. A new kind is a row there (and here) plus its
     // exporter in the readers that support it: --type, the report and the GUI read the table.
-    enum class Kind { Model, Anim, Image, Sound, Rawfile, Data, Localize, Map, Script, Gdt, Fx, MaterialLinks, SoundLinks, AssetRefs, Techsets, ScriptBundles, Weapons, WeaponStats, MapInfo, Scriptables, MapEnts, AiTypes, Material, Perks };
+    enum class Kind { Model, Anim, Image, Sound, Rawfile, Data, Localize, Map, Script, Gdt, Fx, MaterialLinks, SoundLinks, AssetRefs, Techsets, ScriptBundles, Weapons, WeaponStats, MapInfo, Scriptables, MapEnts, AiTypes, Material, Perks, Camo };
 
     struct KindInfo
     {
@@ -107,6 +107,12 @@ namespace DiskGame
         // values the game reads from it named with their units) and the player's base settings
         // they scale (health, sprint speeds), one JSON per asset under its zone; by name only
         { Kind::Perks, "perks", "perks", "Perks (JSON)", false, true },
+        // the weapon camos (Black Ops 4, Cold War, 6 and 7, Modern Warfare 2019, III and 4, Vanguard:
+        // the images a camo puts on a weapon), one JSON per camo (its images, their sizes, what the
+        // game says of it: display name, weapon, unlock) and its images by the image kind
+        // (ZonekitZone::ExportsCamos, Bo4Camos, ColdWarZone::ExportCamos); by name only. The install
+        // index keeps them beside its file with their display names (a side kind, ZoneIndex)
+        { Kind::Camo, "camo", "camos", "Camos (JSON + images)", false },
     };
     constexpr bool KindsInOrder()
     {
@@ -487,6 +493,8 @@ namespace DiskGame
         virtual ~IDiskZone() = default;
         virtual const std::string& Name() const = 0;
         virtual bool WalkedToEnd() const = 0;
+        // why a zone not walked to its end stopped (its walk's words), else empty
+        virtual std::string WalkStop() const { return {}; }
         // Opened whole for a few assets its resume index did not list (or one out of date), that
         // index written again meanwhile: the run opens it again, partially now. Whole, its zones
         // beside and materials elsewhere are read for every asset of the zone (a Black Ops 6
@@ -516,6 +524,22 @@ namespace DiskGame
         // xmodelsurfs a model of another zone points at (Black Ops 6). Kept in the install index
         // beside Defines (ZoneIndex::PartIn), for a reader to load the zone holding a part.
         virtual void Parts(std::vector<std::pair<std::string, uint64_t>>&) const {}
+        // The texts its assets are shown and searched by, which the game keeps in its language zones
+        // (a camo's display name, its weapon's): each a localized string the install index looks up
+        // once every zone is read (ZoneIndex::Label), in the language zones of Zones (file names
+        // without extension or language, "global_shared_mp": fra_global_shared_mp for a French
+        // install), the first of Keys found (as the zones' Strings name them), &&1, &&2... in its
+        // text replaced by Args. Role "name": the asset's display name, searched and shown with it.
+        // English: the English text after it when the install's language says another ("Materia
+        // oscura / Dark Matter", Black Ops 4's camos)
+        struct LabelAsk
+        {
+            AssetId Asset;
+            std::string Role;
+            std::vector<std::string> Keys, Zones, Args;
+            bool English = false;
+        };
+        virtual void Labels(std::vector<LabelAsk>&) const {}
         // Whether what the install index asked of it (its sounds' dry run) waited on a table the
         // build is still gathering from the zones it opens (IDiskGame::IndexRides): the zone is read
         // again once every zone is read
@@ -582,12 +606,18 @@ namespace DiskGame
     // is kept.
     void LeaveOutMacCopies(const std::string& Install, std::vector<std::string>& Names);
 
-    // Where a game's encrypted zone strings are: its string cipher's table rebuilt from the
-    // install's zones when its profile has none of its own (EnsureStringCipher)
+    // Where a game's encrypted zone strings are: its string cipher's table published for the
+    // install's exe, else rebuilt from the install's zones, when its profile has none of its own
+    // (EnsureStringCipher)
     struct CipherSource
     {
         const char* Profile = nullptr;     // the zonekit profile the table stands for
         bool HashChecked = true;           // b1 is the text's hash (CipherFit.h); false: Cold War
+        // the exe whose build names the published table (wolff::GetStringTable), relative to the
+        // install (or to the folder above it: a zone folder given as the install)
+        const char* Exe = nullptr;
+        // false: no table is rebuilt from the zones (the published one only)
+        bool Rebuilds = true;
         // whether a zone (as ListZones names it) is read; every one when empty
         std::function<bool(const std::string& Zone)> Reads;
         // a zone's encrypted strings: its script strings, and its localized texts when it is a zone
@@ -644,6 +674,11 @@ namespace DiskGame
         // session: the dry run holds the session lock and the package lock (ResolveZones'), so it
         // runs alone as in a serial build
         virtual bool IndexWeighsSounds() const { return !IndexInParallel(); }
+        // Whether a zone (as ListZones names it) may define assets of K, a kind the install index
+        // keeps beside its file (ZoneIndex: the camos, a kind added after indexes were made): an index
+        // made before the kind (or before its version) reads those zones alone again, rather than
+        // being made again whole. All of them by default; a game names the few that hold it.
+        virtual bool IndexRereads(Kind K, const std::string& Zone) const { return true; }
         // What an install index build gathers from the zones it opens besides their entries, so that
         // no reader opens them all again for it (Black Ops III's sound name tables): told each zone
         // the build has open (Opened, on its workers), then that every zone is read (Finished), before
@@ -835,7 +870,7 @@ namespace DiskGame
         // nullptr when there is nothing to rebuild (no cipher, the profile's own table, the table
         // kept for these files: then given to StringCipher::Load, counted cipher_rebuilt_kept)
         static std::unique_ptr<CipherHarvest> Begin(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install,
-                                                    std::map<std::string, size_t>* Counters = nullptr);
+                                                    std::map<std::string, size_t>* Counters = nullptr, const CipherProgress* Progress = nullptr);
         ~CipherHarvest();
         // a zone's strings (as ListZones names it; any other zone is passed over); thread-safe
         void Add(const std::string& Zone, std::span<const uint8_t> Bytes);
@@ -884,9 +919,11 @@ namespace DiskGame
                                               const std::function<void(size_t Done, size_t Count)>& Step,
                                               const std::atomic<bool>* Cancel, std::string& Error, bool AcceptUnweighed = true);
         // The index kept for this install whatever the reader's key (counts to show, possibly
-        // from older tables), nullptr when none was built for its current zone list.
+        // from older tables), nullptr when none was built for its current zone list. Upgrade: one
+        // kept before a side kind (the camos) gets it, the zones holding it read again (a caller
+        // that may take that time: a command's, a worker's; not an export's zone)
         static std::unique_ptr<ZoneIndex> Kept(const IDiskGame& Game, const ExportOptions& Options,
-                                               const std::string& Install);
+                                               const std::string& Install, bool Upgrade = false);
         // For, the reader's key taken from the first zone that opens (as Export does): the install
         // indexed (the Load Game panel's count, disk-index), one kept before weights built again
         static std::unique_ptr<ZoneIndex> Build(const IDiskGame& Game, const ExportOptions& Options,
@@ -920,6 +957,11 @@ namespace DiskGame
         std::vector<size_t> DefinedIn(const AssetId& A) const;
         // the zones holding the part (IDiskZone::Parts), in ListZones order
         std::vector<size_t> PartIn(const std::string& Type, uint64_t Hash) const;
+        // an asset's text for Role as the install's language says it (IDiskZone::Labels), "" for none;
+        // Shown: its name and its display name, "sat_camo_prestige_183 (Rosette)"
+        std::string Label(const AssetId& A, const std::string& Role = "name") const;
+        std::string Shown(const AssetId& A) const;
+        bool Labelled() const { return !Labels.empty(); }
         std::string File;                  // where it is kept
         bool Built = false;                // built by this call, not read from File
         // built now: what the string cipher's rebuild riding the build did (cipher_*, CipherHarvest)
@@ -945,6 +987,12 @@ namespace DiskGame
         wolff::InstallIndex Ix{ Types() };
         mutable std::vector<std::vector<AssetId>> Assets;   // each zone's, read from Ix when asked
         mutable std::vector<std::vector<Weight>> AssetWeights;   // beside Assets, read with them
+        // what is kept beside File (<File>.side, DiskGame.Index.cpp): the side kinds' assets (the
+        // camos), each zone's and where each is, and the labels (IDiskZone::Labels): kind,
+        // lower-case name -> role -> text
+        std::vector<std::vector<AssetId>> SideAssets;
+        std::map<std::pair<Kind, std::string>, std::vector<size_t>> SideWhere;
+        std::map<std::pair<Kind, std::string>, std::map<std::string, std::string>> Labels;
         std::shared_ptr<std::mutex> Lock = std::make_shared<std::mutex>();   // Defined's reads of Ix
     };
 

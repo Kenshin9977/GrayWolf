@@ -123,5 +123,5 @@ bool IWZone::CipherRebuilt() const
 {
     std::string Error;
     const auto* Tables = ExportWriters::ZoneProfile(Profile(), Error);
-    return Tables != nullptr && !StringCipher::HasOwn(Tables->Profile.Dir);
+    return Tables != nullptr && !StringCipher::Exact(Tables->Profile.Dir);
 }

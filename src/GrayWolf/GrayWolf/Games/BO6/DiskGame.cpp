@@ -13,6 +13,7 @@
 #include "Games/BO6/TechsetFormat.h"
 #include "Games/BO6/VfxLayout.h"
 #include "GameBlackOps6.h"
+#include "Games/IW/IwCamoItems.h"
 #include "Games/IW/IwctxAnimOwners.h"
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwLanguageNames.h"
@@ -38,6 +39,7 @@
 #include <memory>
 #include <set>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 
 namespace
@@ -131,6 +133,7 @@ namespace
             if (!Campaign)
             {
                 ExportsScriptBundles(Bundles);
+                CamoBundles = Bundles;
                 // mapinfo (0xd0, its loader 0x2845bc0): Black Ops 7's but its scriptbundle table at 0xb0 (the
                 // table loader 0x285ce50); string fields 8 to 0x30, 0x40, 0x48, an image at 0x38
                 ExportsBundleTrees(Kind::MapInfo,
@@ -155,6 +158,19 @@ namespace
                 EntityStrings(Ents);
                 IwctxReaders::ExportMapEnts(C, T, Name(), Ents);
             });
+            // camo (0x4e0): Black Ops 7's layout (Games/BO7/DiskGame.cpp), its name hash at 0, 35 image
+            // pointers from 8 to 0x118, a materialanimation at 0x120; its item a script bundle (IwCamoItems)
+            {
+                CamoLayout L;
+                L.ImagesFrom = 8, L.ImagesTo = 0x120;
+                L.Assets = { { "materialanimation", 0x120 } };
+                L.HashName = [](const std::string& Type, uint64_t Hash) { return GameBlackOps6::HashedName(Type == "image" ? "ximage" : Type.c_str(), Hash); };
+                L.Describe = [this](const std::map<uint64_t, std::string>& Camos, std::map<uint64_t, nlohmann::ordered_json>& Out) {
+                    const auto Index = Game != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Game, Options, Install) : nullptr;
+                    IwCamoItems::Describe(Camos, CamoItems(), 0x7FFFFFFFFFFFFFFFull, ExporterOf(Kind::ScriptBundles), Index.get(), Out);
+                };
+                ExportsCamos(std::move(L));
+            }
             // the weapon assets as struct dumps (Black Ops 7's types), a weapon's name at 8, an
             // attachment's at 0x238 (the campaign's 0x128, its fields by offset only), the fields the
             // weapon stats prove named (StatsLayout)
@@ -264,9 +280,45 @@ namespace
                 if (!Name.empty()) return Name;
             }
             const char* Type = K == Kind::Model ? "xmodel" : K == Kind::Anim ? "xanim" : K == Kind::Image ? "ximage" : K == Kind::Script ? "script"
-                             : K == Kind::Rawfile ? "rawfile" : K == Kind::Data ? "stringtable" : "asset";
-            return GameBlackOps6::HashedName(Type, At<uint64_t>(Image(), Pos));
+                             : K == Kind::Rawfile ? "rawfile" : K == Kind::Data ? "stringtable" : K == Kind::Camo ? "camo" : "asset";
+            std::string Name = GameBlackOps6::HashedName(Type, At<uint64_t>(Image(), Pos));
+            // a camo no index names: by its camo item's ref (the name the game hashes)
+            if (K == Kind::Camo && Name.rfind("camo_", 0) == 0)
+                if (const auto It = CamoItems().find(At<uint64_t>(Image(), Pos) & 0x7FFFFFFFFFFFFFFFull); It != CamoItems().end()) return It->second.Ref;
+            return Name;
         }
+        // the zone's camo items by camo hash (IwCamoItems), found once by their "ref" field alone
+        const std::map<uint64_t, IwCamoItems::Item>& CamoItems() const
+        {
+            const std::lock_guard<std::mutex> G(CamoItemsLock);
+            if (CamoItemsRead) return *CamoItemsRead;
+            std::set<uint64_t> Ids;
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "camo")) Ids.insert(At<uint64_t>(Image(), I.Pos) & 0x7FFFFFFFFFFFFFFFull);
+            CamoItemsRead.emplace();
+            if (!Ids.empty()) *CamoItemsRead = IwCamoItems::Find(BundleItems(CamoBundles, IwCamoItems::RefKey()), Ids, IwctxReaders::AssetHash);
+            const_cast<BlackOps6Zone*>(this)->Counter("camo_items") += CamoItemsRead->size();
+            return *CamoItemsRead;
+        }
+        mutable std::optional<std::map<uint64_t, IwCamoItems::Item>> CamoItemsRead;
+        ScriptBundleLayout CamoBundles;   // its script bundles' (an array's layout is its own)
+        // its camos' display names, their weapons' and unlocks' texts (IwCamoItems), in its language zone
+        void Labels(std::vector<LabelAsk>& Out) const override
+        {
+            const auto& Items = CamoItems();
+            if (Items.empty()) return;
+            const std::string Stem = std::filesystem::path(FastFilePath()).stem().string();
+            const auto Localized = [](uint64_t H) { return GameBlackOps6::HashedName("localize", H); };
+            for (const auto& I : Walk().Instances)
+            {
+                if (!OwnerIs(I, "camo")) continue;
+                const auto It = Items.find(At<uint64_t>(Image(), I.Pos) & 0x7FFFFFFFFFFFFFFFull);
+                if (It == Items.end()) continue;
+                IwCamoItems::Asks({ Kind::Camo, AssetName(Kind::Camo, I.Pos) }, It->second, Stem, Localized,
+                                  [&](const std::string& W) { return IwCamoItems::WeaponKeys(W, IwctxReaders::AssetHash, Localized); }, Out);
+            }
+        }
+        mutable std::mutex CamoItemsLock;
         // localize (0x10, 0x2842a90): the key's hash at 0 (named from the index when known), the
         // text at 8, plain UTF-8
         void LocalizeEntry(int64_t Pos, std::string& Key, std::string& Text) const override
@@ -1155,12 +1207,20 @@ namespace
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }
+        // the zones holding camos (cod24\global_shared_mp 1 744 of 1 772, global, ww_global_shared_mp,
+        // code_post_gfx), which an index of before them reads again
+        bool IndexRereads(Kind K, const std::string& Zone) const override
+        {
+            if (K != Kind::Camo) return true;
+            const std::string S = ExportNaming::Lower(std::filesystem::path(Zone).stem().string());
+            return S == "global" || S == "code_post_gfx" || S.ends_with("global_shared_mp");
+        }
 
         // the string cipher's strings (DiskGame::EnsureStringCipher): the zones' script strings
         const DiskGame::CipherSource* CipherStrings() const override
         {
-            static const DiskGame::CipherSource Multiplayer = IwctxReaders::ScriptStringCipher("bo6"),
-                                                Solo = IwctxReaders::ScriptStringCipher("bo6sp");
+            static const DiskGame::CipherSource Multiplayer = IwctxReaders::ScriptStringCipher("bo6", "cod24-cod.exe"),
+                                                Solo = IwctxReaders::ScriptStringCipher("bo6sp", "sp24/sp24-cod.exe");
             return Campaign ? &Solo : &Multiplayer;
         }
 

@@ -18,6 +18,7 @@
 #include <cstring>
 #include <format>
 #include <map>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -50,21 +51,30 @@ namespace
         return Step;
     }
 
-    // a buffer's R16 samples, in the zone or the packages
+    // a buffer's R16 samples, in the zone or the packages: rows of the view's size / height bytes
+    // (a streamed tile's rows padded to 256 bytes, D3D12's pitch: Modern Warfare 4's 260-sample
+    // rows 768 bytes, the view's size 260 x 768), the samples at the start of each
     bool BufferTile(const IwTerrain::Source& Src, uint64_t Buffer, IwTerrain::Tile& T, std::map<std::string, size_t>& Counters)
     {
         if (Src.Locate(Buffer, 0x28) == nullptr) return false;
         const uint64_t View = Get<uint64_t>(Src, Buffer + BufViews);
         const uint16_t W = Get<uint16_t>(Src, View + 4), H = Get<uint16_t>(Src, View + 6);
         if ((Get<uint32_t>(Src, Buffer + BufViewCount) >> 9) == 0 || W < 2 || W != H || Get<uint8_t>(Src, View + 0xb) != 0x0c) return false;
-        const uint64_t Bytes = (uint64_t)W * H * 2;
+        const uint32_t ViewSize = Get<uint32_t>(Src, View);
+        const uint64_t Row = (uint64_t)W * 2;
+        const uint64_t Pitch = ViewSize % H == 0 && ViewSize / H >= Row ? ViewSize / H : Row;
+        if (Pitch != Row) Counters["terrain_tiles_pitched"]++;
+        const uint64_t Bytes = Pitch * (H - 1) + Row;
         T.W = W, T.H = H;
         T.Samples.resize((size_t)W * H);
+        const auto Copy = [&](const uint8_t* P) {
+            for (uint32_t R = 0; R < H; R++) std::memcpy(&T.Samples[(size_t)R * W], P + R * Pitch, (size_t)Row);
+        };
         if ((Get<uint32_t>(Src, Buffer + 4) >> 31) != 0)
         {
             const uint8_t* P = Src.Locate(Get<uint64_t>(Src, Buffer + BufData), Bytes);
             if (P == nullptr) return false;
-            std::memcpy(T.Samples.data(), P, Bytes);
+            Copy(P);
             return true;
         }
         if (!Src.Streamed && CoDAssets::GamePackageCache == nullptr) return false;
@@ -73,10 +83,9 @@ namespace
         const auto Data = Src.Streamed ? Src.Streamed(Key, Got) : CoDAssets::GamePackageCache->ExtractPackageObject(Key, Got);
         Counters["terrain_tiles_streamed"]++;
         if (Data == nullptr || Got < Bytes) return false;
-        std::memcpy(T.Samples.data(), Data.get(), Bytes);
+        Copy(Data.get());
         return true;
     }
-
     // Modern Warfare III's tile blob: {u64, u32 parts 8, u32}, a {pointer, u32 size, u32} per part,
     // a pointer, then the parts (from 0x28 for one); a lone part of (cells + 4)^2 samples is the tile (level 0, in the
     // zone); the streamed ones (4 parts each, sizes under the samples': compressed) are not read
@@ -101,39 +110,45 @@ namespace
         uint32_t N = 0;   // samples a side
     };
 
-    // The finest grid the budget asks for (Side cells a side at least, else the finest there is):
-    // the whole-grid tile, or a level's tiles put together; a level missing a tile gives way to a
-    // coarser one
-    bool BuildGrid(const IwTerrain::Source& Src, uint64_t Vhm, const IwTerrain::Layout& L, uint32_t Side, Grid& G,
-                   std::map<std::string, size_t>& Counters)
+    // vhmdata's tiles: a quadtree's levels (L: 2^L x 2^L tiles of Cells cells, row-major), the grid
+    // N samples a side
+    struct TileSet
     {
-        uint32_t Levels = 0, Count = 0;
+        uint32_t Levels = 0, Count = 0, Cells = 0, N = 0;
         uint64_t Entries = 0;
-        if (L.Tiles == IwTerrain::TileKind::Buffers)
+        IwTerrain::TileKind Kind = IwTerrain::TileKind::Buffers;
+
+        bool Open(const IwTerrain::Source& Src, uint64_t Vhm, const IwTerrain::Layout& L)
         {
-            // a tile set (0x38) at 0x38 (count u32 0x34): levels u8 5, tile count u32 0x10, tiles 0x18
-            if (Get<uint32_t>(Src, Vhm + 0x34) == 0) return false;
-            const uint64_t Set = Get<uint64_t>(Src, Vhm + 0x38);
-            if (Src.Locate(Set, 0x38) == nullptr) return false;
-            Levels = Get<uint8_t>(Src, Set + 5), Count = Get<uint32_t>(Src, Set + 0x10), Entries = Get<uint64_t>(Src, Set + 0x18);
+            Kind = L.Tiles;
+            if (L.Tiles == IwTerrain::TileKind::Buffers)
+            {
+                // a tile set (0x38) at 0x38 (count u32 0x34): levels u8 5, tile count u32 0x10, tiles 0x18
+                if (Get<uint32_t>(Src, Vhm + 0x34) == 0) return false;
+                const uint64_t Set = Get<uint64_t>(Src, Vhm + 0x38);
+                if (Src.Locate(Set, 0x38) == nullptr) return false;
+                Levels = Get<uint8_t>(Src, Set + 5), Count = Get<uint32_t>(Src, Set + 0x10), Entries = Get<uint64_t>(Src, Set + 0x18);
+            }
+            else if (L.Tiles == IwTerrain::TileKind::Images)
+                Levels = Get<uint8_t>(Src, Vhm + (uint64_t)L.VhmLevels), Count = Get<uint32_t>(Src, Vhm + (uint64_t)L.VhmTileCount),
+                Entries = Get<uint64_t>(Src, Vhm + (uint64_t)L.VhmTiles);
+            else
+            {
+                // a record (0x18) per level (count u32 VhmLevels, records VhmTiles): tiles a side u32 4,
+                // its tiles 0x10 (0x10 each: the tile's blob at 0)
+                Levels = Get<uint32_t>(Src, Vhm + (uint64_t)L.VhmLevels), Entries = Get<uint64_t>(Src, Vhm + (uint64_t)L.VhmTiles);
+                Count = Src.Locate(Entries, (uint64_t)Levels * 0x18) != nullptr ? Levels : 0;
+            }
+            Cells = Get<uint32_t>(Src, Vhm + VhmCells), N = Get<uint32_t>(Src, Vhm + VhmGrid);
+            const uint64_t Stride = L.Tiles == IwTerrain::TileKind::Levels ? 0x18 : 8;
+            return Count != 0 && Levels != 0 && Levels <= 12 && Cells != 0 && Src.Locate(Entries, (uint64_t)Count * Stride) != nullptr;
         }
-        else if (L.Tiles == IwTerrain::TileKind::Images)
-            Levels = Get<uint8_t>(Src, Vhm + (uint64_t)L.VhmLevels), Count = Get<uint32_t>(Src, Vhm + (uint64_t)L.VhmTileCount),
-            Entries = Get<uint64_t>(Src, Vhm + (uint64_t)L.VhmTiles);
-        else
-        {
-            // a record (0x18) per level (count u32 VhmLevels, records VhmTiles): tiles a side u32 4,
-            // its tiles 0x10 (0x10 each: the tile's blob at 0)
-            Levels = Get<uint32_t>(Src, Vhm + (uint64_t)L.VhmLevels), Entries = Get<uint64_t>(Src, Vhm + (uint64_t)L.VhmTiles);
-            Count = Src.Locate(Entries, (uint64_t)Levels * 0x18) != nullptr ? Levels : 0;
-        }
-        const uint32_t Cells = Get<uint32_t>(Src, Vhm + VhmCells), N = Get<uint32_t>(Src, Vhm + VhmGrid);
-        const uint64_t Stride = L.Tiles == IwTerrain::TileKind::Levels ? 0x18 : 8;
-        if (Count == 0 || Levels == 0 || Levels > 12 || Cells == 0 || Src.Locate(Entries, (uint64_t)Count * Stride) == nullptr) return false;
+
         // level Lv's tile Index (row-major)
-        const auto Fetch = [&](uint32_t Lv, uint32_t Index, IwTerrain::Tile& T) {
+        bool Fetch(const IwTerrain::Source& Src, uint32_t Lv, uint32_t Index, IwTerrain::Tile& T, std::map<std::string, size_t>& Counters) const
+        {
             bool Ok = false;
-            if (L.Tiles == IwTerrain::TileKind::Levels)
+            if (Kind == IwTerrain::TileKind::Levels)
             {
                 const uint64_t Rec = Entries + (uint64_t)Lv * 0x18;
                 const uint32_t PerSide = Get<uint32_t>(Src, Rec + 4);
@@ -145,11 +160,28 @@ namespace
                 const uint32_t Global = ((1u << (2 * Lv)) - 1) / 3 + Index;
                 if (Global >= Count) return false;
                 const uint64_t Entry = Get<uint64_t>(Src, Entries + (uint64_t)Global * 8);
-                Ok = L.Tiles == IwTerrain::TileKind::Buffers ? BufferTile(Src, Entry, T, Counters) : Src.ImageTile && Src.ImageTile(Entry, T);
+                Ok = Kind == IwTerrain::TileKind::Buffers ? BufferTile(Src, Entry, T, Counters) : Src.ImageTile && Src.ImageTile(Entry, T);
             }
             return Ok && T.W == T.H && T.Samples.size() >= (size_t)T.W * T.H;
-        };
+        }
 
+        // the finest level within the grid (-1: none)
+        int Finest() const
+        {
+            int F = -1;
+            for (uint32_t Lv = 0; Lv < Levels; Lv++)
+                if ((uint64_t)Cells << Lv <= (uint64_t)N - 1) F = (int)Lv;
+            return F;
+        }
+    };
+
+    // The finest grid the budget asks for (Side cells a side at least, else the finest there is):
+    // the whole-grid tile, or a level's tiles put together; a level missing a tile gives way to a
+    // coarser one
+    bool BuildGrid(const IwTerrain::Source& Src, const TileSet& S, uint32_t Side, Grid& G, std::map<std::string, size_t>& Counters)
+    {
+        const uint32_t Levels = S.Levels, Cells = S.Cells, N = S.N;
+        const auto Fetch = [&](uint32_t Lv, uint32_t Index, IwTerrain::Tile& T) { return S.Fetch(Src, Lv, Index, T, Counters); };
         // the candidates, coarse to fine: the whole-grid tile 0 (when it is one), each level
         IwTerrain::Tile Zero;
         const bool Whole = Fetch(0, 0, Zero) && Zero.W != Cells + 4;
@@ -406,7 +438,8 @@ namespace IwTerrain
         Grid G;
         uint32_t Want = 1;
         while ((uint64_t)Want * 2 * Want * 2 <= O.MaxDrawnQuads) Want *= 2;
-        if (!BuildGrid(Src, Vhm, L, Want, G, Counters) || G.N < 2)
+        TileSet Set;
+        if (!Set.Open(Src, Vhm, L) || !BuildGrid(Src, Set, Want, G, Counters) || G.N < 2)
         {
             if (Get<uint32_t>(Src, Vhm + VhmGrid) != 0) Counters["terrain_heightmap_unread"]++;
             return false;
@@ -473,6 +506,131 @@ namespace IwTerrain
         const std::string MaterialName = "terrain_" + Scene.Name;
         std::vector<Maps::Surface> Sfs((size_t)Chunks * Chunks);
         for (auto& One : Sfs) One.Material = MaterialName;
+
+        // ---- the play at the game's lattice (a finest node's 33 x 33 points, Side * 32 cells a
+        // side) from the heightmap's finest level, where the grid above is coarser (a filtered
+        // copy: graywolf-tools/docs/games/MW4.md, terrain). Refined: the tiles holding the most
+        // world geometry and props, and those around them, within MaxRefinedQuads. No crack at a
+        // refined tile's border: the grid's points there take the finest heights, the lattice's
+        // points between them the line between those.
+        const int Finest = Set.Finest();
+        const uint32_t Lat = Side * 32;
+        const uint32_t FineTiles = Finest >= 0 ? 1u << Finest : 0, FineCells = Finest >= 0 ? Set.Cells << Finest : 0;
+        // K4 lattice cells a grid cell, FR finest samples a lattice cell, TC lattice cells a tile
+        const uint32_t K4 = Lat > W - 1 && Lat % (W - 1) == 0 ? Lat / (W - 1) : 0;
+        const uint32_t FR = K4 && FineCells >= Lat && FineCells % Lat == 0 ? FineCells / Lat : 0;
+        const uint32_t TC = FR && Lat % FineTiles == 0 ? Lat / FineTiles : 0;
+        const bool Lattice = TC != 0 && TC % K4 == 0 && (TC / K4) % Step == 0 && TC % 32 == 0 && O.MaxRefinedQuads >= (uint64_t)TC * TC;
+        std::map<uint32_t, IwTerrain::Tile> Fine;   // by tile (row * FineTiles + column)
+        if (Lattice)
+        {
+            // the play's evidence: the world geometry's points and the props' origins, by tile
+            std::map<uint32_t, size_t> Own;
+            const auto Add = [&](float X, float Y) {
+                const float U = (X - X0) / (2 * Hx), V = (Y - Y0) / (2 * Hy);
+                if (!(U >= 0 && U < 1 && V >= 0 && V < 1)) return;
+                Own[(uint32_t)(V * FineTiles) * FineTiles + (uint32_t)(U * FineTiles)]++;
+            };
+            for (const Maps::Mesh& Mesh : Scene.Objects)
+                for (const Maps::Surface& Sf : Mesh.Surfaces)
+                    for (const Maps::Vertex& V : Sf.Vertices) Add(V.Pos[0], V.Pos[1]);
+            for (const Maps::Instance& In : Scene.StaticInstances) Add(In.Origin[0], In.Origin[1]);
+            // the candidates: those tiles and their neighbours; the most evidence around them first
+            // (a sea plane's few points at a far corner after the play's neighbours), then their own
+            std::map<uint32_t, std::pair<size_t, size_t>> Score;
+            for (const auto& [K, N] : Own)
+            {
+                const int R = (int)(K / FineTiles), C = (int)(K % FineTiles);
+                for (int Dr = -1; Dr <= 1; Dr++)
+                    for (int Dc = -1; Dc <= 1; Dc++)
+                        if (R + Dr >= 0 && R + Dr < (int)FineTiles && C + Dc >= 0 && C + Dc < (int)FineTiles)
+                        {
+                            auto& S = Score[(uint32_t)(R + Dr) * FineTiles + (uint32_t)(C + Dc)];
+                            if (Dr == 0 && Dc == 0) S.first += N;
+                            S.second += N;
+                        }
+            }
+            std::vector<std::pair<uint32_t, std::pair<size_t, size_t>>> Order(Score.begin(), Score.end());
+            std::stable_sort(Order.begin(), Order.end(), [](const auto& A, const auto& B) { return std::tie(A.second.second, A.second.first) > std::tie(B.second.second, B.second.first); });
+            uint64_t Quads = 0;
+            for (const auto& [K, S] : Order)
+            {
+                if (Quads + (uint64_t)TC * TC > O.MaxRefinedQuads) break;
+                IwTerrain::Tile T;
+                if (!Set.Fetch(Src, (uint32_t)Finest, K, T, Counters) || T.W != Set.Cells + 4)
+                {
+                    Counters["terrain_refined_tiles_unread"]++;
+                    continue;
+                }
+                Fine.emplace(K, std::move(T));
+                Quads += (uint64_t)TC * TC;
+            }
+            Counters["terrain_refined_tiles"] += Fine.size();
+            if (!Fine.empty()) Counters["terrain_lattice"] = Lat + 1;
+        }
+        const bool Refined = !Fine.empty();
+        const float LDx = 2 * Hx / (float)std::max(1u, Lat), LDy = 2 * Hy / (float)std::max(1u, Lat);
+        // the tiles a lattice point touches (1, 2 or 4): how many, and how many of them refined
+        const auto Touch = [&](uint32_t Lr, uint32_t Lc, uint32_t& All, uint32_t& Ref) {
+            All = Ref = 0;
+            for (int Dr = 0; Dr < 2; Dr++)
+                for (int Dc = 0; Dc < 2; Dc++)
+                {
+                    if ((Dr && Lr % TC != 0) || (Dc && Lc % TC != 0)) continue;
+                    const int64_t R = (int64_t)(Lr / TC) - Dr, C = (int64_t)(Lc / TC) - Dc;
+                    if (R < 0 || C < 0 || R >= FineTiles || C >= FineTiles) continue;
+                    All++;
+                    Ref += Fine.count((uint32_t)R * FineTiles + (uint32_t)C) != 0;
+                }
+        };
+        // the finest level's height at a lattice point of a refined tile (the tiles share their
+        // border samples: seams equal)
+        const auto FineAt = [&](uint32_t Lr, uint32_t Lc) {
+            const uint32_t Fr = Lr * FR, Fc = Lc * FR;
+            for (int Dr = 0; Dr < 2; Dr++)
+                for (int Dc = 0; Dc < 2; Dc++)
+                {
+                    const int64_t R = (int64_t)(Fr / Set.Cells) - Dr, C = (int64_t)(Fc / Set.Cells) - Dc;
+                    if (R < 0 || C < 0 || R >= FineTiles || C >= FineTiles) continue;
+                    const auto It = Fine.find((uint32_t)R * FineTiles + (uint32_t)C);
+                    if (It == Fine.end()) continue;
+                    const uint32_t Ir = Fr - (uint32_t)R * Set.Cells, Ic = Fc - (uint32_t)C * Set.Cells;
+                    if (Ir > Set.Cells || Ic > Set.Cells) continue;
+                    return Offset + (float)It->second.Samples[(size_t)(Ir + 1) * It->second.W + Ic + 1] / 65535.0f * Range;
+                }
+            return 0.0f;
+        };
+        // a grid point's height: the finest level's where it touches a refined tile
+        const auto GridZ = [&](uint32_t Row, uint32_t Col) {
+            if (!Refined) return Sample(Row, Col);
+            uint32_t All = 0, Ref = 0;
+            Touch(Row * K4, Col * K4, All, Ref);
+            return Ref ? FineAt(Row * K4, Col * K4) : Sample(Row, Col);
+        };
+        // a lattice point's height: the finest level's in a refined tile, the line between the
+        // grid's points on its border with the grid, bilinear between the grid's points elsewhere
+        const auto LatticeZ = [&](int64_t Lr0, int64_t Lc0) {
+            const uint32_t Lr = (uint32_t)std::clamp<int64_t>(Lr0, 0, Lat), Lc = (uint32_t)std::clamp<int64_t>(Lc0, 0, Lat);
+            uint32_t All = 0, Ref = 0;
+            Touch(Lr, Lc, All, Ref);
+            if (Ref == All || (Ref && Lr % K4 == 0 && Lc % K4 == 0)) return FineAt(Lr, Lc);
+            const uint32_t R0 = std::min(Lr / K4, H - 2), C0 = std::min(Lc / K4, W - 2);
+            const float Fr = (float)(Lr - R0 * K4) / (float)K4, Fc = (float)(Lc - C0 * K4) / (float)K4;
+            if (Ref && Lc % TC == 0) return GridZ(R0, Lc / K4) * (1 - Fr) + GridZ(R0 + 1, Lc / K4) * Fr;
+            if (Ref) return GridZ(Lr / K4, C0) * (1 - Fc) + GridZ(Lr / K4, C0 + 1) * Fc;
+            return GridZ(R0, C0) * (1 - Fr) * (1 - Fc) + GridZ(R0, C0 + 1) * (1 - Fr) * Fc + GridZ(R0 + 1, C0) * Fr * (1 - Fc) +
+                   GridZ(R0 + 1, C0 + 1) * Fr * Fc;
+        };
+        // a grid quad (its first point) a refined tile draws
+        const auto InRefined = [&](uint32_t Row, uint32_t Col) {
+            const uint32_t Per = TC / K4;
+            return Refined && Fine.count(std::min(FineTiles - 1, Row / Per) * FineTiles + std::min(FineTiles - 1, Col / Per)) != 0;
+        };
+        const auto ChunkOf = [&](uint32_t Row, uint32_t Col) -> Maps::Surface& {
+            const uint32_t Ci = std::min(Chunks - 1, Row / Step / ChunkQuads), Cj = std::min(Chunks - 1, Col / Step / ChunkQuads);
+            return Sfs[(size_t)Ci * Chunks + Cj];
+        };
+
         std::vector<int64_t> Number((size_t)M * M, -1);
         const auto Id = [&](Maps::Surface& Sf, uint32_t I, uint32_t J) {
             int64_t& Slot = Number[(size_t)I * M + J];
@@ -481,11 +639,11 @@ namespace IwTerrain
             Maps::Vertex V;
             V.Pos[0] = X0 + (float)Col * Dx;
             V.Pos[1] = Y0 + (float)Row * Dy;
-            V.Pos[2] = Sample(Row, Col);
+            V.Pos[2] = GridZ(Row, Col);
             const uint32_t C0 = Col >= Step ? Col - Step : 0, C1 = std::min(W - 1u, Col + Step);
             const uint32_t R0 = Row >= Step ? Row - Step : 0, R1 = std::min(H - 1u, Row + Step);
-            const float Gx = (Sample(Row, C1) - Sample(Row, C0)) / ((float)(C1 - C0) * Dx);
-            const float Gy = (Sample(R1, Col) - Sample(R0, Col)) / ((float)(R1 - R0) * Dy);
+            const float Gx = (GridZ(Row, C1) - GridZ(Row, C0)) / ((float)(C1 - C0) * Dx);
+            const float Gy = (GridZ(R1, Col) - GridZ(R0, Col)) / ((float)(R1 - R0) * Dy);
             const float Len = std::sqrt(Gx * Gx + Gy * Gy + 1.0f);
             V.Normal[0] = -Gx / Len, V.Normal[1] = -Gy / Len, V.Normal[2] = 1.0f / Len;
             // the colour map covers the grid, its first row the grid's first (rows along y)
@@ -506,14 +664,52 @@ namespace IwTerrain
                 for (uint32_t I = I0; I < I1; I++)
                     for (uint32_t J = J0; J < J1; J++)
                     {
-                        if (!QuadDrawn(Coords[I], Coords[J])) continue;
+                        if (!QuadDrawn(Coords[I], Coords[J]) || InRefined(Coords[I], Coords[J])) continue;
                         const uint32_t A = Id(Sf, I, J), B = Id(Sf, I, J + 1), C = Id(Sf, I + 1, J), D = Id(Sf, I + 1, J + 1);
                         // the game's front face is clockwise seen from above (Maps::Surface keeps the game's winding)
                         Sf.Indices.insert(Sf.Indices.end(), { A, D, B, A, C, D });
                     }
             }
+
+        // a lattice point as a vertex (normals from the points around it)
+        const auto LatticeVertex = [&](uint32_t Lr, uint32_t Lc) {
+            Maps::Vertex V;
+            V.Pos[0] = X0 + (float)Lc * LDx;
+            V.Pos[1] = Y0 + (float)Lr * LDy;
+            V.Pos[2] = LatticeZ(Lr, Lc);
+            const float Gx = (LatticeZ(Lr, (int64_t)Lc + 1) - LatticeZ(Lr, (int64_t)Lc - 1)) / (2 * LDx);
+            const float Gy = (LatticeZ((int64_t)Lr + 1, Lc) - LatticeZ((int64_t)Lr - 1, Lc)) / (2 * LDy);
+            const float Len = std::sqrt(Gx * Gx + Gy * Gy + 1.0f);
+            V.Normal[0] = -Gx / Len, V.Normal[1] = -Gy / Len, V.Normal[2] = 1.0f / Len;
+            V.Uv[0] = (float)Lc / (float)Lat;
+            V.Uv[1] = (float)Lr / (float)Lat;
+            return V;
+        };
+        // the refined tiles: their lattice quads where the nodes are drawn whole
+        for (const auto& [K, T] : Fine)
+        {
+            const uint32_t R0 = (K / FineTiles) * TC, C0 = (K % FineTiles) * TC;
+            Maps::Surface& Sf = ChunkOf(R0 / K4, C0 / K4);
+            std::vector<int64_t> Local((size_t)(TC + 1) * (TC + 1), -1);
+            const auto Point = [&](uint32_t I, uint32_t J) {
+                int64_t& Slot = Local[(size_t)I * (TC + 1) + J];
+                if (Slot < 0) Sf.Vertices.push_back(LatticeVertex(R0 + I, C0 + J)), Slot = (int64_t)Sf.Vertices.size() - 1;
+                return (uint32_t)Slot;
+            };
+            for (uint32_t I = 0; I < TC; I++)
+                for (uint32_t J = 0; J < TC; J++)
+                {
+                    const uint32_t Node = ((R0 + I) / 32) * Side + (C0 + J) / 32;
+                    if (!Drawn[Node] || Partial.count(Node)) continue;
+                    const uint32_t A = Point(I, J), B = Point(I, J + 1), C = Point(I + 1, J), D = Point(I + 1, J + 1);
+                    Sf.Indices.insert(Sf.Indices.end(), { A, D, B, A, C, D });
+                    Counters["terrain_refined_quads"]++;
+                }
+        }
+
         // the partial nodes, their points on the grid (bilinear when the grid is coarser than the
-        // nodes' 32 cells), each in the chunk holding its first point
+        // nodes' 32 cells; the lattice's heights when a tile is refined), each in the chunk holding
+        // its first point
         const float Scale = Side != 0 ? (float)(W - 1) / (float)(Side * 32) : 1.0f;
         const auto Height = [&](float Row, float Col) {
             Row = std::clamp(Row, 0.0f, (float)(H - 1)), Col = std::clamp(Col, 0.0f, (float)(W - 1));
@@ -532,6 +728,11 @@ namespace IwTerrain
             std::map<uint16_t, uint32_t> Local;
             const auto Point = [&](uint16_t Vtx) {
                 if (const auto It = Local.find(Vtx); It != Local.end()) return It->second;
+                if (Refined)
+                {
+                    Sf.Vertices.push_back(LatticeVertex(NodeRow * 32 + Vtx / 33, NodeCol * 32 + Vtx % 33));
+                    return Local[Vtx] = (uint32_t)Sf.Vertices.size() - 1;
+                }
                 const float Row = (float)(NodeRow * 32 + Vtx / 33) * Scale, Col = (float)(NodeCol * 32 + Vtx % 33) * Scale;
                 Maps::Vertex V;
                 V.Pos[0] = X0 + Col * Dx;

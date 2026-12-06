@@ -367,10 +367,11 @@ void IwctxReaders::LoadGameNames(const std::vector<const char*>& Packages)
         if (Loaded.insert(F).second) CoDAssets::AssetNameCache.LoadIndex((Index / F).string());
 }
 
-DiskGame::CipherSource IwctxReaders::ScriptStringCipher(const char* Profile)
+DiskGame::CipherSource IwctxReaders::ScriptStringCipher(const char* Profile, const char* Exe)
 {
     DiskGame::CipherSource S;
     S.Profile = Profile;
+    S.Exe = Exe;
     S.Reads = [](const std::string& Zone) { return !Strings::ToLower(Zone).ends_with("_tr.ff"); };
     S.Strings = [Profile](const std::string&, ByteView Z, bool, std::vector<std::string>& Script, std::vector<std::string>&) {
         std::string Error;

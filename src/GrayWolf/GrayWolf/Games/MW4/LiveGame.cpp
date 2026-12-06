@@ -1,8 +1,8 @@
 #include "stdafx.h"
 
 // Modern Warfare 4's readers, as the common code reaches them (ICoDGame.h). Read from its files only
-// (Games/MW4/DiskGame.cpp serves a zone to them): no running-game session. Models, materials and
-// images are Black Ops 7's layouts (GameMW4.h), sounds and anims its own.
+// (Games/MW4/DiskGame.cpp serves a zone to them): no running-game session. Models and images are
+// Black Ops 7's layouts (GameMW4.h), materials its own since the 2026-12-04 update, sounds and anims its own.
 
 #include "ICoDGame.h"
 #include "Games/BO7/GameBlackOps7.h"
@@ -18,7 +18,7 @@ namespace
         bool ReadsMeshesInParallel() const override { return true; }
         // (the engine's own numbering, as MWIII's modern_warfare_6: Modern Warfare 2019's is _4)
         const char* GetExportFolderName() const override { return "modern_warfare_7"; }
-        std::unique_ptr<XModel_t> ReadXModel(const CoDModel_t* Model) const override { return GameBlackOps7::ReadXModel(Model); }
+        std::unique_ptr<XModel_t> ReadXModel(const CoDModel_t* Model) const override { return GameBlackOps7::ReadXModel(Model, GameMW4::Material); }
         std::unique_ptr<XImageDDS> ReadXImage(const CoDImage_t* Image) const override { return GameBlackOps7::ReadXImage(Image); }
         std::unique_ptr<XSound> ReadXSound(const CoDSound_t* Sound) const override { return GameMW4::ReadXSound(Sound); }
         std::unique_ptr<XAnim_t> ReadXAnim(const CoDAnim_t* Animation) const override { return GameMW4::ReadXAnim(Animation); }

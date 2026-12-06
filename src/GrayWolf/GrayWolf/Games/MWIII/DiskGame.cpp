@@ -25,6 +25,7 @@
 #include "Games/IW/IWZone.h"
 #include "Games/IW/IwAnimOwners.h"
 #include "Games/IW/IwBesideZones.h"
+#include "Games/IW/IwCamoItems.h"
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwEntityKeys.h"
 #include "Games/IW/IwWeaponStats.h"
@@ -40,6 +41,7 @@
 #include <format>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -103,6 +105,21 @@ namespace
             const auto Decrypt = [this](const std::string& Raw) { return Decrypted(Raw); };
             ExportsColumnTables(ColumnTypes::Mwiii, Decrypt);
             ExportsAssetRefs(Decrypt);
+            // camo (0x1d0): its name hash at 0, 13 image pointers from 0x10 to 0x70 (an image inline or a
+            // name-only header), two vfx at 0x1a0 and 0x1c0, a materialanimation at 0x1c8
+            {
+                CamoLayout L;
+                L.ImagesFrom = 0x10, L.ImagesTo = 0x78;
+                L.Assets = { { "vfx", 0x1a0 }, { "vfx2", 0x1c0 }, { "materialanimation", 0x1c8 } };
+                L.HashName = [](const std::string& Type, uint64_t Hash) {
+                    return CoDAssets::GetHashedName(Type == "image" ? "ximage" : Type == "vfx2" ? "vfx" : Type.c_str(), Hash & HashMask);
+                };
+                L.Describe = [this](const std::map<uint64_t, std::string>& Camos, std::map<uint64_t, nlohmann::ordered_json>& Out) {
+                    const auto Index = Owner != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Install) : nullptr;
+                    IwCamoItems::Describe(Camos, CamoItems(), HashMask, ExporterOf(Kind::ScriptBundles), Index.get(), Out);
+                };
+                ExportsCamos(std::move(L));
+            }
             // the zone's entities, one TSV (IwctxReaders::ExportMapEnts): map_ents' pairs at 8 (AddEntities)
             Exports(Kind::MapEnts, [this](const Context& C, Totals& T) {
                 std::vector<IwctxReaders::MapEntity> Ents;
@@ -181,6 +198,7 @@ namespace
                               BundleValue::Anim,   BundleValue::Hash, BundleValue::Raw,         BundleValue::Hash,  BundleValue::Raw,
                               BundleValue::Hash };
             ExportsScriptBundles(Bundles, Decrypt);
+            CamoBundles = Bundles;
             // mapinfo (0xa0, 0x3af4520): the scriptbundle table at 0x80; string fields 8 to 0x28 and
             // 0x38, an image at 0x30 (8 the map, 0x10 its name's localize key, 0x18 its description's,
             // 0x20 its game types, 0x28 its loading image's name: their values on the 106 mapinfos of
@@ -270,9 +288,84 @@ namespace
             }
             const char* Prefix = K == Kind::Model ? "xmodel" : K == Kind::Anim ? "xanim" : K == Kind::Image ? "ximage"
                                : K == Kind::Sound ? "xsound" : K == Kind::Script ? "script" : K == Kind::Rawfile ? "rawfile"
-                               : K == Kind::Data ? "stringtable" : K == Kind::Material ? "xmaterial" : K == Kind::Fx ? "vfx" : "asset";
-            return CoDAssets::GetHashedName(Prefix, At<uint64_t>(Image(), Pos) & HashMask);
+                               : K == Kind::Data ? "stringtable" : K == Kind::Material ? "xmaterial" : K == Kind::Fx ? "vfx"
+                               : K == Kind::Camo ? "camo" : "asset";
+            std::string Name = CoDAssets::GetHashedName(Prefix, At<uint64_t>(Image(), Pos) & HashMask);
+            // a camo no index names: by its camo item's ref, else by its images' names (camo_a_02 of
+            // camo_a_02_c&defaultspec~...), either proven by the camo's hash
+            if (K == Kind::Camo && Name.rfind("camo_", 0) == 0)
+            {
+                const uint64_t Id = At<uint64_t>(Image(), Pos) & HashMask;
+                if (const auto It = CamoItems().find(Id); It != CamoItems().end()) return It->second.Ref;
+                if (std::string N = CamoFromImages(Pos, Id); !N.empty()) return N;
+            }
+            return Name;
         }
+        std::string CamoFromImages(int64_t Pos, uint64_t Id) const
+        {
+            for (int64_t At0 = 0x10; At0 < 0x78; At0 += 8)
+            {
+                const int64_t Here = Off(PointerAt(Pos + At0));
+                if (Here < 0) continue;
+                const std::string Img = AssetName(Kind::Image, Here);
+                size_t From = 0;
+                while (From < Img.size())
+                {
+                    const size_t To = std::min(Img.find('&', From), Img.find('~', From));
+                    std::string Part = Img.substr(From, To == std::string::npos ? std::string::npos : To - From);
+                    // the part, then cut at each '_' from its end
+                    while (!Part.empty())
+                    {
+                        if ((IwctxReaders::AssetHash(Part) & HashMask) == Id) return Part;
+                        const size_t Cut = Part.rfind('_');
+                        if (Cut == std::string::npos) break;
+                        Part.resize(Cut);
+                    }
+                    if (To == std::string::npos) break;
+                    From = To + 1;
+                }
+            }
+            return std::string();
+        }
+        // the zone's camo items by camo hash (60 bits: IwCamoItems), found once by their "ref" field alone
+        ScriptBundleLayout CamoBundles;
+        const std::map<uint64_t, IwCamoItems::Item>& CamoItems() const
+        {
+            const std::lock_guard<std::mutex> G(CamoItemsLock);
+            if (CamoItemsRead) return *CamoItemsRead;
+            std::set<uint64_t> Ids;
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "camo")) Ids.insert(At<uint64_t>(Image(), I.Pos) & HashMask);
+            CamoItemsRead.emplace();
+            if (!Ids.empty())
+                *CamoItemsRead = IwCamoItems::Find(BundleItems(CamoBundles, IwCamoItems::RefKey(), [this](const std::string& Raw) { return Decrypted(Raw); }), Ids,
+                                                   [](const std::string& N) { return IwctxReaders::AssetHash(N) & HashMask; });
+            const_cast<MWIIIZone*>(this)->Counter("camo_items") += CamoItemsRead->size();
+            return *CamoItemsRead;
+        }
+        mutable std::optional<std::map<uint64_t, IwCamoItems::Item>> CamoItemsRead;
+        // its camos' display names, their weapons' and unlocks' texts (IwCamoItems), in its language zone
+        // (its localize keys: the names' 60-bit hashes, LocalizeEntry's)
+        void Labels(std::vector<LabelAsk>& Out) const override
+        {
+            const auto& Items = CamoItems();
+            if (Items.empty()) return;
+            const std::string Stem = fs::path(FastFilePath()).stem().string();
+            const auto Localized = [](uint64_t H) {
+                const auto Found = CoDAssets::AssetNameCache.NameDatabase.find(H & HashMask);
+                return Found != CoDAssets::AssetNameCache.NameDatabase.end() ? Found->second : std::format("localize_{:x}", H & HashMask);
+            };
+            const auto Hash = [](const std::string& N) { return IwctxReaders::AssetHash(N) & HashMask; };
+            for (const auto& I : Walk().Instances)
+            {
+                if (!OwnerIs(I, "camo")) continue;
+                const auto It = Items.find(At<uint64_t>(Image(), I.Pos) & HashMask);
+                if (It == Items.end()) continue;
+                IwCamoItems::Asks({ Kind::Camo, AssetName(Kind::Camo, I.Pos) }, It->second, Stem, Localized,
+                                  [&](const std::string& W) { return IwCamoItems::WeaponKeys(W, Hash, Localized); }, Out);
+            }
+        }
+        mutable std::mutex CamoItemsLock;
         // a name-only header, defined in another zone: a model with neither skeleton nor LODs, an
         // image with no levels and no pixels
         bool IsReference(Kind K, const std::string& Name, int64_t Pos) const override
@@ -1176,14 +1269,24 @@ namespace
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }
+        // the zones holding camos (cod23\global_shared_mp 1 240 of 1 337, ingame_mp/bm/br/ob, ww_global_shared_mp,
+        // global_stream_mp, code_post_gfx and two maps' *_gw* zones), which an index of before them reads again
+        bool IndexRereads(Kind K, const std::string& Zone) const override
+        {
+            if (K != Kind::Camo) return true;
+            const std::string S = ExportNaming::Lower(std::filesystem::path(Zone).stem().string());
+            return S == "code_post_gfx" || S.find("global_s") != std::string::npos || S.rfind("ingame_", 0) == 0 ||
+                   (S.rfind("mp_", 0) == 0 && S.find("_gw") != std::string::npos);
+        }
 
         // the string cipher's strings (DiskGame::EnsureStringCipher): every zone's script strings but
         // the transient ones', and the localize texts of a language's zones
         const DiskGame::CipherSource* CipherStrings() const override
         {
-            static const auto Source = [](const char* Profile) {
+            static const auto Source = [](const char* Profile, const char* Exe) {
                 DiskGame::CipherSource S;
                 S.Profile = Profile;
+                S.Exe = Exe;
                 S.Reads = [](const std::string& Zone) { return !Strings::ToLower(Zone).ends_with("_tr.ff"); };
                 S.Strings = [](const std::string&, ByteView Z, bool Language, std::vector<std::string>& Script, std::vector<std::string>& Localized) {
                     Script = IWZone::InlineScriptStrings(Z);
@@ -1191,7 +1294,7 @@ namespace
                 };
                 return S;
             };
-            static const DiskGame::CipherSource Multiplayer = Source("mwiii"), Solo = Source("mwiii_sp");
+            static const DiskGame::CipherSource Multiplayer = Source("mwiii", "cod23-cod.exe"), Solo = Source("mwiii_sp", "sp23/sp23-cod.exe");
             return Campaign ? &Solo : &Multiplayer;
         }
 

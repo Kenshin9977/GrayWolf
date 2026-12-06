@@ -360,7 +360,7 @@ void LoadGamePanel::DoListDiskZones()
 
 void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGame::ExportOptions& Options, const std::string& Install)
 {
-    auto Ix = DiskGame::ZoneIndex::Kept(Game, Options, Install);
+    auto Ix = DiskGame::ZoneIndex::Kept(Game, Options, Install, true);
     std::vector<std::string> Listed;
     {
         std::lock_guard<std::mutex> Lk(Mutex);

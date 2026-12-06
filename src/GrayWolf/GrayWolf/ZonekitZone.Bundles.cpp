@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <format>
 #include <functional>
 #include <set>
@@ -45,6 +46,100 @@ namespace
 void ZonekitZone::ExportsScriptBundles(const ScriptBundleLayout& L, std::function<std::string(const std::string&)> Decrypt)
 {
     ExportsBundleTrees(DiskGame::Kind::ScriptBundles, { { "scriptbundle", L.Table, L.TypeHash } }, L, Decrypt);
+}
+
+std::vector<ZonekitZone::BundleItem> ZonekitZone::BundleItems(const ScriptBundleLayout& L, uint64_t Must,
+                                                               const std::function<std::string(const std::string&)>& Decrypt) const
+{
+    std::vector<BundleItem> Out;
+    const auto& Img = Image();
+    const auto In = [&](int64_t P, int64_t N) { return P >= 0 && P + N <= (int64_t)Img.size(); };
+    const auto KindOf = [&L](uint8_t Code) { return Code < L.Types.size() ? L.Types[Code] : V::Raw; };
+    const auto Fnv = [](const char* S) {
+        uint64_t H = 0xCBF29CE484222325ull;
+        for (; *S; S++) H = (H ^ (uint8_t)*S) * 0x100000001B3ull;
+        return H;
+    };
+    static const uint64_t LabelKey = Fnv("label"), ArgumentsKey = Fnv("arguments");
+    // a table's entries {key, type, value}, in key order
+    struct Entry
+    {
+        uint64_t Key;
+        V Type;
+        uint64_t Value;
+    };
+    const auto Entries = [&](int64_t Tab) {
+        std::vector<Entry> E;
+        const uint32_t Count = At<uint32_t>(Img, Tab + L.Count);
+        const int64_t Keys = Off(PointerAt(Tab + L.Keys)), Values = Off(PointerAt(Tab + L.Entries));
+        if (Count == 0 || Count > 0x10000 || !In(Keys, (int64_t)Count * 8) || !In(Values, (int64_t)Count * 0x10)) return E;
+        for (uint32_t K = 0; K < Count; K++)
+        {
+            const int64_t At0 = Values + (int64_t)K * 0x10;
+            E.push_back({ At<uint64_t>(Img, Keys + (int64_t)K * 8), KindOf(At<uint8_t>(Img, At0)), At<uint64_t>(Img, At0 + 8) });
+        }
+        return E;
+    };
+    const auto Text = [&](uint64_t Value) {
+        const int64_t Record = Off(Value);
+        if (!In(Record, 8)) return std::string();
+        std::string S = TextAt(Record);
+        return Decrypt && !S.empty() ? Decrypt(S) : S;
+    };
+    // an array's elements' values and types
+    const auto Elements = [&](uint64_t Value) {
+        std::vector<std::pair<V, uint64_t>> E;
+        const int64_t To = Off(Value);
+        if (!In(To, 0x20)) return E;
+        const uint32_t N = At<uint32_t>(Img, To + L.ArrayCount);
+        const int64_t Elems = Off(PointerAt(To + L.ArrayElements));
+        if (N == 0 || N > 0x1000 || !In(Elems, (int64_t)N * L.ArrayStride)) return E;
+        for (uint32_t J = 0; J < N; J++)
+        {
+            const int64_t At0 = Elems + (int64_t)J * L.ArrayStride;
+            if (L.ArrayType >= 0) E.emplace_back(KindOf(At<uint8_t>(Img, To + L.ArrayType)), At<uint64_t>(Img, At0));
+            else E.emplace_back(KindOf(At<uint8_t>(Img, At0)), At<uint64_t>(Img, At0 + 8));
+        }
+        return E;
+    };
+    const auto IsTable = [](V T) { return T == V::Struct || T == V::KeyedStruct; };
+    std::set<uint64_t> Done;
+    for (const auto& I : R.Instances)
+    {
+        if (I.Parent >= 0 || !OwnerIs(I, "scriptbundle")) continue;
+        const uint64_t Id = At<uint64_t>(Img, I.Pos) & 0x7FFFFFFFFFFFFFFFull;
+        const auto Top = Entries(I.Pos + L.Table);
+        if (std::none_of(Top.begin(), Top.end(), [&](const Entry& E) { return E.Key == Must && E.Type == V::String; }) || !Done.insert(Id).second)
+            continue;
+        BundleItem B;
+        const std::string Name = KnownHash(Id);
+        B.Bundle = Name.empty() ? std::format("{:016x}", Id) : Name;
+        for (const auto& E : Top)
+        {
+            if (E.Type == V::String) B.Strings[E.Key] = Text(E.Value);
+            else if (E.Type == V::Localize || E.Type == V::Hash || E.Type == V::Asset) B.Hashes[E.Key] = E.Value;
+            else if (IsTable(E.Type))
+            {
+                // a {label, arguments} record
+                BundleItem::Label Lb;
+                for (const auto& F : Entries(Off(E.Value)))
+                    if (F.Key == LabelKey && F.Type == V::Localize) Lb.Key = F.Value;
+                    else if (F.Key == ArgumentsKey && F.Type == V::Array)
+                        for (const auto& [T, Arg] : Elements(F.Value))
+                        {
+                            std::string First;
+                            if (IsTable(T))
+                                for (const auto& G : Entries(Off(Arg)))
+                                    if (G.Type == V::String && First.empty()) First = Text(G.Value);
+                            if (T == V::String) First = Text(Arg);
+                            Lb.Args.push_back(First);
+                        }
+                if (Lb.Key != 0) B.Labels.push_back(std::move(Lb));
+            }
+        }
+        Out.push_back(std::move(B));
+    }
+    return Out;
 }
 
 void ZonekitZone::ExportsBundleTrees(DiskGame::Kind K, std::vector<BundleOwner> Owners, const ScriptBundleLayout& L,

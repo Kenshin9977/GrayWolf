@@ -1791,11 +1791,22 @@ void ZonekitZone::DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& 
             if (!Name.empty() && !IsReference(Kind::Material, Name, I.Pos) && Materials.insert(ExportNaming::Lower(Name)).second)
                 Out.push_back({ { Kind::Material, std::move(Name) }, I.Pos });
         }
+    // the camos it defines, for a game that exports them (each name once)
+    std::set<std::string> Camos;
+    if (CamoType)
+        for (const auto& I : R.Instances)
+        {
+            if (!OwnerIs(I, CamoType)) continue;
+            std::string Name = AssetName(Kind::Camo, I.Pos);
+            if (!Name.empty() && !IsReference(Kind::Camo, Name, I.Pos) && Camos.insert(ExportNaming::Lower(Name)).second)
+                Out.push_back({ { Kind::Camo, std::move(Name) }, I.Pos });
+        }
 }
 
 std::string ZonekitZone::IndexKey() const
 {
-    // an index made before the zones listed their materials is made again
+    // an index made before the zones listed their materials is made again (one made before their
+    // camos is not: the camos are kept beside it, ZoneIndex's side kinds)
     return ProfileKey(*Loaded) + (MaterialType ? "+materials2" : "");
 }
 

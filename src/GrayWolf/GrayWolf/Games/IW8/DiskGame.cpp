@@ -22,6 +22,7 @@
 #include "Games/IW8/VfxLayout.h"
 #include "Games/IW/IWMaterialBooks.h"
 #include "Games/IW/IwAnimOwners.h"
+#include "Games/IW/IwCamoTable.h"
 #include "Games/IW/IwWeaponStats.h"
 #include "Games/IW/IWZone.h"
 #include "Games/IW/IwBesideZones.h"
@@ -31,6 +32,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <mutex>
 #include <format>
 #include <fstream>
 #include <functional>
@@ -217,6 +219,7 @@ namespace
             : IWZone(Path), Books(MaterialLayout(), std::move(CacheDir), [Path, Packages] { return BookZones(Path, Packages.get()); })
         {
             using namespace DiskGame;
+            CamoPackages = Packages;
             Exports(Kind::Image, [this](const Context& C, Totals& T) { ExportImages(C, T); });
             Exports(Kind::Sound, [this](const Context& C, Totals& T) { ExportSounds(C, T); });
             Exports(Kind::Map, [this](const Context& C, Totals& T) { ExportMap(C, T); });
@@ -272,6 +275,7 @@ namespace
                 if (C.Kinds.count(Kind::Image) && !N.Images.empty()) ExportTextures(N.Images, C, T);
                 for (const auto& [K, V] : N.Named()) Counter(K) += V;
             });
+            ExportsCamos(Camos());
             // a model's LODs may be another zone's xmodelsurfs (common_mp's viewhands_base_iw8, its
             // mesh in global_stream_mp): those zones are loaded beside first
             if (const auto* Models = ExporterOf(Kind::Model))
@@ -279,6 +283,72 @@ namespace
                     LoadMeshesBeside(C);
                     Read(C, T);
                 });
+        }
+
+        // camo (0x128, the camo table): its name at 0, its images a list {u32 semantic 0, image* 8} x
+        // 0x10 at 0x10 (count u32 0x18), two vfx at 0x100 and 0x120. An image's GfxImage (0xe8): format
+        // u8 0x14, the zone's level u16 0x24 x 0x26, four streamed levels {key 0, width u16 0x24,
+        // height 0x26} x 0x28 from 0x38 (the largest one with a key its full size)
+        CamoLayout Camos()
+        {
+            CamoLayout L;
+            L.Hashed = false;
+            L.ImageList = 0x10, L.ImageListCount = 0x18, L.ImageStride = 0x10, L.ImageSemantic = 0, L.ImageRecordImage = 8;
+            L.ImageWidth = 0x24, L.ImageHeight = 0x26, L.ImageFormat = 0x14;
+            L.Assets = { { "vfx", 0x100 }, { "vfx2", 0x120 } };
+            L.FullSize = [this](int64_t Here) {
+                std::pair<uint32_t, uint32_t> Best{ 0, 0 };
+                if (Here + 0x38 + 4 * 0x28 > (int64_t)Image().size()) return Best;
+                for (int64_t Level = 0; Level < 4; Level++)
+                {
+                    const int64_t M = Here + 0x38 + Level * 0x28;
+                    if (At<uint64_t>(Image(), M) != 0) Best = { At<uint16_t>(Image(), M + 0x24), At<uint16_t>(Image(), M + 0x26) };
+                }
+                return Best;
+            };
+            // which game it is of (Warzone's global_mp holds Modern Warfare 2019's camos, Vanguard's
+            // s4_ and Cold War's t9 ones), what code_post_gfx's camo table says of it (IwCamoTable)
+            // (its display name, category's and unlock text as the install index kept them)
+            L.Extra = [this](int64_t, nlohmann::ordered_json& J) {
+                J["game"] = IwCamoTable::GameOf(J.value("name", std::string()), "Modern Warfare (2019)");
+                const auto& Facts = CamoTable();
+                const auto Index = Owner != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Install) : nullptr;
+                IwCamoTable::Describe(Facts, Index.get(), J);
+                if (!CamoTableCounted)
+                {
+                    CamoTableCounted = true;
+                    for (const auto& [K, N] : Facts.Counts) Counter(K) += N;
+                }
+            };
+            return L;
+        }
+        // code_post_gfx's camo table (IwCamoTable), pulled beside the zone from the packages
+        const IwCamoTable::Facts& CamoTable() const
+        {
+            IwCamoTable::Source S;
+            S.Profile = "iw8", S.Install = Install;
+            S.Pull = [this](const std::string& N) {
+                const fs::path Dir = fs::path(FastFilePath()).parent_path();
+                std::error_code Ec;
+                if (fs::exists(Dir / N, Ec)) return (Dir / N).string();
+                std::string Error;
+                // (an index build's workers pull their zones one at a time)
+                std::unique_lock<std::mutex> Pulling;
+                if (Options.Indexing) Pulling = std::unique_lock<std::mutex>(DiskGame::IndexPackageLock());
+                const auto Got = CamoPackages ? TreyarchPackages::ExtractFastFiles(CamoPackages.get(), N, Dir.string(), Error, ".fp") : std::vector<std::string>{};
+                return Got.empty() ? std::string() : Got[0];
+            };
+            S.Clear = [this](const std::string& Raw) { return Decrypted(Raw); };
+            return IwCamoTable::Read(S);
+        }
+        // its camos' display names, categories' and unlock texts (IwCamoTable), in its language zones
+        void Labels(std::vector<LabelAsk>& Out) const override
+        {
+            std::vector<std::string> Camos;
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "camo"))
+                    if (std::string N = AssetName(DiskGame::Kind::Camo, I.Pos); !N.empty() && !IsReference(DiskGame::Kind::Camo, N, I.Pos)) Camos.push_back(std::move(N));
+            if (!Camos.empty()) IwCamoTable::Asks(CamoTable(), Camos, fs::path(FastFilePath()).stem().string(), Out);
         }
 
         // an effect's materials with their atlas grid and techset, which their name-only headers here
@@ -613,6 +683,8 @@ namespace
         }
 
         IWMaterialBooks::Lookup Books;
+        std::shared_ptr<CoDPackageCache> CamoPackages;   // where Camos() pulls the camo table's zones from
+        bool CamoTableCounted = false;
         IwBeside::Set Beside;   // the zones holding the xmodelsurfs this one names only (LoadMeshesBeside)
         bool BesideTried = false;
         // the readers' lookup into Books while the zone is served (after Books: it ends first)
@@ -1013,6 +1085,34 @@ namespace
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }
+        // the zones holding camos (global_mp 639 of 653, its ww_, sa_, kr15_, jp_ twins), which an
+        // index of before them reads again
+        bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
+        {
+            return K != DiskGame::Kind::Camo || ExportNaming::Lower(std::filesystem::path(Zone).stem().string()).ends_with("global_mp");
+        }
+
+        // the string cipher's table published for the install's build (DiskGame::EnsureStringCipher),
+        // taken on the exe's build alone: b1 is no hash of the text here, as on Cold War (0 of 86
+        // texts of fra_ zones the exact table decrypts pass StringCipher::HashChecks); none rebuilt
+        // from the zones (never tried on this game's 25 000 CASC zones)
+        const DiskGame::CipherSource* CipherStrings() const override
+        {
+            static const DiskGame::CipherSource Source = [] {
+                DiskGame::CipherSource S;
+                S.Profile = "iw8";
+                S.Exe = "ModernWarfare.exe";
+                S.HashChecked = false;
+                S.Rebuilds = false;
+                S.Reads = [](const std::string& Zone) { return !ExportNaming::Lower(Zone).ends_with("_tr.ff"); };
+                S.Strings = [](const std::string&, ByteView Z, bool Language, std::vector<std::string>& Script, std::vector<std::string>& Localized) {
+                    Script = IWZone::InlineScriptStrings(Z);
+                    if (Language) IWZone::InlineLocalizeTexts(Z, Localized);
+                };
+                return S;
+            }();
+            return &Source;
+        }
 
         // the anims' archetypes (aianimset), the character scripts playing them and the weapons'
         // animation packages, every zone of the run's joined; global_stream_mp's (the guns and their

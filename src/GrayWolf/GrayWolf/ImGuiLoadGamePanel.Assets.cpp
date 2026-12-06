@@ -56,7 +56,8 @@ namespace
 }
 
 // Worker (the zone list's, an index build's, an export's): the index kept, one row per asset at
-// the first zone defining it, each name in lower case for the search
+// the first zone defining it, each name in lower case for the search, its display name after it
+// when the index has one ("sat_camo_prestige_183 (rosette)": a camo found by either)
 void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix)
 {
     std::shared_ptr<const DiskGame::ZoneIndex> Shared(std::move(Ix));
@@ -67,6 +68,7 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix)
         Rows = std::make_shared<AssetRows>();
         Rows->Rows.reserve(Shared->Entries);
         Rows->Lower.reserve(Shared->Entries);
+        const bool Labelled = Shared->Labelled();
         for (size_t Z = 0; Z < Shared->Zones().size(); Z++)
         {
             const auto& Defined = Shared->Defined(Z);
@@ -75,7 +77,7 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix)
                 const auto In = Shared->DefinedIn(Defined[I]);
                 if (!In.empty() && In.front() != Z) continue;   // listed at its first zone only
                 Rows->Rows.emplace_back((uint32_t)Z, (uint32_t)I);
-                Rows->Lower.push_back(Lower(Defined[I].Name));
+                Rows->Lower.push_back(Lower(Labelled ? Shared->Shown(Defined[I]) : Defined[I].Name));
             }
         }
         Day = FileDay(Shared->File);
@@ -359,7 +361,7 @@ void LoadGamePanel::DrawAssetTab()
                         PickList::Item(Row);
                         ImGui::Checkbox("##pick", &Picked);   // the scope applies it
                         ImGui::TableSetColumnIndex(1);
-                        if (ImGui::Selectable(A.Name.c_str(), AssetFocus == (int)R,
+                        if (ImGui::Selectable(Ix->Shown(A).c_str(), AssetFocus == (int)R,
                                               ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick))
                         {
                             AssetFocus = (int)R;
@@ -394,7 +396,7 @@ void LoadGamePanel::DrawAssetTab()
         const auto [Z, I] = Rows->Rows[AssetFocus];
         const DiskGame::AssetId A = Ix->Defined(Z)[I];
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(A.Name.c_str());
+        ImGui::TextUnformatted(Ix->Shown(A).c_str());
         ImGui::PopTextWrapPos();
         ImGui::TextDisabled("%s", DiskGame::KindName(A.K));
         ImGui::Spacing();
@@ -482,12 +484,12 @@ void LoadGamePanel::Script(const std::string& StepJson)
                 for (size_t i = 0; i < DiskZoneNames.size(); i++)
                     if (DiskZoneNames[i] == Z.get<std::string>()) DiskZoneFlags[i] = 1;
     }
-    // an asset's row by its name (the first of that name)
+    // an asset's row by its name (the first of that name; its display name may follow it)
     const auto Row = [&](const std::string& Name) -> int {
         if (!Rows || !Ix) return -1;
         const std::string Want = Lower(Name);
         for (size_t R = 0; R < Rows->Lower.size(); R++)
-            if (Rows->Lower[R] == Want) return (int)R;
+            if (Rows->Lower[R] == Want || Rows->Lower[R].rfind(Want + " (", 0) == 0) return (int)R;
         return -1;
     };
     const auto Asset = [&](int R) { return Ix->Defined(Rows->Rows[R].first)[Rows->Rows[R].second]; };

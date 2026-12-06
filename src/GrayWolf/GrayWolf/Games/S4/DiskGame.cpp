@@ -11,6 +11,7 @@
 #include "ExportWriters.h"
 #include "Games/IW/IWMaterialBooks.h"
 #include "Games/IW/IWZone.h"
+#include "Games/IW/IwCamoTable.h"
 #include "Games/S4/S4Assets.h"
 #include "Games/S4/S4Readers.h"
 #include "Games/Common/MeshDecode.h"
@@ -23,6 +24,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -98,12 +100,62 @@ namespace
             Exports(Kind::Image, [this](const Context& C, Totals& T) { ExportImages(C, T); });
             Exports(Kind::Sound, [this](const Context& C, Totals& T) { ExportSounds(C, T); });
             Exports(Kind::Map, [this](const Context& C, Totals& T) { ExportMap(C, T); });
+            ExportsCamos(Camos());
             // the models' records checked against the meshes before they are read (counters)
             if (const auto* Models = ExporterOf(Kind::Model))
                 Exports(Kind::Model, [this, Read = *Models](const Context& C, Totals& T) {
                     CheckModels(C);
                     Read(C, T);
                 });
+        }
+
+        // camo (0x148, the s4 tables' camo): its name at 0, its images a list {u32 semantic 0, image*
+        // 8} x 0x10 at 0x10 (count u32 0x18), two vfx at 0x120 and 0x140 (Modern Warfare 2019's camo
+        // with 0x20 more); its images' GfxImage (above) gives their full size. What the game shows of
+        // it: code_post_gfx's camo table and the localized zones beside it (IwCamoTable)
+        CamoLayout Camos()
+        {
+            CamoLayout L;
+            L.Hashed = false;
+            L.ImageList = 0x10, L.ImageListCount = 0x18, L.ImageStride = 0x10, L.ImageSemantic = 0, L.ImageRecordImage = 8;
+            L.ImageWidth = ImageWidth, L.ImageHeight = ImageHeight, L.ImageFormat = ImageFormat;
+            L.Assets = { { "vfx", 0x120 }, { "vfx2", 0x140 } };
+            // (its display name, category's and unlock text as the install index kept them)
+            L.Extra = [this](int64_t, nlohmann::ordered_json& J) {
+                J["game"] = IwCamoTable::GameOf(J.value("name", std::string()), "Vanguard");
+                const auto& Facts = CamoTable();
+                const auto Index = Owner != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Install) : nullptr;
+                IwCamoTable::Describe(Facts, Index.get(), J);
+                if (!CamoTableCounted)
+                {
+                    CamoTableCounted = true;
+                    for (const auto& [K, N] : Facts.Counts) Counter(K) += N;
+                }
+            };
+            return L;
+        }
+        bool CamoTableCounted = false;
+        // code_post_gfx's camo table (IwCamoTable), beside the zone
+        const IwCamoTable::Facts& CamoTable() const
+        {
+            const fs::path Dir = fs::path(FastFilePath()).parent_path();
+            IwCamoTable::Source S;
+            S.Profile = S4Profile, S.Install = Install;
+            S.Pull = [Dir](const std::string& N) {
+                std::error_code Ec;
+                return fs::exists(Dir / N, Ec) ? (Dir / N).string() : std::string();
+            };
+            S.Clear = [this](const std::string& Raw) { return Decrypted(Raw); };
+            return IwCamoTable::Read(S);
+        }
+        // its camos' display names, categories' and unlock texts (IwCamoTable), in its language zones
+        void Labels(std::vector<LabelAsk>& Out) const override
+        {
+            std::vector<std::string> Camos;
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "camo"))
+                    if (std::string N = AssetName(DiskGame::Kind::Camo, I.Pos); !N.empty() && !IsReference(DiskGame::Kind::Camo, N, I.Pos)) Camos.push_back(std::move(N));
+            if (!Camos.empty()) IwCamoTable::Asks(CamoTable(), Camos, fs::path(FastFilePath()).stem().string(), Out);
         }
 
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
@@ -125,8 +177,9 @@ namespace
             Served(true);   // opened: the zone the handlers reach
             // the bone names and notetracks name the zone's script strings by slot, encrypted as Modern
             // Warfare 2019's (DecryptString 0x34658a0, the profile's strings.cipher.txt: 26 504 of 26 504
-            // localize texts of the sample as the game's function gives them); one the table cannot
-            // decrypt is left empty, named by its slot
+            // localize texts of the sample as the game's function gives them; a user's, the table
+            // published for the build or one rebuilt from the zones: CipherStrings); one the table
+            // cannot decrypt is left empty, named by its slot
             Slots = InlineScriptStrings(Zone());
             for (auto& S : Slots)
                 if (std::string Text; CipherDecrypt(S, Text)) S = std::move(Text);
@@ -779,6 +832,30 @@ namespace
         std::vector<std::string> Aliases() const override { return { "s4", "vg" }; }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return std::make_unique<GameZone>(std::string(), std::string()); }
 
+        // the zones holding camos (global_mp and its regional twins, as Modern Warfare 2019's), which an
+        // index of before them reads again
+        bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
+        {
+            return K != DiskGame::Kind::Camo || ExportNaming::Lower(std::filesystem::path(Zone).stem().string()).ends_with("global_mp");
+        }
+
+        // the string cipher's strings (DiskGame::EnsureStringCipher), as Modern Warfare III's: every
+        // zone's script strings but the transient ones', and the localize texts of a language's zones
+        const DiskGame::CipherSource* CipherStrings() const override
+        {
+            static const DiskGame::CipherSource Source = [] {
+                DiskGame::CipherSource S;
+                S.Profile = S4Profile;
+                S.Exe = "Vanguard.exe";
+                S.Reads = [](const std::string& Zone) { return !ExportNaming::Lower(Zone).ends_with("_tr.ff"); };
+                S.Strings = [](const std::string&, ByteView Z, bool Language, std::vector<std::string>& Script, std::vector<std::string>& Localized) {
+                    Script = IWZone::InlineScriptStrings(Z);
+                    if (Language) IWZone::InlineLocalizeTexts(Z, Localized);
+                };
+                return S;
+            }();
+            return &Source;
+        }
         std::unique_ptr<DiskGame::IDiskZone> Open(const std::string& Path, const DiskGame::ExportOptions& Options, std::string& Error) const override
         {
             // the packages images and sounds stream from (--install): the .xsub files beside the .ff

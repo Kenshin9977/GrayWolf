@@ -1477,6 +1477,9 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     // the zones that wrote anims, for the game's anim owners (IDiskGame::AnimOwners)
     const bool OwnAnims = C.Kinds.count(Kind::Anim) && Declared.count(Kind::Anim);
     std::vector<IDiskGame::AnimZone> AnimZones;
+    // the zones whose walk stopped short (their assets past the stop not exported): said once
+    size_t Stopped = 0;
+    std::string FirstStop;
     for (size_t I = 0; Any && I < Zones.size() && !Cancelled(); I++)
     {
         const auto& Path = Zones[I];
@@ -1507,6 +1510,10 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         }
         Mon.Log("zone " + P.ZoneName + " (" + std::to_string(I + 1) + "/" + std::to_string(Zones.size()) + ") " + Opened(*Zone, OpenS, Mon, "open_"));
         if (Zone->WalkedToEnd()) T.ZonesWalked++;
+        else if (const std::string Why = Zone->WalkStop(); !Why.empty())
+        {
+            if (Stopped++ == 0) FirstStop = P.ZoneName + " (" + Why + ")";
+        }
         if (ReaderKey.empty()) ReaderKey = Zone->IndexKey();
         for (Kind K : AllKinds())
         {
@@ -1546,6 +1553,12 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     // a kind no zone could export is reported as unsupported, not as zero
     for (Kind K : T.Unsupported)
         if (T.Kinds.count(K) && T.Kinds[K].Seen == 0) T.Kinds.erase(K);
+    // a walk stopping short is the zone's format moving under the tables (a game update, most
+    // often): an export of nothing must not pass for one of an empty zone
+    if (Stopped)
+        T.Warnings.push_back(std::to_string(Stopped) + " of " + std::to_string(T.Zones) +
+                             (Stopped == 1 ? " zone" : " zones") + " read only up to where the walk stopped, first " + FirstStop +
+                             ": the game's files may be newer than GrayWolf's tables for it (a game update)");
 
     // what a later zone exported is no dependency; the rest comes from the install
     for (auto It = Pending.begin(); It != Pending.end();)

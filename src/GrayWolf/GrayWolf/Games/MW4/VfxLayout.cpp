@@ -10,11 +10,16 @@
 // table (mw4_flat 0xc460980, char*[81]) is Black Ops 7's, name for name in the same order; the module
 // descriptors after it (0x20 each, the data's size at +0x18) give Black Ops 7's sizes but for two:
 // InitDecal 0x40 (0x30) and InitFXCompute 0x70 (0x60), whose data the mw4 tables read as such.
-namespace MW4
+// The 2026-12-04 update (build 26884249, cod.exe 0x6b0296ae; table 0xc7066c0, char*[82]) added one
+// module, "Volumetric" (data 0x10, its descriptor at 0xc706960 + 73 * 0x20), at type 73 between
+// WaterAdvection and TestAge: every type from 73 on is one more (the same modules of 47 zones read
+// 72 -> 72, 73 -> 74, 75 -> 76, 77 -> 78, 80 -> 81 old -> new), every other size unchanged. The
+// material moved 8 bytes earlier with the update (GameMW4::Material): its atlas too.
+namespace
 {
-const Vfx::Layout& VfxLayout()
-{
-    static const Vfx::Layout L = [] {
+    // November's (and the campaign's): Black Ops 7's but for InitDecal and InitFXCompute
+    Vfx::Layout Before()
+    {
         Vfx::Layout V = BO7::VfxLayout();
         V.Game = "mw4";
         for (Vfx::Module& M : V.Modules)
@@ -24,7 +29,31 @@ const Vfx::Layout& VfxLayout()
             else if (std::strcmp(M.Name, "InitFXCompute") == 0) M.Size = 0x70;
         }
         return V;
+    }
+}
+
+namespace MW4
+{
+const Vfx::Layout& VfxLayout()
+{
+    static const Vfx::Layout L = [] {
+        Vfx::Layout V = Before();
+        constexpr int Volumetric = 73;
+        for (Vfx::Module& M : V.Modules)
+            if (M.Id >= Volumetric) M.Id++;
+        Vfx::Module M;
+        M.Id = Volumetric, M.Name = "Volumetric", M.Size = 0x10;
+        V.Modules.push_back(std::move(M));
+        // a material's atlas: rows u8 0x68, columns u8 0x69 (Black Ops 7's 0x70, 0x71)
+        V.MaterialAtlasRows = 0x68, V.MaterialAtlasCols = 0x69;
+        return V;
     }();
+    return L;
+}
+
+const Vfx::Layout& CampaignVfxLayout()
+{
+    static const Vfx::Layout L = Before();
     return L;
 }
 }

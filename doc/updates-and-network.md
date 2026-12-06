@@ -1,0 +1,60 @@
+# Updates and network
+
+[README](../README.md) · [Games](games.md) · [Data dumps](data-dumps.md) · [Export formats](export-formats.md) ·
+[Command line](command-line.md) · [MCP](mcp.md) · [Maps](maps.md) · **Updates and network**
+
+GrayWolf goes online for three things only, each of which can be turned off: the update check, the
+string tables of the games that encrypt their texts, and (only if you allow it) full-size images
+from a game's CDN. It never starts a game and never writes to an install.
+
+## Updates
+
+At start, the GUI checks the latest release of [Kenshin9977/GrayWolf](https://github.com/Kenshin9977/GrayWolf)
+in the background:
+
+- **Hash name packages** (the `package_index` folder, which turns hashed asset names back into
+  names) are downloaded, checked against the release's sha256 and swapped in. If anything fails,
+  the previous files stay. A `package_index` you built yourself (one without
+  `hash-packages.json`) is never overwritten: `GrayWolf.exe update --force` replaces it.
+- **A newer GrayWolf** is only announced, in a bar under the menu: *Download*, then
+  *Restart now*, replaces the program files (not your settings or `package_index`) once
+  GrayWolf has closed. Or click *Later*. An installed GrayWolf updates the same way, and Windows'
+  installed apps list shows the new version.
+- From the command line: `GrayWolf.exe update` updates the packages and reports a newer
+  GrayWolf; `--check` only reports; `--app` also installs the newer GrayWolf.
+  Exports never check for updates. The program is not replaced while another
+  GrayWolf runs from the same folder (another window, an export, an `mcp` server): the update
+  says which process to close.
+
+To turn the check off, untick **Settings > Updates > Check at startup**, set
+`"auto_update": "false"` in `graywolf.json`, or set the environment variable
+`GRAYWOLF_NO_UPDATE=1`. `update_repo` in `graywolf.json` picks another repository; a private one
+needs a GitHub token: set `GRAYWOLF_GITHUB_TOKEN`, or tick **Use the GitHub CLI's token** (it runs
+`gh auth token`). The token is sent only to the GitHub API and is never saved.
+
+## String tables
+
+Modern Warfare 2019, Cold War, Vanguard, Modern Warfare III, Black Ops 6, Black Ops 7 and Modern
+Warfare 4 encrypt their texts (localized strings, bone and notetrack names). The table that decrypts
+them belongs to one build of the game, and is not shipped with GrayWolf: the first export of a game
+downloads the table published for its exact build (matched by the exe's size and timestamp) from
+[wolff-string-tables](https://github.com/Kenshin9977/wolff-string-tables), checks its SHA-256 and
+keeps it in `%LOCALAPPDATA%\wolff\string_tables`. A downloaded table is used only if a sample of the
+install's texts decrypts right with it.
+
+When none is published for your build (a game just updated), GrayWolf rebuilds one from the
+install's own zones (about a minute, once; a few texts may come out wrong), except Modern Warfare
+2019, whose texts are then written empty. `GRAYWOLF_NO_STRING_CIPHER=1` turns the download off.
+
+## Full-size images from the game's CDN
+
+Modern Warfare 2019, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4 install only an image's
+low mips; the game downloads the large ones while it is played. GrayWolf looks for them in this
+order: the installed packages, the game's own `xpak_cache` (read only), GrayWolf's cache
+(`%LOCALAPPDATA%\GrayWolf\cdn`), then the game's CDN.
+
+- **GUI**: asks once, at the first download ever, and keeps the answer; a checkbox under the export
+  formats changes it (`cdn_images` in `graywolf.json`: `ask`, `on` or `off`).
+- **Command line**: nothing is downloaded unless `--cdn-images`; the report counts the images left
+  at a lower size. The MCP server never downloads them.
+- `GRAYWOLF_OFFLINE_IMAGES=1` turns off both the game's cache and the CDN.

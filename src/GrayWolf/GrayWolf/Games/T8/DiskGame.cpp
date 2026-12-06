@@ -5,6 +5,7 @@
 // CASC with their .fd patches, the 1080/4k UI sets, names from the hash index, images through
 // Bo4DiskExport (in-zone or CASC-streamed), and sounds from the zone's own .sabl banks.
 
+#include "Bo4Camos.h"
 #include "Bo4DiskExport.h"
 #include "DBGameAssets.h"
 #include "DiskGame.h"
@@ -29,7 +30,13 @@
 #include <cstdio>
 #include <filesystem>
 #include <format>
+#include <map>
+#include <mutex>
 #include <set>
+#include <string_view>
+#include <unordered_map>
+
+#include <nlohmann/json.hpp>
 
 namespace fs = std::filesystem;
 
@@ -188,6 +195,9 @@ namespace
                 M.ModelLods = offsetof(BO4XModel, MaterialHandlesPtr), M.ModelLodCount = offsetof(BO4XModel, NumLods), M.ModelLodStride = 0x18;
                 ExportsMaterialLinks(M);
             }
+            // the weapon camos (weapon_camo: one weapon's camos by index, Bo4Camos.h), one JSON per camo
+            // and its images by the image kind (ExportCamos)
+            Exports(Kind::Camo, [this](const Context& C, Totals& T) { ExportCamos(C, T); });
             // sound (SndBank 0x130, acts' bo4 sound): aliases at 0x38 (u32 count 0x30) of 0x28 {name hash
             // 0, entries 0x10, i32 count 0x18}, an entry (SndAlias) 0x1c0 holding its file's hash (assetId) at 0x48
             ExportsSoundLinks({ 0x38, 0x30, 0x28, 0, 0x10, 0x18, 0x1c0, 0x48, "sound", true });
@@ -280,7 +290,28 @@ namespace
             ZonekitZone::DefinesAt(Out);
             for (const auto& I : Assets.Images)
                 if (!Bo4DiskExport::IsReference(I)) Out.push_back({ { DiskGame::Kind::Image, I.Name }, I.Pos });
+            // its camos (an index across its weapon_camo, at no one place: the resume index does not
+            // list them, a run asking for one reads the zone whole). Those its tables name only: a zone
+            // without them (mp_common, zm_*, core_frontend: their own weapons' weapon_camo) would list
+            // ~300 camo_index_<k> each, the same camos core_common names
+            for (const auto& C : CamoNames())
+                if (C.Name.rfind("camo_index_", 0) != 0) Out.push_back({ { DiskGame::Kind::Camo, C.Name }, -1 });
         }
+        // its camos' display names (their localized keys, core_common's tables: Bo4Camos): the texts of
+        // <lang>_core_bootstrap (en_core_bootstrap: localize_b3d791eb05ec296 "Dark Matter"), the
+        // English one after when it differs ("Materia oscura / Dark Matter"): the install index's labels
+        void Labels(std::vector<LabelAsk>& Out) const override
+        {
+            for (const auto& C : CamoNames())
+                if (!C.DisplayKey.empty() && C.Name.rfind("camo_index_", 0) != 0)
+                {
+                    LabelAsk A{ { DiskGame::Kind::Camo, C.Name }, "name", { C.DisplayKey }, { "core_bootstrap" } };
+                    A.English = true;
+                    Out.push_back(std::move(A));
+                }
+        }
+        // the game and options it was opened with: the install index its camos' names are read from
+        void SetIndex(const DiskGame::IDiskGame* G, const DiskGame::ExportOptions& O) { Owner = G, IndexOptions = O; }
         // an image as Bo4DiskExport::BuildDds writes it: its largest streamed mip (its size and
         // DXGI format make it), else its pixels in the zone (an array's first layer)
         void Weigh(DiskGame::Kind K, int64_t Pos, DiskGame::Weight& W) const override
@@ -520,7 +551,11 @@ namespace
             const auto& Z = Zone();
             size_t End = 0;
             Text = Bo4DiskExport::ZoneString(Z, (size_t)(Addr - VirtualGameSession::Base), End);
-            Key = Bo4DiskExport::LiveName(At<uint64_t>(Z, Pos + 8) & HashMask, "localize");
+            // GRAYWOLF_BO4_LOCALIZE_HASHES=1: every key as the zone stores it (all 64 bits, the top 4
+            // not masked), even those the name index knows
+            static const bool HashesOnly = [] { char V[4] = {}; return GetEnvironmentVariableA("GRAYWOLF_BO4_LOCALIZE_HASHES", V, sizeof(V)) > 0 && V[0] == '1'; }();
+            const uint64_t Stored = At<uint64_t>(Z, Pos + 8);
+            Key = HashesOnly ? std::format("localize_{:x}", (unsigned long long)Stored) : Bo4DiskExport::LiveName(Stored & HashMask, "localize");
         }
 
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
@@ -529,6 +564,17 @@ namespace
         std::string Entities(int64_t Count, uint64_t Array, const std::function<std::string(uint64_t, int32_t)>& Model);
         // the entity_list's entities, then the trigger_list's, as the map_ents text ("" without them)
         std::string EntityString();
+        // the camo kind (below, after the map ents): the zone as Bo4Camos reads it (ImageAt: its
+        // images by position), its weapon_camo, string tables and camos as they name them (read once)
+        void ExportCamos(const DiskGame::Context& C, DiskGame::Totals& T);
+        Bo4Camos::ZoneView CamoView(const std::unordered_map<int64_t, const Bo4DiskExport::ImageInfo*>& ImageAt) const;
+        std::vector<int64_t> WeaponCamos() const;
+        std::vector<Bo4Camos::Table> CamoTables() const;
+        const std::vector<Bo4Camos::Named>& CamoNames() const;
+        mutable std::optional<std::vector<Bo4Camos::Named>> CamosNamed;
+        mutable std::mutex CamosLock;
+        const DiskGame::IDiskGame* Owner = nullptr;
+        DiskGame::ExportOptions IndexOptions;
 
     private:
         std::shared_ptr<CoDPackageCache> Pkg;
@@ -621,6 +667,130 @@ namespace
         Counter("map_ents_hashes") += N.Hashes;
         Counter("map_ents_hashes_named") += N.HashesNamed;
         return S;
+    }
+
+    Bo4Camos::ZoneView Bo4Zone::CamoView(const std::unordered_map<int64_t, const Bo4DiskExport::ImageInfo*>& ImageAt) const
+    {
+        Bo4Camos::ZoneView Z;
+        Z.Image = &Image();
+        Z.Off = [this](uint64_t A) { return Off(A); };
+        Z.Pointer = [this](int64_t P) { return PointerAt(P); };
+        Z.ImageName = [&ImageAt](int64_t P) {
+            const auto It = ImageAt.find(P);
+            return It != ImageAt.end() ? It->second->Name : std::string();
+        };
+        Z.MaterialName = [this](int64_t P) { return Bo4DiskExport::LiveName(At<uint64_t>(Image(), P) & HashMask, "xmaterial"); };
+        return Z;
+    }
+
+    std::vector<int64_t> Bo4Zone::WeaponCamos() const
+    {
+        std::vector<int64_t> Out;
+        for (const auto& I : Walk().Instances)
+            if (I.Parent < 0 && OwnerIs(I, "weapon_camo")) Out.push_back(I.Pos);
+        return Out;
+    }
+
+    std::vector<Bo4Camos::Table> Bo4Zone::CamoTables() const
+    {
+        std::vector<Bo4Camos::Table> Out;
+        for (const auto& I : Walk().Instances)
+        {
+            if (I.Parent >= 0 || !OwnerIs(I, "stringtable")) continue;
+            Bo4Camos::Table Tb;
+            if (!TypedCells(I.Pos, Tb.Columns, Tb.Rows, Tb.Cells) || Tb.Rows == 0) continue;
+            Tb.Name = AssetName(DiskGame::Kind::Data, I.Pos);
+            Out.push_back(std::move(Tb));
+        }
+        return Out;
+    }
+
+    // the indexes some weapon_camo fills, named by the zone's tables; none after a partial open (its
+    // walk holds some weapon_camo and no table)
+    const std::vector<Bo4Camos::Named>& Bo4Zone::CamoNames() const
+    {
+        static const std::vector<Bo4Camos::Named> None;
+        if (OpenedPartially()) return None;
+        const std::lock_guard<std::mutex> G(CamosLock);
+        if (CamosNamed) return *CamosNamed;
+        std::vector<bool> Filled;
+        const std::unordered_map<int64_t, const Bo4DiskExport::ImageInfo*> NoImages;
+        const Bo4Camos::ZoneView Z = CamoView(NoImages);
+        for (const int64_t P : WeaponCamos()) Bo4Camos::Filled(Z, P, Filled);
+        CamosNamed = Filled.empty() ? std::vector<Bo4Camos::Named>() : Bo4Camos::Names(CamoTables(), Filled);
+        return *CamosNamed;
+    }
+
+    // weapon_camo, the weapons pointing to it (WeaponDef 0xa28) and the zone's string tables, which
+    // name the camo indexes (Bo4Camos.h); each camo's images by the image kind
+    void Bo4Zone::ExportCamos(const DiskGame::Context& C, DiskGame::Totals& T)
+    {
+        using DiskGame::Kind;
+        auto& Kt = T.Kinds[Kind::Camo];
+        Bo4Camos::Source S;
+        S.Zone = Name();
+        for (const auto& N : CamoNames())
+            if (C.Wants(Kind::Camo, N.Name)) S.Camos.push_back(N);
+        if (S.Camos.empty()) return;
+        const auto& Img = Image();
+        std::unordered_map<int64_t, const Bo4DiskExport::ImageInfo*> ImageAt;
+        std::unordered_map<std::string, const Bo4DiskExport::ImageInfo*> ImageNamed;
+        for (const auto& I : Assets.Images)
+        {
+            ImageAt.emplace(I.Pos, &I);
+            auto [It, New] = ImageNamed.emplace(I.Name, &I);
+            if (!New && Bo4DiskExport::IsReference(*It->second) && !Bo4DiskExport::IsReference(I)) It->second = &I;
+        }
+        const Bo4Camos::ZoneView Z = CamoView(ImageAt);
+        const auto Named = [](uint64_t H, const char* Prefix) {
+            const std::string N = KnownName(H & HashMask);
+            return !N.empty() ? N : std::format("{}_{:x}", Prefix, (unsigned long long)(H & HashMask));
+        };
+        std::unordered_map<int64_t, std::vector<std::string>> Users;
+        for (const auto& I : Walk().Instances)
+            if (I.Parent < 0 && OwnerIs(I, "weapon"))
+                if (const int64_t P = Off(PointerAt(I.Pos + 0xa28)); P >= 0) Users[P].push_back(Named(At<uint64_t>(Img, I.Pos), "weapon"));
+        for (const int64_t P : WeaponCamos())
+        {
+            Bo4Camos::WeaponCamo W;
+            W.Name = Named(At<uint64_t>(Img, P), "weapon_camo");
+            if (!Bo4Camos::Read(Z, P, W))
+            {
+                T.Fail(Name(), Kind::Camo, W.Name, "its camos are not in the zone");
+                continue;
+            }
+            if (const auto It = Users.find(P); It != Users.end()) W.Weapons = It->second;
+            std::sort(W.Weapons.begin(), W.Weapons.end());
+            S.Weapons.push_back(std::move(W));
+        }
+        S.Material = Treyarch::MaterialReader([](uint64_t A) { return GameBlackOps4::ReadXMaterial(A); }, [this](uint64_t A) { return Off(A); });
+        S.ImageNamed = [&ImageNamed](const std::string& N, Bo4Camos::ImageFacts& Out) {
+            const auto It = ImageNamed.find(N);
+            if (It == ImageNamed.end()) return false;
+            const auto& I = *It->second;
+            Out.Hash = I.Hash, Out.Width = I.Width, Out.Height = I.Height, Out.Format = I.Format, Out.Here = !Bo4DiskExport::IsReference(I);
+            return true;
+        };
+        const auto Index = Owner != nullptr && !IndexOptions.Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, IndexOptions, IndexOptions.Install) : nullptr;
+        S.Display = [&Index](const std::string& N) { return Index ? Index->Label({ Kind::Camo, N }) : std::string(); };
+        const auto Found = Bo4Camos::Camos(S, [](const std::string&) { return true; });
+        const fs::path Dir = Found.empty() ? fs::path() : fs::path(C.KindDir(Kind::Camo));
+        std::set<std::string> Images;
+        for (size_t N = 0; N < Found.size(); N++)
+        {
+            const auto& Camo = Found[N];
+            if (!C.Advance(N, Found.size(), Camo.Name)) break;
+            Kt.Seen++;
+            const std::string Text = Camo.Json.dump(1, '\t', false, nlohmann::json::error_handler_t::replace) + "\n";
+            if (ExportWriters::WriteBytes(Dir / (ExportNaming::SafeFileName(Camo.Name) + ".json"), reinterpret_cast<const uint8_t*>(Text.data()), Text.size()))
+                Kt.Written++;
+            else T.Fail(Name(), Kind::Camo, Camo.Name, "write failed");
+            Images.insert(Camo.Images.begin(), Camo.Images.end());
+        }
+        C.Advance(Found.size(), Found.size());
+        Counter("camo_weapon_camos") += S.Weapons.size();
+        Counter("camo_images") += Images.size();
+        ExportMaterialImages(std::move(Images), C, T);
     }
 
     std::string Bo4Zone::EntityString()
@@ -829,6 +999,12 @@ namespace
         // the common zones Open pulls under the package lock, under the package lock too) hold the session
         // lock
         bool IndexInParallel() const override { return true; }
+        // the zone listing camos (core_common, its tables naming them: Bo4Zone::DefinesAt), which an
+        // index of before them reads again
+        bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
+        {
+            return K != DiskGame::Kind::Camo || ExportNaming::Lower(std::filesystem::path(Zone).stem().string()) == "core_common";
+        }
         bool IndexWeighsSounds() const override { return true; }
 
         std::unique_ptr<DiskGame::IDiskZone> Open(const std::string& Path, const ExportOptions& Options,
@@ -845,6 +1021,7 @@ namespace
             auto Zone = std::make_unique<Bo4Zone>(Path, Packages(Options), std::move(Common));
             if (!Options.Profile.empty()) Zone->SetProfile(Options.Profile);
             if (!Zone->Open(Error)) return nullptr;
+            Zone->SetIndex(this, Options);
             return Zone;
         }
 

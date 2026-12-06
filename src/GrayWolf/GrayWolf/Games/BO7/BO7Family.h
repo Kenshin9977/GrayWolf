@@ -9,6 +9,7 @@
 #include "ZonekitZone.h"
 #include "Games/IW/IwTerrain.h"
 #include "Games/IW/IwWeaponStats.h"
+#include "Games/BO7/GameBlackOps7.h"
 
 #include <array>
 #include <map>
@@ -43,6 +44,7 @@ namespace BO7Family
         const char *Id = "", *Title = "", *Engine = "", *LiveGame = "";
         const char* Profile = "";             // the zonekit profile
         const char* Folder = "";              // its folder in Call of Duty HQ (cod25)
+        const char* Exe = nullptr;            // its exe, whose build names its published string cipher table
         std::vector<const char*> NamePackages;   // the package index's name files, first wins
         std::string IndexSuffix = "+parts1";      // IndexKey's: the parts the index lists
         // the zones the game loads before a level (code, global, the mode's ingame zones; their
@@ -50,6 +52,14 @@ namespace BO7Family
         // Black Ops 7's (multiplayer, or zombies for a zm_ level)
         std::vector<std::string> LevelZones, AnimZones;
 
+        // material: its fields (Black Ops 7's 0x78; GameBlackOps7.h)
+        BO7MaterialLayout Material;
+        // camo: its image slots' end (from 8, 8 bytes each) and its other assets' pointers (Black Ops
+        // 7's: images to 0x120, its materialanimation at 0x120)
+        int64_t CamoImagesTo = 0x120;
+        std::vector<std::pair<std::string, int64_t>> CamoAssets = { { "materialanimation", 0x120 } };
+        // character: its body, head and archetype script strings (Black Ops 7's 0xe8: 0x68, 0x70, 0x88)
+        std::array<int64_t, 3> CharacterStrings = { 0x68, 0x70, 0x88 };
         // soundbank: aliases, u32 count, alias size, its hash, entries, u16 count, entry size, its sndasset
         std::array<int64_t, 8> SoundLinks{};
         std::shared_ptr<const Techsets::Format> (*Techsets)() = nullptr;   // nullptr: no techsets kind
@@ -101,6 +111,14 @@ namespace BO7Family
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }
+        // the zones holding camos (Black Ops 7: cod25\global_shared_mp 2 412 of 2 422, ww_global_shared_mp,
+        // code_post_gfx), which an index of before them reads again (Modern Warfare 4 alike)
+        bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
+        {
+            if (K != DiskGame::Kind::Camo) return true;
+            const std::string S = ExportNaming::Lower(std::filesystem::path(Zone).stem().string());
+            return S == "global" || S == "code_post_gfx" || S.ends_with("global_shared_mp");
+        }
         const DiskGame::CipherSource* CipherStrings() const override;
         std::unique_ptr<DiskGame::IDiskZone> Open(const std::string& Path, const DiskGame::ExportOptions& Options, std::string& Error) const override;
         std::vector<std::string> AnimOwnerDocuments() const override;

@@ -25,6 +25,7 @@
 #include "Games/Common/StringCipher.h"
 #include "Games/IW/IWZone.h"
 #include "Games/IW/IwBesideZones.h"
+#include "Games/IW/IwCamoItems.h"
 #include "Games/IW/IwctxAnimOwners.h"
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwLanguageNames.h"
@@ -41,6 +42,8 @@
 #include <atomic>
 #include <filesystem>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <thread>
 #include <unordered_map>
 
@@ -53,19 +56,22 @@ namespace
     constexpr int64_t ModelName = 8, ModelLodCount = 0x12, ModelLods = 0x90, LodSize = 0x48, LodSurfs = 8, ModelSurfsSurfs = 8;
 
     // Anim owners (Games/IW/IwctxAnimOwners.h): xanimset (its states and aliases name the xanims);
-    // character (0xe8) {body script string 0x68, head 0x70, archetype 0x88} (their hashes' low u32)
-    const IwctxAnimOwners::Layout& AnimOwnerLayout()
+    // character {body, head, archetype script strings} (their hashes' low u32) at the Spec's
+    // CharacterStrings (Black Ops 7's 0xe8: 0x68, 0x70, 0x88); one layout per such triple, kept
+    const IwctxAnimOwners::Layout& AnimOwnerLayout(const BO7Family::Spec& S)
     {
-        static const IwctxAnimOwners::Layout L = [] {
-            IwctxAnimOwners::Layout L;
-            L.Sets = { "xanimset" };
-            L.Nodes = { "xanimsetstate", "xanimsetalias" };
-            L.CharBody = 0x68, L.CharHead = 0x70, L.CharArchetype = 0x88;
-            L.AnimName = [](uint64_t H) { return GameBlackOps7::HashName("xanim", H); };
-            L.AssetName = [](const char* T, uint64_t H) { return GameBlackOps7::HashName(T, H); };
-            return L;
-        }();
-        return L;
+        static std::mutex Lock;
+        static std::map<std::array<int64_t, 3>, IwctxAnimOwners::Layout> Made;
+        const std::lock_guard<std::mutex> Hold(Lock);
+        auto Found = Made.find(S.CharacterStrings);
+        if (Found != Made.end()) return Found->second;
+        IwctxAnimOwners::Layout L;
+        L.Sets = { "xanimset" };
+        L.Nodes = { "xanimsetstate", "xanimsetalias" };
+        L.CharBody = S.CharacterStrings[0], L.CharHead = S.CharacterStrings[1], L.CharArchetype = S.CharacterStrings[2];
+        L.AnimName = [](uint64_t H) { return GameBlackOps7::HashName("xanim", H); };
+        L.AssetName = [](const char* T, uint64_t H) { return GameBlackOps7::HashName(T, H); };
+        return Made.emplace(S.CharacterStrings, std::move(L)).first->second;
     }
 
     class BO7Zone final : public IWZone
@@ -87,7 +93,10 @@ namespace
             // rawfiles, luafile (0x60) {hash, i32 size 0x3c, buffer 0x40} and string tables, their
             // strings encrypted as the localized ones
             ExportsHashedRawfiles(0x3c, 0x40);
-            ExportsMaterialLinks({ 0x68, 0x6d, 0x28, 0x30, 0x20, 0x18, 0x6c, 0x40, 0x6e, 0x88 });
+            {
+                const auto& M = Family.Material;
+                ExportsMaterialLinks({ M.SlotCount, M.ImageCount, M.Slots, M.Images, M.Techset, M.Flags, M.Layers, M.Constants, M.ConstantCount, 0x88 });
+            }
             // soundbank (0x40): aliases 0x20 (u32 count 0x34) of 0x48 {entries 0x10, hash 0x18, u16
             // count 0x34}, an entry 0x30 with its sndasset at 0x20
             {
@@ -114,9 +123,9 @@ namespace
                     });
                     Read(C, T);
                 });
-            // material (0x78) with its atlas, and particlesystem (0x80) as the vfx core's JSON (Games/IW/Vfx.h)
+            // material (Family.Material) with its atlas, and particlesystem (0x80) as the vfx core's JSON (Games/IW/Vfx.h)
             ExportsMaterials("material", Treyarch::MaterialKind(Materials(), [this](uint64_t A, nlohmann::ordered_json& J) {
-                Vfx::AddAtlas(J, Family.VfxLayout(), Image(), Off(A), 0x78);
+                Vfx::AddAtlas(J, Family.VfxLayout(), Image(), Off(A), Family.Material.Size);
             }));
             Exports(Kind::Fx, [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
@@ -174,6 +183,7 @@ namespace
                 IwctxReaders::ExportMapEnts(C, T, Name(), Ents);
             });
             ExportsAssetRefs(Decrypted);
+            ExportsCamos(Camos());
             ExportsColumnTables(ColumnTypes::Bo6, Decrypted);
             // the weapon assets as struct dumps, a weapon's name at 8, an attachment's at 0x248, its
             // tunables, accuracy, blueprints named after it; the fields proven so far named (WeaponFields)
@@ -204,6 +214,13 @@ namespace
         const BO7Family::Spec& Family;   // what the game on this engine moved
         // ---- the perks kind (below, with the zone's other data kinds)
         void ExportsPerks(const ScriptBundleLayout& Bundles, const std::function<std::string(const std::string&)>& Decrypted);
+        // ---- the camo kind (below, after the perks)
+        ZonekitZone::CamoLayout Camos();
+        // the zone's camo items by camo hash: the script bundles whose "ref" names a camo of the zone
+        // (IwCamoItems), found once by that field alone
+        const std::map<uint64_t, IwCamoItems::Item>& CamoItems() const;
+        mutable std::optional<std::map<uint64_t, IwCamoItems::Item>> CamoItemsRead;
+        mutable std::mutex CamoItemsLock;
         static std::vector<DumpType> DumpTypes(const std::vector<BO7Family::DumpType>& Types)
         {
             std::vector<DumpType> Out;
@@ -571,6 +588,16 @@ namespace
             if (K == DiskGame::Kind::Script) return GameBlackOps7::HashName("script", Get<uint64_t>(Address)) + ".gsc";
             if (K == DiskGame::Kind::Rawfile) return GameBlackOps7::HashName("rawfile", Get<uint64_t>(Address));
             if (K == DiskGame::Kind::Data) return GameBlackOps7::HashName("stringtable", Get<uint64_t>(Address));
+            if (K == DiskGame::Kind::Camo)
+            {
+                // named by the index, else by its camo item's ref (the name the game hashes)
+                const uint64_t Hash = Get<uint64_t>(Address) & 0x7FFFFFFFFFFFFFFFull;
+                std::string N = GameBlackOps7::HashName("camo", Hash);
+                if (N.rfind("camo_", 0) != 0) return N;
+                const auto& Items = CamoItems();
+                const auto It = Items.find(Hash);
+                return It != Items.end() ? It->second.Ref : N;
+            }
             return GameBlackOps7::HashName("xasset", Get<uint64_t>(Address));
         }
         // the NUL-terminated text at an address here or beside, "" when it is in neither
@@ -603,6 +630,22 @@ namespace
         {
             ZonekitZone::DefinesAt(Out);
             DefineImages(Out);
+        }
+        // its camos' display names, their weapons' and unlocks' texts (IwCamoItems), in its language zone
+        void Labels(std::vector<LabelAsk>& Out) const override
+        {
+            const auto& Items = CamoItems();
+            if (Items.empty()) return;
+            const std::string Stem = fs::path(FastFilePath()).stem().string();
+            const auto Localized = [](uint64_t H) { return GameBlackOps7::HashName("localize", H); };
+            for (const auto& I : Walk().Instances)
+            {
+                if (!OwnerIs(I, "camo")) continue;
+                const auto It = Items.find(At<uint64_t>(Image(), I.Pos) & 0x7FFFFFFFFFFFFFFFull);
+                if (It == Items.end()) continue;
+                IwCamoItems::Asks({ DiskGame::Kind::Camo, AssetName(DiskGame::Kind::Camo, I.Pos) }, It->second, Stem, Localized,
+                                  [&](const std::string& W) { return IwCamoItems::WeaponKeys(W, GameBlackOps7::HashIWAsset, Localized); }, Out);
+            }
         }
 
     public:
@@ -652,13 +695,14 @@ namespace
 
         // the live material reader, for the material and fx kinds, with the images another zone holds
         // (a name hash in the slot: named, the image kind takes them from there); slots {u8 semantic,
-        // u8 image} 0x28 (count u8 0x68), images 0x30 (count u8 0x6d), colour 44 and 0x47; emissive,
-        // opacity, transmittance and ramp 73, 74, 77, 26 (IwctxReaders::SlotMaterials)
+        // u8 image} 0x28 (count u8 0x68), images 0x30 (count u8 0x6d) as Black Ops 7's (Family.Material),
+        // colour 44 and 0x47; emissive, opacity, transmittance and ramp 73, 74, 77, 26 (IwctxReaders::SlotMaterials)
         decltype(Treyarch::EffectZone::Material) Materials()
         {
-            static const IwctxReaders::MaterialSlots L{ 0x78, 0x28, 0x68, 0x30, 0x6d, { 44, 0x47 }, 73, 74, 77, 26 };
+            const auto& M = Family.Material;
+            const IwctxReaders::MaterialSlots L{ M.Size, M.Slots, M.SlotCount, M.Images, M.ImageCount, { 44, 0x47 }, 73, 74, 77, 26 };
             return IwctxReaders::SlotMaterials(
-                L, [](uint64_t A) { return GameBlackOps7::ReadXMaterial(A); }, [this]() -> ByteView { return Image(); },
+                L, [M](uint64_t A) { return GameBlackOps7::ReadXMaterial(A, M); }, [this]() -> ByteView { return Image(); },
                 [this](uint64_t A) { return Off(A); }, [](uint64_t V) { return GameBlackOps7::HashName("ximage", V); });
         }
 
@@ -889,12 +933,13 @@ namespace
                     Locate(Live().Addr((uint64_t)Field), 8) != nullptr && !Mapped(Get<uint64_t>(Live().Addr((uint64_t)Field))))
                     Wanted.insert(Value & Rules().AssetHashMask);
             }
-            // Material (0x78): slots {u8 semantic, u8 image} 0x28 (count u8 0x68), image pointers 0x30
-            // (count u8 0x6d); its techset 0x20 and sort key u8 0x67, its alpha mode
+            // Material (Family.Material; Black Ops 7's 0x78): slots {u8 semantic, u8 image} 0x28 (count u8
+            // 0x68), image pointers 0x30 (count u8 0x6d); its techset 0x20 and sort key u8 0x67, its alpha mode
             IWMaterialBooks::Layout L;
             L.Profile = Profile();
             L.Hashed = true, L.HashMask = Rules().AssetHashMask;
-            L.ImageCount = 0x68, L.Slots = 0x28, L.Images = 0x30, L.TableCount = 0x6d, L.Techset = 0x20, L.SortKey = 0x67;
+            const auto& M = Family.Material;
+            L.ImageCount = M.SlotCount, L.Slots = M.Slots, L.Images = M.Images, L.TableCount = M.ImageCount, L.Techset = M.Techset, L.SortKey = M.SortKey;
             const std::vector<uint64_t> Hashes(Wanted.begin(), Wanted.end());
             IWZone::BookMaterialsElsewhere(
                 Hashes.size(), [&](const DiskGame::ZoneIndex& Index, size_t K) { return Index.PartIn("material", Hashes[K]); }, false, L);
@@ -1502,9 +1547,9 @@ namespace
                 const uint64_t Address = MaterialsAt >= 0 && Index < MaterialCount ? PointerAt(MaterialsAt + (int64_t)Index * 8) : 0;
                 if (Dbg)
                     std::fprintf(Dbg, "[map material] %u at %llx (%s) hash %llx images %llx (%s) indices %llx\n", Index, (unsigned long long)Address,
-                                 ZoneOf(Address).c_str(), (unsigned long long)Get<uint64_t>(Address), (unsigned long long)Get<uint64_t>(Address + 0x30),
-                                 ZoneOf(Get<uint64_t>(Address + 0x30)).c_str(), (unsigned long long)Get<uint64_t>(Address + 0x28));
-                const XMaterial_t Mat = GameBlackOps7::ReadXMaterial(Address);
+                                 ZoneOf(Address).c_str(), (unsigned long long)Get<uint64_t>(Address), (unsigned long long)Get<uint64_t>(Address + Family.Material.Images),
+                                 ZoneOf(Get<uint64_t>(Address + Family.Material.Images)).c_str(), (unsigned long long)Get<uint64_t>(Address + Family.Material.Slots));
+                const XMaterial_t Mat = GameBlackOps7::ReadXMaterial(Address, Family.Material);
                 if (Dbg)
                     for (const auto& I : Mat.Images)
                         std::fprintf(Dbg, "[map material]   %s semantic %x %s at %llx (%s)\n", Mat.MaterialName.c_str(), I.SemanticHash, I.ImageName.c_str(),
@@ -1619,7 +1664,8 @@ namespace
             };
             if (const int64_t Vtm = Root("vtmdata"); Vtm >= 0) Src.Vtm = Live().Addr((uint64_t)Vtm);
             Src.LayerMaterial = [this, &Scene](uint64_t Field) {
-                return Locate(Field, 0x78) != nullptr ? Maps::AddMaterial(Scene, GameBlackOps7::ReadXMaterial(Field)) : std::string();
+                return Locate(Field, (uint64_t)Family.Material.Size) != nullptr ? Maps::AddMaterial(Scene, GameBlackOps7::ReadXMaterial(Field, Family.Material))
+                                                                                 : std::string();
             };
             std::map<std::string, size_t> Read;
             IwTerrain::Read(Scene, Src, Live().Addr((uint64_t)Vhm), St >= 0 ? Live().Addr((uint64_t)St) : 0, *Family.Terrain, IwTerrain::Options(), Read);
@@ -1842,7 +1888,7 @@ namespace
             if (Tables != nullptr) IwctxReaders::RegisterScriptStrings(IwctxReaders::ZoneStrings(S->Bytes, Tables->Profile.Dir));
         }
         // (the characters alone: the anim sets' walk is the anim owners')
-        return IwctxAnimOwners::BodyHeads(IwctxAnimOwners::Zones(std::move(All), AnimOwnerLayout()).Facts(false));
+        return IwctxAnimOwners::BodyHeads(IwctxAnimOwners::Zones(std::move(All), AnimOwnerLayout(Family)).Facts(false));
     }
 
     std::string BO7Zone::AnimOwnerFacts() const
@@ -1857,7 +1903,7 @@ namespace
             All.push_back({ S->Name, S->Bytes, S->Base, &S->R });
             if (Tables != nullptr) IwctxReaders::RegisterScriptStrings(IwctxReaders::ZoneStrings(S->Bytes, Tables->Profile.Dir));
         }
-        const IwctxAnimOwners::Zones Zones(std::move(All), AnimOwnerLayout());
+        const IwctxAnimOwners::Zones Zones(std::move(All), AnimOwnerLayout(Family));
         Json F = Zones.Facts();
         F["reader_key"] = IndexKey();   // (the shared zones' facts kept on disk under it)
         F["beside"] = std::any_of(Beside.All().begin(), Beside.All().end(), [](const auto& S) { return S->Before; });
@@ -1924,13 +1970,49 @@ namespace
         });
     }
 
+    // camo (0x4f8, Black Ops 6's 0x4e0 and Modern Warfare 4's alike): its name hash at 0, 35 image
+    // pointers from 8 to 0x118 (a slot it does not use null; one naming an image of another zone by
+    // its hash: the engine's 1x1 fill-ins), a materialanimation at 0x120 (an animated camo's).
+    // Rosette (sat_camo_prestige_183, the REV-46's prestige master camo) holds four images of its own
+    // (0x48 a normal map and 0x80 a spot mask, 2048 square; 0xb0 a starfield, 1024; 0xb8 the spots'
+    // outline, 2048) and five fill-ins; its camo item (a scriptbundle, IwCamoItems) names its display
+    // name, icon (ui_sat_camo_prestige_183), weapon (sat_sm_gecko) and level (250)
+    ZonekitZone::CamoLayout BO7Zone::Camos()
+    {
+        ZonekitZone::CamoLayout L;
+        L.ImagesFrom = 8, L.ImagesTo = Family.CamoImagesTo;
+        L.Assets = Family.CamoAssets;
+        L.HashName = [](const std::string& Type, uint64_t Hash) { return GameBlackOps7::HashName(Type == "image" ? "ximage" : Type.c_str(), Hash); };
+        L.Describe = [this](const std::map<uint64_t, std::string>& Camos, std::map<uint64_t, nlohmann::ordered_json>& Out) {
+            // (the display names as the install index kept them, in the install's language)
+            const auto Index = Owner != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Install) : nullptr;
+            IwCamoItems::Describe(Camos, CamoItems(), 0x7FFFFFFFFFFFFFFFull, ExporterOf(DiskGame::Kind::ScriptBundles), Index.get(), Out);
+        };
+        return L;
+    }
+
+    const std::map<uint64_t, IwCamoItems::Item>& BO7Zone::CamoItems() const
+    {
+        const std::lock_guard<std::mutex> G(CamoItemsLock);
+        if (CamoItemsRead) return *CamoItemsRead;
+        std::set<uint64_t> Ids;
+        for (const auto& I : Walk().Instances)
+            if (OwnerIs(I, "camo")) Ids.insert(At<uint64_t>(Image(), I.Pos) & 0x7FFFFFFFFFFFFFFFull);
+        CamoItemsRead.emplace();
+        if (!Ids.empty())
+            *CamoItemsRead = IwCamoItems::Find(BundleItems(ScriptBundleLayout(), IwCamoItems::RefKey(), [this](const std::string& Raw) { return Decrypted(Raw); }),
+                                               Ids, GameBlackOps7::HashIWAsset);
+        const_cast<BO7Zone*>(this)->Counter("camo_items") += CamoItemsRead->size();
+        return *CamoItemsRead;
+    }
+
     // Black Ops 7 (Call of Duty HQ's cod25): every offset of the family's zone is its own
     const BO7Family::Spec& BlackOps7()
     {
         static const BO7Family::Spec S = [] {
             BO7Family::Spec S;
             S.Id = "bo7", S.Title = "Call of Duty: Black Ops 7", S.Engine = "BO7", S.LiveGame = "BO7";
-            S.Profile = "bo7", S.Folder = "cod25";
+            S.Profile = "bo7", S.Folder = "cod25", S.Exe = "cod25/cod25-cod.exe";
             // the package index's names, its bo7_names.wni among them: names found for the game's
             // hashes in its own strings and the index's (cod-hash-recovery; the hash packages)
             S.NamePackages = { "bo7_names.wni" };
@@ -1992,7 +2074,7 @@ const DiskGame::CipherSource* BO7Family::Game::CipherStrings() const
     static std::map<std::string, std::unique_ptr<DiskGame::CipherSource>> Sources;
     const std::lock_guard<std::mutex> G(Lock);
     auto& Source = Sources[S.Profile];
-    if (!Source) Source = std::make_unique<DiskGame::CipherSource>(IwctxReaders::ScriptStringCipher(S.Profile));
+    if (!Source) Source = std::make_unique<DiskGame::CipherSource>(IwctxReaders::ScriptStringCipher(S.Profile, S.Exe));
     return Source.get();
 }
 
