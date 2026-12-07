@@ -95,6 +95,8 @@ public:
     virtual uint64_t HashPackageID(const std::string& Value) { return 0; }
 
     std::string GetPackagesPath() { return PackageFilesPath; }
+    // What was opened, for a message: "<n> packages, <m> objects (folder|Battle.net storage)"
+    std::string Describe() const;
 
     virtual void SetLoadedState();
 

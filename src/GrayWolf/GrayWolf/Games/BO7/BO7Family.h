@@ -95,6 +95,10 @@ namespace BO7Family
         std::array<std::pair<int64_t, int64_t>, 2> TileShapes = { { { 0x28, 0x4c }, { 0x30, 0x50 } } };
     };
 
+    // The folder holding the title's (Folder: cod26) in Install: Install (Steam's Call of Duty HQ, or
+    // a folder of one title), else the folder below it that holds one, _retail_ first (Battle.net)
+    std::string HqRoot(const std::string& Install, const char* Folder);
+
     // A title on this engine: its zones opened by the family's zone class with its Spec
     class Game : public DiskGame::IDiskGame
     {

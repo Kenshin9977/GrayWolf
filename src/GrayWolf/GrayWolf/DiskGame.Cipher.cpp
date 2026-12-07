@@ -154,7 +154,9 @@ namespace
     fs::path ExeOf(const CipherSource& Src, const std::string& Install, const std::string& Given)
     {
         std::error_code Ec;
-        for (const fs::path& Dir : { fs::path(Install), fs::path(Given), fs::path(Install).parent_path(), fs::path(Given).parent_path() })
+        // (Battle.net's Call of Duty: Call of Duty HQ's folders in _retail_)
+        for (const fs::path& Dir : { fs::path(Install), fs::path(Given), fs::path(Install).parent_path(), fs::path(Given).parent_path(),
+                                     fs::path(Install) / "_retail_", fs::path(Given) / "_retail_" })
             if (!Dir.empty() && fs::is_regular_file(Dir / Src.Exe, Ec)) return Dir / Src.Exe;
         return {};
     }

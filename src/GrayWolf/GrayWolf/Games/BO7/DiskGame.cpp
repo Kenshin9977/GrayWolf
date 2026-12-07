@@ -757,7 +757,7 @@ namespace
             {
                 // beside the level, else in the install (a level copied out alone)
                 if (ExportNaming::Lower(G) == ExportNaming::Lower(Name())) continue;
-                for (const fs::path& From : { Dir, fs::path(Install), Install.empty() ? fs::path() : fs::path(Install) / Family.Folder })
+                for (const fs::path& From : { Dir, fs::path(Install), Install.empty() ? fs::path() : fs::path(BO7Family::HqRoot(Install, Family.Folder)) / Family.Folder })
                     if (!From.empty() && fs::exists(From / (G + ".ff"), Ec))
                     {
                         Globals.push_back((From / (G + ".ff")).string());
@@ -1034,7 +1034,7 @@ namespace
                 for (uint32_t K = 0; K < Count; K++)
                     if (CoDAssets::GamePackageCache->Exists(Get<uint64_t>(Mips + K * 24))) return std::string();
                 return std::string("streamed: none of its mip levels is in a package of the install (a texture the game streams on demand, "
-                                   "or a pack not installed)");
+                                   "or a pack not installed; ") + CoDAssets::GamePackageCache->Describe() + ")";
             };
             L.Prefetch = [this](const std::vector<int64_t>& Positions, const std::function<bool(size_t, size_t)>& Progress) {
                 std::vector<uint64_t> Images;
@@ -2226,18 +2226,41 @@ std::unique_ptr<DiskGame::IDiskZone> BO7Family::Game::Unopened() const
     return std::make_unique<BO7Zone>(std::string(), S);
 }
 
+std::string BO7Family::HqRoot(const std::string& Install, const char* Folder)
+{
+    // Steam's Call of Duty HQ: cod25, cod26, sp26 at its root; Battle.net's Call of Duty: the same in
+    // _retail_ (beside _beta_, the open beta's cod26, and a .build.info whose CASC storage holds none
+    // of them)
+    std::error_code Ec;
+    if (Install.empty() || *Folder == 0 || fs::is_directory(fs::path(Install) / Folder, Ec)) return Install;
+    std::string Found;
+    for (const auto& E : fs::directory_iterator(Install, fs::directory_options::skip_permission_denied, Ec))
+        if (E.is_directory(Ec) && fs::is_directory(E.path() / Folder, Ec))
+        {
+            if (ExportNaming::Lower(E.path().filename().string()) == "_retail_") return E.path().string();
+            if (Found.empty()) Found = E.path().string();
+        }
+    return Found.empty() ? Install : Found;
+}
+
 bool BO7Family::Game::ListZones(const std::string& Install, const DiskGame::ExportOptions& Options, std::vector<std::string>& Names,
                                 std::string& Error) const
 {
     if (!IDiskGame::ListZones(Install, Options, Names, Error)) return false;
     std::error_code Ec;
-    if (!fs::is_directory(fs::path(Install) / S.Folder, Ec)) return true;
+    const fs::path Root = HqRoot(Install, S.Folder);
+    if (!fs::is_directory(Root / S.Folder, Ec)) return true;
     // (another title's zones walked with this one's tables read as garbage: Modern Warfare 4's
-    // campaign and multiplayer share the root)
-    const std::string Prefix = ExportNaming::Lower(S.Folder);
+    // campaign and multiplayer share the root, Black Ops 7's and a beta's are beside them)
+    const auto Norm = [](std::string N) {
+        N = ExportNaming::Lower(N);
+        std::replace(N.begin(), N.end(), '/', '\\');
+        return N;
+    };
+    const std::string Prefix = Norm((Root / S.Folder).lexically_relative(Install).string());
     std::erase_if(Names, [&](const std::string& N) {
-        const std::string L = ExportNaming::Lower(N);
-        return L.size() <= Prefix.size() || L.compare(0, Prefix.size(), Prefix) != 0 || (L[Prefix.size()] != '\\' && L[Prefix.size()] != '/');
+        const std::string L = Norm(N);
+        return L.size() <= Prefix.size() || L.compare(0, Prefix.size(), Prefix) != 0 || L[Prefix.size()] != '\\';
     });
     if (Names.empty()) Error = std::string("no ") + S.Folder + " fast file in " + Install;
     return !Names.empty();
@@ -2257,7 +2280,7 @@ const DiskGame::CipherSource* BO7Family::Game::CipherStrings() const
 std::unique_ptr<DiskGame::IDiskZone> BO7Family::Game::Open(const std::string& Path, const DiskGame::ExportOptions& Options, std::string& Error) const
 {
     // the packages the readers stream mesh and image data from (--install: the game's folder or the HQ install)
-    auto Packages = Options.Install.empty() ? nullptr : TreyarchPackages::Open<XSUBCache>(Options.Install);
+    auto Packages = Options.Install.empty() ? nullptr : TreyarchPackages::Open<XSUBCache>(HqRoot(Options.Install, S.Folder));
     if (!Options.Install.empty() && Packages == nullptr)
     {
         Error = "could not open the packages of " + Options.Install;
@@ -2283,8 +2306,8 @@ void BO7Family::Game::AnimOwners(const DiskGame::ExportOptions& Options, const s
 {
     IwctxAnimOwners::Fill(*this, Options, Zones, Out, [this, &Options](const std::string& Zone, const IwctxAnimOwners::Json& Facts) {
         if (Facts.value("beside", false)) return std::vector<std::string>();
-        if (!S.AnimZones.empty()) return IwctxAnimOwners::SharedZones(Zone, Options.Install, S.Folder, S.AnimZones, S.AnimZones);
-        return IwctxAnimOwners::SharedZones(Zone, Options.Install, S.Folder, { "global_shared_mp", "ingame_shared_mp", "ingame_zm" },
+        if (!S.AnimZones.empty()) return IwctxAnimOwners::SharedZones(Zone, HqRoot(Options.Install, S.Folder), S.Folder, S.AnimZones, S.AnimZones);
+        return IwctxAnimOwners::SharedZones(Zone, HqRoot(Options.Install, S.Folder), S.Folder, { "global_shared_mp", "ingame_shared_mp", "ingame_zm" },
                                             { "global_shared_mp", "ingame_shared_mp", "ingame_mp" });
     });
 }

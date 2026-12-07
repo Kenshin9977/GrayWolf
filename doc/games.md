@@ -156,7 +156,7 @@ Black Ops and Black Ops II).
 | Black Ops 4, Cold War | the Battle.net storage: `casc:<zone>.ff --install <game>` |
 | Modern Warfare (2019) | a `.ff`, or `casc:<pattern> --install <game>` |
 | Vanguard (Steam) | a `.ff` with `--install <game>` for its `.xsub` files |
-| MWIII, Black Ops 6, Black Ops 7, Modern Warfare 4 | a `.ff` with `--install <game>` for the streamed packages |
+| MWIII, Black Ops 6, Black Ops 7, Modern Warfare 4 | a `.ff` with `--install <game>` for the streamed packages (Black Ops 7, Modern Warfare 4: Steam's `Call of Duty HQ` or Battle.net's `Call of Duty`, whose titles are in `_retail_`) |
 
 `--cache <dir>` keeps what a run builds once (the install index that resolves an asset another
 zone defines, material books) for the next runs. `--languages all|auto|<lang>,...` picks the

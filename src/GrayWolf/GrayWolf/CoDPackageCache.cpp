@@ -93,6 +93,12 @@ void CoDPackageCache::SetLoadedState()
     CacheLoaded.notify_all();
 }
 
+std::string CoDPackageCache::Describe() const
+{
+    const char* From = FileSystem == nullptr ? "none open" : dynamic_cast<CascFileSystem*>(FileSystem.get()) != nullptr ? "Battle.net storage" : "folder";
+    return std::to_string(PackageFilePaths.size()) + " packages, " + std::to_string(KeptCount + CacheObjects.size()) + " objects (" + From + ")";
+}
+
 CoDFileSystem* CoDPackageCache::GetFileSystem()
 {
     return FileSystem.get();
