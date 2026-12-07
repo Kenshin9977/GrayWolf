@@ -83,6 +83,7 @@ struct CliOptions
     std::string SoundAliases;  // --sound-aliases: on|off, the sound kind also writes the zone's aliases as a BO3 mod tools CSV (off)
     std::string MapContent;  // --map-content: all|terrain, the map's terrain alone (all)
     std::string MapCollision;// --map-collision: on|off, the map's collision also as <map>_collision.json (off)
+    std::string MapNavmesh;  // --map-navmesh: on|off, the map's AI navigation mesh also as <map>_navmesh.json (off)
     std::string MapSurfaces; // --map-surfaces: models|patches, the Radiant source's drawn world (models)
     std::string MapProps;    // --map-props: all|no_foliage|large, the Radiant source's placements (all)
     std::string MapFit;      // --map-fit: fit|strict|off, a mod tools level fitted to BO3's tools' limits (fit)
@@ -91,7 +92,7 @@ struct CliOptions
     std::string ExportTarget;    // --target: blender|radiant|bo3-modtools|bo3-usermap, the settings a destination needs (DiskGame::Targets)
     std::string Decompile;   // --decompile[=on|off]: compiled scripts also decompiled (off)
     std::string WithHeads;   // --with-heads[=first|all|off]: also each character's body with its head joined (off)
-    std::string MapTextures; // --map-textures: full|2k|1k, map textures above it copied smaller (full)
+    std::string MapTextures; // --map-textures: full|2k|1k|none, map textures above it copied smaller (full); none: geometry only
     std::string Language;    // --language: auto|english|french|...: CoD1/CoD2, whose localized archives win (auto: --languages')
     std::string Languages;   // --languages: all|auto|en,fr...: the languages exported (DiskGame::ExportOptions::Languages; all)
     std::string Unit;        // --unit: Centimeter|Meter|Inch (model export scale)

@@ -21,6 +21,20 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
                    const DiskGame::Context& C, DiskGame::Totals& T, std::map<std::string, size_t>& Counters)
 {
     using DiskGame::Kind;
+    // map_textures none: the geometry alone. No image is named, made or copied; the materials keep
+    // their names (untextured, grey), so no sidecar is written
+    const bool Geometry = DiskGame::MapTextures.Of(C.Settings) == "none";
+    if (Geometry)
+    {
+        Scene.NodeKinds = true;
+        Scene.Images.clear();
+        Scene.Sky.Image.clear();
+        for (auto& [MatName, Mat] : Scene.Materials)
+        {
+            Mat.ColorMap.clear();
+            Mat.Textures.clear();
+        }
+    }
     // The sidecar and the .glb name the image kind's files (the import script reads DDS). With the
     // map_png setting, the colour maps that are not PNG are also copied as PNG under maps/textures/
     // for other glTF tools, and the .glb names those.
@@ -33,6 +47,7 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
     std::vector<std::pair<std::string, std::string>> Copies, Unsigned;
     for (const auto& Name : Names)
     {
+        if (Geometry) break;
         const std::string Safe = ExportNaming::SafeFileName(Name);
         Maps::Image& I = Images[Name];
         I.File = FileOf(Name);
@@ -68,7 +83,7 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
     // map_textures: the textures above the size, copied smaller with mips (after the unsigned
     // copies, which they start from)
     const std::string Cap = DiskGame::MapTextures.Of(C.Settings);
-    if (!Unsigned.empty() && Cap != "full")
+    if (!Unsigned.empty() && Cap != "full" && !Geometry)
         C.After([Unsigned, Max = Cap == "1k" ? 1024u : 2048u, &T]() {
             size_t Failed = 0;
             double Seconds = 0;
@@ -99,6 +114,7 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
         Writers.push_back(Radiant.get());
     }
     if (DiskGame::MapCollision.Of(C.Settings) == "on") Writers.push_back(&Maps::CollisionWriter());
+    if (DiskGame::MapNavmesh.Of(C.Settings) == "on") Writers.push_back(&Maps::NavmeshWriter());
     bool Written = false;
     for (const Maps::ISceneWriter* W : Writers)
     {

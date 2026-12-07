@@ -1,15 +1,19 @@
 #pragma once
 
 // Havok's tagfiles (TAG0; SDK 2024.2: Modern Warfare 4, Black Ops 7; 2021.1: Modern Warfare III,
-// Black Ops 6) and the hknp collision shapes in them, one reader for every game. Format, offsets and their proof:
+// Black Ops 6; 2017.2: Black Ops 4's AI navigation, its string sections named TSTR/FSTR) and the
+// hknp collision shapes in them, one reader for every game. Format, offsets and their proof:
 // graywolf-tools/docs/havok-tagfile-2024.md. (Infinite Warfare's hk_2014 packfiles: IW7/HavokShapes.h.)
 
 #include "MapScene.h"
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Havok
@@ -24,12 +28,29 @@ namespace Havok
     {
         std::string Name;
         uint32_t Parent = 0, Flags = 0, Size = 0;
+        // the kind in the low 4 bits (2 bool, 4 integer: 0x200 signed, 5 float, 6 pointer, 7 record,
+        // 8 array: a fixed one's length from bit 8) and the pointed or element type
+        uint32_t SubType = 0, Pointer = 0;
         std::vector<Member> Members;
     };
 
     struct Item
     {
         uint32_t Type = 0, Flags = 0, Offset = 0, Count = 0;
+    };
+
+    // A run of objects of one type in DATA (an item an array or pointer names)
+    struct Run
+    {
+        uint32_t Type = 0;     // the element type, typedefs followed
+        size_t Offset = 0;     // into DATA
+        uint32_t Count = 0, Stride = 0;
+        size_t At(uint32_t K) const { return Offset + (size_t)K * Stride; }
+    };
+    // A member found through a path: its offset from the record's start, its type
+    struct Field
+    {
+        uint32_t Offset = 0, Type = 0;
     };
 
     // One tagfile: its DATA, and its types and items when it describes itself
@@ -49,6 +70,31 @@ namespace Havok
         uint32_t TypeNamed(const std::string& Name) const;                       // 0: none
         int64_t MemberOffset(uint32_t TypeIndex, const std::string& Name) const;  // its parents' too; -1: none
         int64_t ObjectOf(const std::string& Name) const;   // the first object item of that type, -1: none
+
+        // Reading by the tagfile's own types (offsets into DATA):
+        uint32_t Body(uint32_t T) const;   // the type a typedef chain names (the one with a body)
+        // a member of a record type through its bases, a dotted path into nested records
+        std::optional<Field> FieldOf(uint32_t T, std::string_view Path) const;
+        // the item a pointer or an hkArray's m_data at At names (Count 0: none)
+        Run Target(size_t At) const;
+        // the same of the array or pointer member Path of a record of type T at At
+        Run Array(size_t At, uint32_t T, std::string_view Path) const;
+        // a scalar of type T at At as a number: integers, floats, bools, hkHalf16 (a float's high
+        // 16 bits) and the records wrapping one (hkFlags, hkEnum)
+        double Scalar(size_t At, uint32_t T) const;
+        // the scalar member Path of a record of type T at At, Fallback when there is none
+        double Number(size_t At, uint32_t T, std::string_view Path, double Fallback = 0) const;
+        // a fixed array's or vector's (T[N], hkVector4f) first N elements of member Path, 0 past them
+        void Scalars(size_t At, uint32_t T, std::string_view Path, float* Out, int N) const;
+        // an item of chars as text
+        std::string Text(uint32_t ItemIndex) const;
+        template <class T>
+        T Read(size_t At) const
+        {
+            T V{};
+            if (At + sizeof(T) <= DataSize) std::memcpy(&V, Data + At, sizeof(T));
+            return V;
+        }
 
     private:
         bool ReadTypes(const uint8_t* Begin, const uint8_t* End);

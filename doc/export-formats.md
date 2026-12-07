@@ -16,7 +16,7 @@
   48 kHz).
 - **Maps**: a `.glb` with a Blender import script (instanced props, materials), or a Cast scene
   (`--map-cast`); `--map-radiant` writes a Radiant `.map` with its models, `--map-textures
-  full|2k|1k` sizes the textures. See [Maps](maps.md).
+  full|2k|1k` sizes the textures (`none`: the geometry alone, no texture). See [Maps](maps.md).
 
 ## Black Ops III Mod Tools
 

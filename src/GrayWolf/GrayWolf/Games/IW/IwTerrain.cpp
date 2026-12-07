@@ -621,10 +621,13 @@ namespace IwTerrain
             return GridZ(R0, C0) * (1 - Fr) * (1 - Fc) + GridZ(R0, C0 + 1) * (1 - Fr) * Fc + GridZ(R0 + 1, C0) * Fr * (1 - Fc) +
                    GridZ(R0 + 1, C0 + 1) * Fr * Fc;
         };
-        // a grid quad (its first point) a refined tile draws
+        // a grid quad (its first point) a refined tile draws. Nothing is refined (K4 and TC 0) where
+        // the grid is already finer than the lattice: mp_frontend_rex_dmz's 1025 samples a side
+        // over 16 nodes (512 lattice cells), its partial nodes then read from the grid (Scale 2)
         const auto InRefined = [&](uint32_t Row, uint32_t Col) {
+            if (!Refined) return false;
             const uint32_t Per = TC / K4;
-            return Refined && Fine.count(std::min(FineTiles - 1, Row / Per) * FineTiles + std::min(FineTiles - 1, Col / Per)) != 0;
+            return Fine.count(std::min(FineTiles - 1, Row / Per) * FineTiles + std::min(FineTiles - 1, Col / Per)) != 0;
         };
         const auto ChunkOf = [&](uint32_t Row, uint32_t Col) -> Maps::Surface& {
             const uint32_t Ci = std::min(Chunks - 1, Row / Step / ChunkQuads), Cj = std::min(Chunks - 1, Col / Step / ChunkQuads);

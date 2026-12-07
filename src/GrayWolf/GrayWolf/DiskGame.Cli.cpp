@@ -2,6 +2,7 @@
 
 #include "DiskGameCli.h"
 #include "DiskGameSizes.h"
+#include "ExportFormats.h"
 #include "ExportNaming.h"
 #include "ModToolsTree.h"
 
@@ -14,6 +15,7 @@
 #include "ZoneTableWalker.h"
 
 #include <CLI/CLI.hpp>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -53,6 +55,7 @@ namespace
         { "bo3_usermap", "--bo3-usermap", &CliOptions::Bo3Usermap },
         { "bo3_usermap_debug", "--bo3-usermap-debug", &CliOptions::Bo3UsermapDebug },
         { "map_collision", "--map-collision", &CliOptions::MapCollision },
+        { "map_navmesh", "--map-navmesh", &CliOptions::MapNavmesh },
         { "map_content", "--map-content", &CliOptions::MapContent },
         { "language", "--language", &CliOptions::Language },
         { "decompile", "--decompile", &CliOptions::Decompile },
@@ -239,6 +242,79 @@ namespace
         AddLevelNamesOptions,
     };
     const GameCommandRegistration LevelNamesRegistered(LevelNamesCommand);
+
+    // game-info <id|all>: what a game exports, read off its readers and settings (IDiskGame::Kinds,
+    // AllSettings): one "game=<json>" line per game, its kinds with the formats each is written in,
+    // its settings with their values and flags, whether its large images are on its CDN
+    nlohmann::json GameInfo(const IDiskGame& Game)
+    {
+        const auto Lower = [](const char* S) { return ExportNaming::Lower(S); };
+        nlohmann::json Kinds = nlohmann::json::array();
+        const std::set<Kind> Supported = Game.Kinds();
+        for (const KindInfo& K : DiskGame::Kinds)
+        {
+            if (!Supported.count(K.Id)) continue;
+            nlohmann::json Formats;
+            std::string Default;
+            if (K.Id == Kind::Model) Formats = ModelFormatNames(), Default = "cast";
+            else if (K.Id == Kind::Anim) Formats = AnimFormatNames(), Default = "cast";
+            else if (K.Id == Kind::Image || K.Id == Kind::Sound)
+            {
+                Formats = nlohmann::json::array();
+                if (K.Id == Kind::Image)
+                    for (const auto& F : ExportFormats::Images) Formats.push_back(Lower(F.Setting));
+                else
+                    for (const auto& F : ExportFormats::Sounds) Formats.push_back(Lower(F.Setting));
+                Default = Lower(K.Id == Kind::Sound ? ExportFormats::SoundDefault
+                                : Game.DefaultImageFormat() ? Game.DefaultImageFormat() : ExportFormats::ImageDefault);
+            }
+            else if (K.Id == Kind::Map) Formats = nlohmann::json::array({ "glb" }), Default = "glb";
+            nlohmann::json Row = { { "kind", K.Name }, { "folder", K.Folder }, { "label", K.Label }, { "by_default", K.ByDefault },
+                                   { "research", K.Research } };
+            if (!Formats.is_null()) Row["formats"] = Formats, Row["default_format"] = Default;
+            Kinds.push_back(std::move(Row));
+        }
+        nlohmann::json Settings = nlohmann::json::array();
+        for (const Setting* S : Game.AllSettings())
+        {
+            if (Hidden(*S)) continue;
+            nlohmann::json Values = nlohmann::json::array(), Concerns = nlohmann::json::array();
+            for (const auto& [Value, Label] : S->Values) Values.push_back({ { "value", Value }, { "label", Label } });
+            for (const Kind K : S->Concerns)
+                if (Supported.count(K)) Concerns.push_back(KindName(K));
+            nlohmann::json Row = { { "key", S->Key }, { "label", S->Label }, { "values", Values }, { "default", S->Default }, { "kinds", Concerns } };
+            for (const SettingFlag& F : SettingFlags)
+                if (std::string(F.Key) == S->Key) Row["flag"] = F.Flag;
+            Settings.push_back(std::move(Row));
+        }
+        return { { "id", Game.Id() }, { "title", Game.Title() }, { "engine", Game.Engine() }, { "aliases", Game.Aliases() },
+                 { "kinds", Kinds }, { "settings", Settings }, { "filters_by_name", Game.FiltersByName() },
+                 { "cdn_images", Game.ImagesFromCdn() } };
+    }
+
+    int RunGameInfo(const CliOptions& Options, const std::string& Which)
+    {
+        std::string Lines;
+        for (const IDiskGame* G : Games())
+            if (ExportNaming::Lower(Which) == "all" || Find(Which) == G)
+                Lines += "game=" + GameInfo(*G).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+        if (Lines.empty())
+        {
+            CliReport(Options, "result=error\nreason=no game " + Which + " (game-info all lists them)\n");
+            return 1;
+        }
+        CliReport(Options, "result=ok\n" + Lines);
+        return 0;
+    }
+
+    const GameCommand GameInfoCommand{
+        "game-info",
+        "What a game exports, as JSON lines: its kinds and their formats, its settings, whether its large images are on its CDN",
+        "A game id (disk-export's --game), or all",
+        RunGameInfo,
+        nullptr,
+    };
+    const GameCommandRegistration GameInfoRegistered(GameInfoCommand);
 
     // disk-index <install> --game <id>: the install index (DiskGame::ZoneIndex) read from its kept
     // file, or built (--threads workers, resumed from its partial file when one was stopped);

@@ -243,7 +243,7 @@ namespace
             // the setting --cdn-images turns on for a run
             // (not chosen yet: unticked, and the first download asks)
             bool Cdn = CdnObjects::Setting() == CdnObjects::Mode::On;
-            if (ImGui::Checkbox("Full-size images from the game's server##cdnimages", &Cdn)) SettingsManager::SetSetting("cdn_images", Cdn ? "on" : "off");
+            if (ImGui::Checkbox("Full-size images from the game's server##cdnimages", &Cdn)) CdnObjects::Remember(Cdn);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", "Modern Warfare 2019, III, Black Ops 6 and 7 install only an image's low mips (often 256 or 512 pixels):\n"
                                         "the game downloads the others from its own server while it plays. Ticked, GrayWolf fetches them the\n"

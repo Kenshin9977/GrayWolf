@@ -359,6 +359,7 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
 
     // An MCP server and its children never write graywolf.json (no defaults saved, no setting
     // persisted): the user's settings are not an agent's to change. The children inherit this.
+    // One exception, the user's own answer to the server's question: cdn_images (SetChosenSetting).
     if (IsMcpRun(__argc, __argv)) SetEnvironmentVariableW(L"GRAYWOLF_SETTINGS_READONLY", L"1");
 
     {

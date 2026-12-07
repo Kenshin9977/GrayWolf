@@ -104,6 +104,8 @@ namespace BO7Family
         const char* Title() const override { return S.Title; }
         const char* Engine() const override { return S.Engine; }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override;
+        // the large mips on the CDN (its *_cdn.xpak, *_cdn_stub.xpak: XSUBCache)
+        bool ImagesFromCdn() const override { return true; }
         // an install holding its folder (Call of Duty HQ's root: cod25, cod26 and sp26 side by
         // side): that folder's zones only; any other folder: all of them
         bool ListZones(const std::string& Install, const DiskGame::ExportOptions& Options, std::vector<std::string>& Names,

@@ -71,6 +71,25 @@ namespace
         { "xanim_bin", "export_xanimbin" }, { "xanimbin", "export_xanimbin" } };
 }
 
+namespace
+{
+    template <size_t N>
+    std::vector<std::string> FirstNames(const FormatKey (&Formats)[N])
+    {
+        std::vector<std::string> Names, Keys;
+        for (const auto& F : Formats)
+            if (std::find(Keys.begin(), Keys.end(), F.Key) == Keys.end())
+            {
+                Keys.push_back(F.Key);
+                Names.push_back(F.Name);
+            }
+        return Names;
+    }
+}
+
+std::vector<std::string> ModelFormatNames() { return FirstNames(ModelFormats); }
+std::vector<std::string> AnimFormatNames() { return FirstNames(AnimFormats); }
+
 void ApplyExportOverrides(const CliOptions& Options)
 {
     ApplyFormatList(Options.ModelFormat, ModelFormats);

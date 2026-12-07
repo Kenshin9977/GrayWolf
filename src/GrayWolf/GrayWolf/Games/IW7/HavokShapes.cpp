@@ -2,6 +2,8 @@
 
 #include "Games/IW7/HavokShapes.h"
 
+#include "Games/Common/HavokPackfile.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -23,81 +25,8 @@ namespace
         return V;
     }
 
-    // A binary packfile (hkPackfileHeader version 11, 64-bit little endian): the contents section's
-    // objects (virtual fixups: offset, class name) and pointers (local fixups to the same section,
-    // global ones to a section's offset); everything as offsets into the contents section
-    class Pack
-    {
-    public:
-        bool Open(const uint8_t* Data, size_t Size)
-        {
-            B = Data, N = Size;
-            if (Get<uint32_t>(B, N, 0) != 0x57E0E057 || Get<uint32_t>(B, N, 4) != 0x10C0C010) return false;
-            if (Get<int32_t>(B, N, 12) != 11 || Get<uint8_t>(B, N, 16) != 8 || Get<uint8_t>(B, N, 17) != 1) return false;
-            const int32_t Sections = Get<int32_t>(B, N, 20), Contents = Get<int32_t>(B, N, 24);
-            if (Sections <= 0 || Sections > 16 || Contents < 0 || Contents >= Sections) return false;
-            // a section header (0x40 each from 0x40): its tag, then start, local fixups, global
-            // fixups, virtual fixups, exports, imports, end
-            std::vector<std::array<int32_t, 7>> Sec(Sections);
-            for (int32_t K = 0; K < Sections; K++)
-                for (int J = 0; J < 7; J++) Sec[K][J] = Get<int32_t>(B, N, 0x40 + K * 0x40 + 20 + J * 4);
-            const auto& S = Sec[Contents];
-            Base = S[0];
-            if (Base < 0 || (size_t)Base + S[6] > N) return false;
-            Length = S[1];
-            for (int64_t O = S[1]; O + 8 <= S[2]; O += 8)
-                if (const int32_t Src = Get<int32_t>(B, N, Base + O); Src != -1) Local[Src] = Get<int32_t>(B, N, Base + O + 4);
-            for (int64_t O = S[2]; O + 12 <= S[3]; O += 12)
-                if (const int32_t Src = Get<int32_t>(B, N, Base + O); Src != -1 && Get<int32_t>(B, N, Base + O + 4) == Contents)
-                    Local[Src] = Get<int32_t>(B, N, Base + O + 8);
-            for (int64_t O = S[3]; O + 12 <= S[4]; O += 12)
-            {
-                const int32_t Src = Get<int32_t>(B, N, Base + O), Section = Get<int32_t>(B, N, Base + O + 4);
-                if (Src == -1 || Section < 0 || Section >= Sections) continue;
-                const int64_t Name = (int64_t)Sec[Section][0] + Get<int32_t>(B, N, Base + O + 8);
-                std::string Class;
-                for (int64_t C = Name; C >= 0 && (size_t)C < N && B[C] && Class.size() < 128; C++) Class += (char)B[C];
-                Classes[Src] = Class;
-            }
-            return true;
-        }
-        template <class T>
-        T At(int64_t Off) const
-        {
-            return Off >= 0 && Off < Length ? Get<T>(B + Base, (size_t)Length, Off) : T{};
-        }
-        // where the pointer at Off points (-1: null or elsewhere)
-        int64_t Ptr(int64_t Off) const
-        {
-            const auto It = Local.find((int32_t)Off);
-            return It == Local.end() ? -1 : It->second;
-        }
-        // an hkArray at Off: its data and size
-        std::pair<int64_t, int32_t> Array(int64_t Off) const
-        {
-            const int32_t Count = At<int32_t>(Off + 8);
-            return { Count > 0 ? Ptr(Off) : -1, (std::max)(Count, 0) };
-        }
-        std::string ClassOf(int64_t Off) const
-        {
-            const auto It = Classes.find((int32_t)Off);
-            return It == Classes.end() ? std::string() : It->second;
-        }
-        std::string String(int64_t Off) const
-        {
-            std::string S;
-            for (int64_t C = Off; C >= 0 && C < Length && B[Base + C] && S.size() < 512; C++) S += (char)B[Base + C];
-            return S;
-        }
-        bool Has(int64_t Off, int64_t Bytes) const { return Off >= 0 && Bytes >= 0 && Off + Bytes <= Length; }
-
-    private:
-        const uint8_t* B = nullptr;
-        size_t N = 0;
-        int64_t Base = 0, Length = 0;
-        std::unordered_map<int32_t, int32_t> Local;
-        std::unordered_map<int32_t, std::string> Classes;
-    };
+    // the shape lists' packfiles (Games/Common/HavokPackfile.h)
+    using Pack = Havok::Packfile;
 
     // hknpShapeInstance's transform: rotation columns, translation, scale (in Havok's units)
     struct Transform

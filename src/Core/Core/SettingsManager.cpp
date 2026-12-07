@@ -197,6 +197,63 @@ void SettingsManager::SetSetting(const std::string& Key, const std::string& Valu
     SaveSettings();
 }
 
+namespace
+{
+    bool ReadOnlyRun()
+    {
+        char ReadOnly[8] = {};
+        return GetEnvironmentVariableA("GRAYWOLF_SETTINGS_READONLY", ReadOnly, sizeof(ReadOnly)) > 0 && ReadOnly[0] != '0';
+    }
+
+    // the settings file as it is now: false when it is there and does not parse (another GrayWolf
+    // saving it: read again a few times), an empty object when it is not there
+    bool ReadSettingsFile(const std::string& Path, nlohmann::json& Out)
+    {
+        std::error_code Ec;
+        Out = nlohmann::json::object();
+        if (Path.empty() || !std::filesystem::is_regular_file(Path, Ec)) return !Path.empty();
+        for (int Attempt = 0; Attempt < 20; Attempt++)
+        {
+            std::ifstream Reader(Path, std::ios::binary);
+            std::stringstream Text;
+            Text << Reader.rdbuf();
+            Out = nlohmann::json::parse(Text.str(), nullptr, false, true);
+            if (!Out.is_discarded() && Out.is_object()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return false;
+    }
+}
+
+void SettingsManager::SetChosenSetting(const std::string& Key, const std::string& Value)
+{
+    std::lock_guard<std::recursive_mutex> G(SettingsLock);
+    if (!ReadOnlyRun()) return SetSetting(Key, Value);
+    RunOverrides.erase(Key);
+    SettingsCache[Key] = UnModifyValue(Key, Value);
+    nlohmann::json File;
+    if (!ReadSettingsFile(SettingsFileName, File)) return;
+    File[Key] = SettingsCache[Key];
+    const auto Temp = SettingsFileName + "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+    {
+        std::ofstream Writer(Temp);
+        if (!Writer) return;
+        Writer << File.dump(1);
+    }
+    std::error_code Ec;
+    std::filesystem::rename(Temp, SettingsFileName, Ec);
+    if (Ec) std::filesystem::remove(Temp, Ec);
+}
+
+std::string SettingsManager::SavedSetting(const std::string& Key, const std::string& Default)
+{
+    std::lock_guard<std::recursive_mutex> G(SettingsLock);
+    nlohmann::json File;
+    if (ReadSettingsFile(SettingsFileName, File) && File.contains(Key) && File[Key].is_string())
+        SettingsCache[Key] = File[Key].get<std::string>();
+    return GetSetting(Key, Default);
+}
+
 void SettingsManager::SetRunSetting(const std::string& Key, const std::string& Value)
 {
     std::lock_guard<std::recursive_mutex> G(SettingsLock);

@@ -1253,6 +1253,31 @@ bool ZonekitZone::AddTriggers(Maps::MapScene& Scene, int64_t At, const char* Typ
     return Maps::ReadTriggers(Scene.Collision, ClipSource(), Ents + At, L);
 }
 
+void ZonekitZone::AddNavigation(Maps::MapScene& Scene, const char* Type, int Buffers, int64_t Count, int64_t Pointer, int64_t Stride,
+                                bool LastPoints)
+{
+    const auto& Img = Image();
+    uint32_t Instance = 0;
+    for (const auto& I : R.Instances)
+    {
+        if (I.Parent >= 0 || !OwnerIs(I, Type)) continue;
+        for (int K = 0; K < Buffers; K++)
+        {
+            const int64_t Field = I.Pos + Count + K * Stride;
+            const int64_t Items = std::max<int64_t>(At<int32_t>(Img, Field), 0);
+            const int64_t Data = Off(At<uint64_t>(Img, Field + Pointer));
+            const bool Points = LastPoints && K == Buffers - 1;
+            const int64_t Size = Items * (Points ? 12 : 1);
+            if (Data < 0 || Size <= 0 || Data + Size > (int64_t)Img.size()) continue;
+            Maps::NavBuffer B;
+            B.Asset = Type, B.Instance = Instance, B.Field = (uint32_t)K, B.Points = Points;
+            B.Bytes.assign(Img.data() + Data, Img.data() + Data + Size);
+            Scene.Navigation.push_back(std::move(B));
+        }
+        Instance++;
+    }
+}
+
 bool ZonekitZone::AddCollision(Maps::MapScene& Scene, const std::vector<const char*>& Types, const Maps::ClipLayout& L)
 {
     int64_t Clip = -1;
@@ -1324,6 +1349,15 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
     }
     C.Advance(Models.size(), Models.size());
 
+    // map_textures none: the geometry alone, no image read, filled or written (WriteMapFiles
+    // drops the scene's images)
+    const std::string Stem = (std::filesystem::path(C.KindDir(Kind::Map)) / ExportNaming::SafeFileName(ZoneName)).string();
+    if (DiskGame::MapTextures.Of(C.Settings) == "none")
+    {
+        if (Maps::WriteMapFiles(Scene, {}, nullptr, std::string(), Stem, Adapter, ZoneName, C, T, Counters)) Kt.Written++;
+        return;
+    }
+
     // a material the level names only (",name": no image slot) gets the images of the material it
     // stands for, this zone's or another's, as a model's do (HeaderFiller)
     if (ExporterOf(Kind::Image) != nullptr)
@@ -1365,7 +1399,6 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
     const std::string Ext = Textures(C).Extension;
     const std::filesystem::path ImageDir = C.KindDir(Kind::Image);
     const auto FileOf = [&](const std::string& Name) { return (ImageDir / (ExportNaming::SafeFileName(Name) + Ext)).string(); };
-    const std::string Stem = (std::filesystem::path(C.KindDir(Kind::Map)) / ExportNaming::SafeFileName(ZoneName)).string();
     if (Maps::WriteMapFiles(Scene, Names, FileOf, Ext, Stem, Adapter, ZoneName, C, T, Counters)) Kt.Written++;
 }
 

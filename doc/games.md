@@ -87,10 +87,15 @@ an earlier GrayWolf release for it.
   build. Without one, all but Modern Warfare 2019 rebuild a table from the install's own zones the
   first time (about a minute; a few texts may come out wrong). Modern Warfare 2019's texts are then
   written empty. Modern Warfare 4 keeps only the texts that pass its hash check (about half).
-- **Maps**: world geometry, static models, entities, lights, sky, collision (`--map-collision`) and,
+- **Maps**: world geometry, static models, entities, lights, sky, collision (`--map-collision`), Black
+  Ops III and Black Ops 4's AI navigation mesh (`--map-navmesh`) and,
   for Cold War, MWIII, Black Ops 6/7 and Modern Warfare 4, terrain. MW2019 places each scriptable's
   first model and has no collision; MWIII and Black Ops 6 read their level collision from its Havok
-  data (SDK 2021), Black Ops 7 and Modern Warfare 4 from theirs (SDK 2024). MWIII terrain is its
+  data (SDK 2021), Black Ops 7 and Modern Warfare 4 from theirs (SDK 2024). Black Ops 7 and Modern
+  Warfare 4 write a scriptable whose states show different models as one node per state, the
+  highest level (or the intact prop) shown and the others hidden: Modern Warfare 4's upgradable DMZ FOB buildings
+  (printer, communication, store, character tent, gun benches), each level a composite model
+  assembled from its parts ([Maps](maps.md#scriptables-and-their-states)). MWIII terrain is its
   coarsest level only. WWII's blended surfaces carry each layer's UV set (glTF `TEXCOORD_1`.., Cast
   `u1`..). Where a map goes (Blender, Radiant, the Black Ops III Mod Tools): see [Maps](maps.md).
 - **Scripts**: GSC/CSC, as compiled files or decompiled (`--decompile`) through

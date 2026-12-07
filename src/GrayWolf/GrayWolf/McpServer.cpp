@@ -13,6 +13,7 @@
 #include <io.h>
 #include <map>
 #include <memory>
+#include <random>
 #include <thread>
 
 namespace Mcp
@@ -24,6 +25,7 @@ namespace
     const char* const kLegacy[] = { "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" };
     constexpr const char* kVersionKey = "io.modelcontextprotocol/protocolVersion";
     constexpr const char* kServerInfoKey = "io.modelcontextprotocol/serverInfo";
+    constexpr const char* kRelatedTask = "io.modelcontextprotocol/related-task";
 
     // JSON-RPC and MCP error codes
     constexpr int kParseError = -32700, kInvalidRequest = -32600, kMethodNotFound = -32601,
@@ -77,6 +79,14 @@ namespace
         return {};
     }
 
+    // ISO 8601, UTC
+    std::string Iso(std::chrono::system_clock::time_point T)
+    {
+        return std::format("{:%FT%TZ}", std::chrono::floor<std::chrono::milliseconds>(T));
+    }
+
+    bool Terminal(const std::string& Status) { return Status == "completed" || Status == "failed" || Status == "cancelled"; }
+
     class Server
     {
     public:
@@ -90,6 +100,26 @@ namespace
             CancelToken Cancel;
         };
 
+        // A request of ours to the client (elicitation/create), waiting for its response
+        struct Outgoing
+        {
+            bool Done = false;
+            Json Result, Error;
+        };
+
+        // A tools/call run as a task: its state under TaskLock
+        struct TaskState
+        {
+            std::string Id;
+            uint64_t Seq = 0;
+            std::string Status = "working", Message;
+            std::chrono::system_clock::time_point Created, Updated;
+            long long TtlMs = 0;
+            CancelToken Cancel;
+            bool Outcome = false;   // Result set (the tool returned)
+            Json Result;
+        };
+
         ServerInfo Info;
         std::vector<Tool> Tools;
         HANDLE In = INVALID_HANDLE_VALUE, Out = INVALID_HANDLE_VALUE;
@@ -99,6 +129,16 @@ namespace
         std::mutex LiveLock;
         std::condition_variable LiveDone;
         int Live = 0;                                               // tools/call threads running
+        std::mutex AskLock;
+        std::condition_variable AskDone;
+        std::map<std::string, std::shared_ptr<Outgoing>> Asked;     // by our request's id
+        uint64_t AskCount = 0;
+        bool Gone = false;                                          // stdin closed: nothing answers
+        Json ClientCaps = Json::object();                           // initialize's capabilities
+        std::mutex TaskLock;
+        std::condition_variable TaskChanged;
+        std::map<uint64_t, std::shared_ptr<TaskState>> Tasks;       // by creation order
+        uint64_t TaskCount = 0;
 
         void Send(const Json& Message);
         void Reply(const Json& Id, Json Result, bool Modern);
@@ -106,8 +146,22 @@ namespace
         void Handle(const std::string& Line);
         void HandleRequest(const Json& Id, const std::string& Method, const Json& Params);
         void CallTool(Json Id, Json Params, bool Modern);
+        ToolResult Invoke(const Tool& T, const Json& Args, Call& C, bool& Silent);
+        void RunTask(const Json& Id, const Tool& T, const Json& Args, const Json& Params);
         Json ServerInfoJson() const;
-        Json ToolList() const;
+        Json ToolList(bool Modern) const;
+        Json Capabilities(bool Modern) const;
+        // in a thread of its own, the reading loop kept free (Live counts it)
+        void Spawn(std::function<void()> Work);
+        // a request to the client and its result; nothing on an error, past Timeout or once it is gone
+        std::optional<Json> Request(const std::string& Method, Json Params, CancelToken& Cancel, std::chrono::seconds Timeout);
+        bool ClientElicits();
+        std::function<std::optional<Json>(const Json&)> AskerFor(std::shared_ptr<TaskState> Task, CancelToken& Cancel);
+        Json TaskJson(const TaskState& T) const;   // under TaskLock
+        std::shared_ptr<TaskState> FindTask(const Json& Params);
+        // a task's new status (none past a terminal one), notifications/tasks/status sent
+        void SetStatus(const std::shared_ptr<TaskState>& T, const std::string& Status, const std::string& Message);
+        void TaskRequest(const Json& Id, const std::string& Method, const Json& Params);
     };
 
     void Server::Send(const Json& Message)
@@ -148,7 +202,7 @@ namespace
         Send({ { "jsonrpc", "2.0" }, { "id", Id }, { "error", std::move(Error) } });
     }
 
-    Json Server::ToolList() const
+    Json Server::ToolList(bool Modern) const
     {
         Json List = Json::array();
         for (const Tool& T : Tools)
@@ -157,9 +211,194 @@ namespace
                        { "inputSchema", T.InputSchema }, { "annotations", T.Annotations } };
             J["annotations"]["title"] = T.Title;
             if (!T.OutputSchema.is_null()) J["outputSchema"] = T.OutputSchema;
+            if (T.TaskSupport && !Modern) J["execution"] = { { "taskSupport", "optional" } };
             List.push_back(std::move(J));
         }
         return List;
+    }
+
+    // tasks only on the legacy handshake (a stateless request has no session to keep them in)
+    Json Server::Capabilities(bool Modern) const
+    {
+        Json C = { { "tools", { { "listChanged", false } } } };
+        if (!Modern)
+            C["tasks"] = { { "list", Json::object() }, { "cancel", Json::object() },
+                           { "requests", { { "tools", { { "call", Json::object() } } } } } };
+        return C;
+    }
+
+    void Server::Spawn(std::function<void()> Work)
+    {
+        {
+            std::lock_guard<std::mutex> G(LiveLock);
+            Live++;
+        }
+        std::thread([this, Work = std::move(Work)] {
+            Work();
+            std::lock_guard<std::mutex> G(LiveLock);
+            if (--Live == 0) LiveDone.notify_all();
+        }).detach();
+    }
+
+    std::optional<Json> Server::Request(const std::string& Method, Json Params, CancelToken& Cancel, std::chrono::seconds Timeout)
+    {
+        auto O = std::make_shared<Outgoing>();
+        std::string Key;
+        {
+            std::lock_guard<std::mutex> G(AskLock);
+            if (Gone) return std::nullopt;
+            Key = std::format("graywolf-{}", ++AskCount);
+            Asked[Key] = O;
+        }
+        Send({ { "jsonrpc", "2.0" }, { "id", Key }, { "method", Method }, { "params", std::move(Params) } });
+        const auto Deadline = std::chrono::steady_clock::now() + Timeout;
+        std::unique_lock<std::mutex> G(AskLock);
+        while (!O->Done && !Gone && std::chrono::steady_clock::now() < Deadline)
+        {
+            if (Cancel.Fired())
+            {
+                Asked.erase(Key);
+                throw Cancelled{};
+            }
+            AskDone.wait_for(G, std::chrono::milliseconds(200));
+        }
+        Asked.erase(Key);
+        if (!O->Done) Log(std::format("{}: no answer from the client", Method));
+        else if (!O->Error.is_null()) Log(std::format("{}: the client answered {}", Method, Dump(O->Error)));
+        if (!O->Done || !O->Error.is_null() || !O->Result.is_object()) return std::nullopt;
+        return O->Result;
+    }
+
+    // form elicitation: "elicitation": {} (the 2025-06-18 shape) or with "form"
+    bool Server::ClientElicits()
+    {
+        std::lock_guard<std::mutex> G(AskLock);
+        const Json E = ClientCaps.value("elicitation", Json());
+        return E.is_object() && (E.empty() || E.contains("form"));
+    }
+
+    std::function<std::optional<Json>(const Json&)> Server::AskerFor(std::shared_ptr<TaskState> Task, CancelToken& Cancel)
+    {
+        if (!ClientElicits()) return nullptr;
+        return [this, Task, &Cancel](const Json& P) -> std::optional<Json> {
+            Json Params = P;
+            if (!Task) return Request("elicitation/create", std::move(Params), Cancel, std::chrono::seconds(600));
+            // a task waits on the user as input_required; its question names it
+            Params["_meta"][kRelatedTask] = { { "taskId", Task->Id } };
+            SetStatus(Task, "input_required", "waiting for the user's answer");
+            std::optional<Json> A;
+            try { A = Request("elicitation/create", std::move(Params), Cancel, std::chrono::seconds(600)); }
+            catch (...)
+            {
+                SetStatus(Task, "working", "");
+                throw;
+            }
+            SetStatus(Task, "working", "");
+            return A;
+        };
+    }
+
+    Json Server::TaskJson(const TaskState& T) const
+    {
+        Json J = { { "taskId", T.Id }, { "status", T.Status }, { "createdAt", Iso(T.Created) }, { "lastUpdatedAt", Iso(T.Updated) },
+                   { "ttl", T.TtlMs }, { "pollInterval", 5000 } };
+        if (!T.Message.empty()) J["statusMessage"] = T.Message;
+        return J;
+    }
+
+    void Server::SetStatus(const std::shared_ptr<TaskState>& T, const std::string& Status, const std::string& Message)
+    {
+        Json Note;
+        {
+            std::lock_guard<std::mutex> G(TaskLock);
+            if (Terminal(T->Status) || (T->Status == Status && T->Message == Message)) return;
+            T->Status = Status;
+            T->Message = Message;
+            T->Updated = std::chrono::system_clock::now();
+            Note = TaskJson(*T);
+        }
+        TaskChanged.notify_all();
+        Send({ { "jsonrpc", "2.0" }, { "method", "notifications/tasks/status" }, { "params", std::move(Note) } });
+    }
+
+    // The task Params' taskId names; nullptr when none (or expired: a finished task is kept its ttl)
+    std::shared_ptr<Server::TaskState> Server::FindTask(const Json& Params)
+    {
+        const std::string Id = Params.contains("taskId") && Params["taskId"].is_string() ? Params["taskId"].get<std::string>() : "";
+        const auto Now = std::chrono::system_clock::now();
+        std::lock_guard<std::mutex> G(TaskLock);
+        std::shared_ptr<TaskState> Found;
+        for (auto It = Tasks.begin(); It != Tasks.end();)
+        {
+            const auto& T = It->second;
+            if (Terminal(T->Status) && Now > T->Created + std::chrono::milliseconds(T->TtlMs))
+            {
+                It = Tasks.erase(It);
+                continue;
+            }
+            if (T->Id == Id) Found = T;
+            ++It;
+        }
+        return Found;
+    }
+
+    void Server::TaskRequest(const Json& Id, const std::string& Method, const Json& Params)
+    {
+        if (Method == "tasks/list")
+        {
+            FindTask(Json::object());   // (the expired ones dropped)
+            uint64_t From = 0;
+            if (Params.contains("cursor"))
+            {
+                if (!Params["cursor"].is_string()) return Fail(Id, kInvalidParams, "tasks/list: bad cursor");
+                try { From = std::stoull(Params["cursor"].get<std::string>()); }
+                catch (...) { return Fail(Id, kInvalidParams, "tasks/list: bad cursor"); }
+            }
+            Json List = Json::array(), Result;
+            std::lock_guard<std::mutex> G(TaskLock);
+            for (auto It = Tasks.lower_bound(From); It != Tasks.end(); ++It)
+            {
+                if (List.size() == 50)
+                {
+                    Result["nextCursor"] = std::to_string(It->first);
+                    break;
+                }
+                List.push_back(TaskJson(*It->second));
+            }
+            Result["tasks"] = std::move(List);
+            return Reply(Id, std::move(Result), false);
+        }
+        const auto T = FindTask(Params);
+        if (!T) return Fail(Id, kInvalidParams, "Failed to retrieve task: Task not found");
+        if (Method == "tasks/get")
+        {
+            std::lock_guard<std::mutex> G(TaskLock);
+            return Reply(Id, TaskJson(*T), false);
+        }
+        if (Method == "tasks/cancel")
+        {
+            {
+                std::lock_guard<std::mutex> G(TaskLock);
+                if (Terminal(T->Status))
+                    return Fail(Id, kInvalidParams, std::format("Cannot cancel task: already in terminal status '{}'", T->Status));
+            }
+            Log(std::format("task {} cancelled by the client", T->Id));
+            SetStatus(T, "cancelled", "cancelled by the client");
+            T->Cancel.Fire();
+            std::lock_guard<std::mutex> G(TaskLock);
+            return Reply(Id, TaskJson(*T), false);
+        }
+        // tasks/result: once the task ends, what its tools/call would have answered
+        Spawn([this, Id, T] {
+            Json Result;
+            {
+                std::unique_lock<std::mutex> G(TaskLock);
+                TaskChanged.wait(G, [&] { return Terminal(T->Status) && (T->Outcome || T->Status == "cancelled"); });
+                Result = T->Outcome ? T->Result : Json{ { "content", Json::array({ { { "type", "text" }, { "text", "cancelled" } } }) }, { "isError", true } };
+            }
+            Result["_meta"][kRelatedTask] = { { "taskId", T->Id } };
+            Reply(Id, std::move(Result), false);
+        });
     }
 
     void Server::Handle(const std::string& Line)
@@ -170,7 +409,17 @@ namespace
         if (!Message.is_object()) return Fail(nullptr, kInvalidRequest, "Invalid Request");
         const Json Id = Message.contains("id") ? Message["id"] : Json();
         if (!Message.contains("method"))
-            return;   // a response to a request of ours: this server sends none
+        {
+            // a response to a request of ours (elicitation/create)
+            std::lock_guard<std::mutex> G(AskLock);
+            auto It = Id.is_string() ? Asked.find(Id.get<std::string>()) : Asked.end();
+            if (It == Asked.end()) return;
+            It->second->Done = true;
+            It->second->Result = Message.value("result", Json());
+            It->second->Error = Message.value("error", Json());
+            AskDone.notify_all();
+            return;
+        }
         if (Message.value("jsonrpc", "") != "2.0" || !Message["method"].is_string() ||
             (Message.contains("id") && !Id.is_string() && !Id.is_number_integer()))
             return Fail(Id.is_string() || Id.is_number_integer() ? Id : Json(), kInvalidRequest, "Invalid Request");
@@ -214,23 +463,27 @@ namespace
             const std::string Asked = Params.value("protocolVersion", "");
             for (const char* L : kLegacy)
                 if (Asked == L) Version = L;
-            Log(std::format("initialize: client {} asked {}, answered {}",
-                            Params.contains("clientInfo") ? Dump(Params["clientInfo"]) : "?", Asked, Version));
+            {
+                std::lock_guard<std::mutex> G(AskLock);
+                ClientCaps = Params.contains("capabilities") && Params["capabilities"].is_object() ? Params["capabilities"] : Json::object();
+            }
+            Log(std::format("initialize: client {} asked {}, answered {}; its capabilities {}",
+                            Params.contains("clientInfo") ? Dump(Params["clientInfo"]) : "?", Asked, Version, Dump(ClientCaps)));
             return Reply(Id, { { "protocolVersion", Version },
-                               { "capabilities", { { "tools", { { "listChanged", false } } } } },
+                               { "capabilities", Capabilities(false) },
                                { "serverInfo", ServerInfoJson() },
                                { "instructions", Info.Instructions } }, false);
         }
         if (Method == "server/discover")
             return Reply(Id, { { "supportedVersions", SupportedVersions() },
-                               { "capabilities", { { "tools", { { "listChanged", false } } } } },
+                               { "capabilities", Capabilities(true) },
                                { "instructions", Info.Instructions },
                                { "ttlMs", 0 }, { "cacheScope", "private" } }, true);
         if (Method == "ping")
             return Reply(Id, Json::object(), Modern);
         if (Method == "tools/list")
         {
-            Json Result = { { "tools", ToolList() } };
+            Json Result = { { "tools", ToolList(Modern) } };
             // the list never changes while this process runs
             if (Modern) { Result["ttlMs"] = 3600000; Result["cacheScope"] = "private"; }
             return Reply(Id, std::move(Result), Modern);
@@ -240,17 +493,11 @@ namespace
             if (!Params.contains("name") || !Params["name"].is_string())
                 return Fail(Id, kInvalidParams, "tools/call: name missing");
             // its own thread: the reading loop stays free for ping, status and cancellations
-            {
-                std::lock_guard<std::mutex> G(LiveLock);
-                Live++;
-            }
-            std::thread([this, Id, Params, Modern] {
-                CallTool(Id, Params, Modern);
-                std::lock_guard<std::mutex> G(LiveLock);
-                if (--Live == 0) LiveDone.notify_all();
-            }).detach();
+            Spawn([this, Id, Params, Modern] { CallTool(Id, Params, Modern); });
             return;
         }
+        if (!Modern && (Method == "tasks/get" || Method == "tasks/result" || Method == "tasks/list" || Method == "tasks/cancel"))
+            return TaskRequest(Id, Method, Params);
         Fail(Id, kMethodNotFound, "Method not found: " + Method);
     }
 
@@ -262,6 +509,11 @@ namespace
             if (Candidate.Name == Name) T = &Candidate;
         if (T == nullptr) return Fail(Id, kInvalidParams, "Unknown tool: " + Name);
         const Json Args = Params.contains("arguments") && !Params["arguments"].is_null() ? Params["arguments"] : Json::object();
+        if (!Modern && Params.contains("task") && Params["task"].is_object())
+        {
+            if (!T->TaskSupport) return Fail(Id, kMethodNotFound, "tools/call: " + Name + " does not run as a task");
+            return RunTask(Id, *T, Args, Params);
+        }
 
         auto Flight = std::make_shared<InFlight>();
         const std::string Key = Dump(Id);
@@ -273,20 +525,11 @@ namespace
         if (Params.contains("_meta") && Params["_meta"].is_object() && Params["_meta"].contains("progressToken"))
             Token = Params["_meta"]["progressToken"];
         Call C(Flight->Cancel, Token, [this](const Json& M) { Send(M); });
+        if (!Modern) C.Asker = AskerFor(nullptr, Flight->Cancel);
 
-        ToolResult R;
         bool Silent = false;
         const auto Start = std::chrono::steady_clock::now();
-        const std::string Bad = CheckArguments(T->InputSchema, Args);
-        if (!Bad.empty())
-            R = ToolResult::Error("Invalid arguments: " + Bad);
-        else
-        {
-            try { R = T->Run(Args, C); }
-            catch (const Cancelled&) { Silent = true; }
-            catch (const ToolError& E) { R = ToolResult::Error(E.what()); }
-            catch (const std::exception& E) { R = ToolResult::Error(std::string("internal error: ") + E.what()); }
-        }
+        const ToolResult R = Invoke(*T, Args, C, Silent);
         {
             std::lock_guard<std::mutex> G(FlightLock);
             Flights.erase(Key);
@@ -300,6 +543,70 @@ namespace
         if (!R.Structured.is_null()) Result["structuredContent"] = R.Structured;
         if (R.IsError) Result["isError"] = true;
         Reply(Id, std::move(Result), Modern);
+    }
+
+    ToolResult Server::Invoke(const Tool& T, const Json& Args, Call& C, bool& Silent)
+    {
+        const std::string Bad = CheckArguments(T.InputSchema, Args);
+        if (!Bad.empty()) return ToolResult::Error("Invalid arguments: " + Bad);
+        try { return T.Run(Args, C); }
+        catch (const Cancelled&) { Silent = true; }
+        catch (const ToolError& E) { return ToolResult::Error(E.what()); }
+        catch (const std::exception& E) { return ToolResult::Error(std::string("internal error: ") + E.what()); }
+        return ToolResult();
+    }
+
+    // A task-augmented tools/call: the task answered at once, the tool run here, its result kept
+    // for tasks/result
+    void Server::RunTask(const Json& Id, const Tool& T, const Json& Args, const Json& Params)
+    {
+        auto Task = std::make_shared<TaskState>();
+        Json Created;
+        {
+            const Json& Ask = Params["task"];
+            // what the client asks, within a minute and a week; a day when it asks nothing
+            const long long Ttl = Ask.contains("ttl") && Ask["ttl"].is_number() ? (long long)Ask["ttl"].get<double>() : 86400000LL;
+            std::lock_guard<std::mutex> G(TaskLock);
+            Task->Seq = ++TaskCount;
+            static std::mt19937_64 Rng{ std::random_device{}() };
+            Task->Id = std::format("gw-{:016x}-{}", Rng(), Task->Seq);
+            Task->Created = Task->Updated = std::chrono::system_clock::now();
+            Task->TtlMs = std::clamp<long long>(Ttl, 60000LL, 7LL * 86400000LL);
+            Task->Message = "running " + T.Name;
+            Tasks[Task->Seq] = Task;
+            Created = TaskJson(*Task);
+        }
+        Log(std::format("{} runs as task {}", T.Name, Task->Id));
+        Reply(Id, { { "task", std::move(Created) } }, false);
+
+        Json Token;
+        if (Params.contains("_meta") && Params["_meta"].is_object() && Params["_meta"].contains("progressToken"))
+            Token = Params["_meta"]["progressToken"];
+        Call C(Task->Cancel, Token, [this](const Json& M) { Send(M); });
+        C.TaskId = Task->Id;
+        C.Asker = AskerFor(Task, Task->Cancel);
+        bool Silent = false;
+        const auto Start = std::chrono::steady_clock::now();
+        const ToolResult R = Invoke(T, Args, C, Silent);
+        Silent = Silent || Task->Cancel.Fired();
+        Json Result = { { "content", R.Content } };
+        if (!R.Structured.is_null()) Result["structuredContent"] = R.Structured;
+        if (R.IsError) Result["isError"] = true;
+        {
+            std::lock_guard<std::mutex> G(TaskLock);
+            if (!Silent)
+            {
+                Task->Outcome = true;
+                Task->Result = std::move(Result);
+            }
+        }
+        const std::string Status = Silent ? "cancelled" : R.IsError ? "failed" : "completed";
+        std::string Message = Status;
+        if (R.IsError && !R.Content.empty() && R.Content[0].contains("text")) Message = R.Content[0]["text"].get<std::string>();
+        SetStatus(Task, Status, Message);
+        TaskChanged.notify_all();
+        Log(std::format("task {} ({}) {} in {} ms", Task->Id, T.Name, Status,
+                        (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Start).count()));
     }
 
     int Server::Run(std::function<void()> OnShutdown)
@@ -344,8 +651,26 @@ namespace
         // for the request threads to see it.
         Log("mcp: stdin closed, shutting down");
         {
+            std::lock_guard<std::mutex> G(AskLock);
+            Gone = true;
+        }
+        AskDone.notify_all();
+        {
             std::lock_guard<std::mutex> G(FlightLock);
             for (auto& [Key, Flight] : Flights) Flight->Cancel.Fire();
+        }
+        {
+            std::vector<std::shared_ptr<TaskState>> Running;
+            {
+                std::lock_guard<std::mutex> G(TaskLock);
+                for (auto& [Seq, T] : Tasks)
+                    if (!Terminal(T->Status)) Running.push_back(T);
+            }
+            for (auto& T : Running)
+            {
+                SetStatus(T, "cancelled", "the client went away");
+                T->Cancel.Fire();
+            }
         }
         if (OnShutdown) OnShutdown();
         std::unique_lock<std::mutex> G(LiveLock);
@@ -389,7 +714,15 @@ void Call::Progress(double Value, std::optional<double> Total, const std::string
     Last = Value;
     Json Params = { { "progressToken", Token }, { "progress", Value }, { "message", Message } };
     if (Total) Params["total"] = *Total;
+    if (!TaskId.empty()) Params["_meta"][kRelatedTask] = { { "taskId", TaskId } };
     Send({ { "jsonrpc", "2.0" }, { "method", "notifications/progress" }, { "params", std::move(Params) } });
+}
+
+std::optional<Json> Call::Ask(const std::string& Message, const Json& Schema)
+{
+    if (!Asker) return std::nullopt;
+    // (no "mode": form is what a client of 2025-06-18 knows, and what one of later takes it for)
+    return Asker({ { "message", Message }, { "requestedSchema", Schema } });
 }
 
 ToolResult ToolResult::Object(const Json& Value)

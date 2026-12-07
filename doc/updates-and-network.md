@@ -55,6 +55,9 @@ order: the installed packages, the game's own `xpak_cache` (read only), GrayWolf
 
 - **GUI**: asks once, at the first download ever, and keeps the answer; a checkbox under the export
   formats changes it (`cdn_images` in `graywolf.json`: `ask`, `on` or `off`).
-- **Command line**: nothing is downloaded unless `--cdn-images`; the report counts the images left
-  at a lower size. The MCP server never downloads them.
+- **Command line**: downloads with `--cdn-images`, or when `cdn_images` is `on`; never asks. The
+  report counts the images left at a lower size.
+- **MCP server**: follows `cdn_images` too. When it is `ask`, it asks once through your client
+  (if the client can ask questions) and saves the answer as the GUI does; otherwise nothing is
+  downloaded and the export's result counts the images left at a lower size.
 - `GRAYWOLF_OFFLINE_IMAGES=1` turns off both the game's cache and the CDN.

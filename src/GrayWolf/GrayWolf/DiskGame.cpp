@@ -109,7 +109,7 @@ std::string Setting::Of(const std::map<std::string, std::string>& Values) const
 const Setting MapPng{ "map_png", "Map textures", { { "off", "Blender (DDS)" }, { "on", "+ PNG for glTF tools" } },
                       "off", { Kind::Map } };
 
-const Setting MapTextures{ "map_textures", "Map texture size", { { "full", "Full" }, { "2k", "2K" }, { "1k", "1K" } },
+const Setting MapTextures{ "map_textures", "Map texture size", { { "full", "Full" }, { "2k", "2K" }, { "1k", "1K" }, { "none", "None (geometry only)" } },
                            "full", { Kind::Map } };
 
 const Setting MapCast{ "map_cast", "Map scene", { { "off", ".glb (Blender)" }, { "on", "+ Cast (Maya, Cast plugins)" } },
@@ -137,6 +137,8 @@ const Setting Bo3UsermapDebug{ "bo3_usermap_debug", "BO3 usermap diagnostic", { 
                                "off", { Kind::Map } };
 const Setting MapCollision{ "map_collision", "Map collision", { { "off", "None" }, { "on", "+ collision .json (clip map)" } },
                             "off", { Kind::Map } };
+const Setting MapNavmesh{ "map_navmesh", "Map navmesh", { { "off", "None" }, { "on", "+ navmesh .json (AI navigation)" } },
+                          "off", { Kind::Map } };
 
 const Setting MapContent{ "map_content", "Map content", { { "all", "Everything" }, { "terrain", "Terrain only" } },
                           "all", { Kind::Map } };
@@ -155,7 +157,7 @@ const Setting CharacterHeads{ "char_heads", "Character heads",
 
 const std::vector<Setting>& CommonSettings()
 {
-    static const std::vector<Setting> All = { MapPng, MapTextures, MapCast, MapRadiant, MapSurfaces, MapProps, MapFit, GdtMaterials, SoundAliases, ModToolsOutput, Bo3Usermap, Bo3UsermapDebug, MapCollision, MapContent, ScriptDecompile, SplitMaps, ModelImagesFolder };
+    static const std::vector<Setting> All = { MapPng, MapTextures, MapCast, MapRadiant, MapSurfaces, MapProps, MapFit, GdtMaterials, SoundAliases, ModToolsOutput, Bo3Usermap, Bo3UsermapDebug, MapCollision, MapNavmesh, MapContent, ScriptDecompile, SplitMaps, ModelImagesFolder };
     return All;
 }
 
@@ -270,7 +272,7 @@ const Target* TargetOf(const std::map<std::string, std::string>& Values)
 
 bool Advanced(const Setting& S)
 {
-    for (const Setting* A : { &MapSurfaces, &MapProps, &MapFit, &MapContent, &MapCollision, &MapRadiant, &GdtMaterials, &ModToolsOutput, &Bo3Usermap })
+    for (const Setting* A : { &MapSurfaces, &MapProps, &MapFit, &MapContent, &MapCollision, &MapNavmesh, &MapRadiant, &GdtMaterials, &ModToolsOutput, &Bo3Usermap })
         if (std::string(A->Key) == S.Key) return true;   // by key: AllSettings lists CommonSettings' copies
     return false;
 }

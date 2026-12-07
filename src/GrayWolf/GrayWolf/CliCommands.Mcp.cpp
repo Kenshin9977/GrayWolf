@@ -2,9 +2,13 @@
 #define NOMINMAX
 #include <Windows.h>
 
+#include "CastReader.h"
+#include "CdnObjects.h"
 #include "CliCommands.h"
 #include "CliOptions.h"
+#include "MaterialDescription.h"
 #include "McpServer.h"
+#include "SeAnimReader.h"
 #include "SettingsManager.h"
 #include "Updater.h"
 
@@ -21,6 +25,7 @@
 #include <memory>
 #include <random>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <thread>
 
@@ -30,6 +35,7 @@
 
 // Guards: an install only as list-installs reports it, a zone only one of its zones, writes only
 // under the output root, one export at a time, never update / apply-update / open-map / a game.
+// The one setting written: cdn_images, when the user answers the server's question (elicitation).
 
 namespace fs = std::filesystem;
 using Mcp::Json;
@@ -404,6 +410,15 @@ namespace
         return Out;
     }
 
+    std::vector<std::string> SplitCsv(const std::string& Text)
+    {
+        std::vector<std::string> Out;
+        std::stringstream SS(Text);
+        std::string Part;
+        while (std::getline(SS, Part, ',')) Out.push_back(Part);
+        return Out;
+    }
+
     Json Page(const std::vector<Json>& Items, long long Offset, long long Limit)
     {
         Limit = std::clamp<long long>(Limit, 1, 500);
@@ -465,6 +480,7 @@ namespace
         size_t ZoneIndex = 0;
         std::vector<Report> Reports;
         std::string Error;
+        std::string CdnNote;   // why the CDN's images were not downloaded, when the game has some
 
         bool WaitDone(std::chrono::milliseconds For)
         {
@@ -539,6 +555,16 @@ namespace
             if (Unresolved.size() > 50) Unresolved.resize(50);
             S["failures"] = Failures;
             S["unresolved_dependencies"] = Unresolved;
+            // the image mips only the game's CDN holds, not downloaded (DiskGame::Report)
+            long long CdnSkipped = 0;
+            for (const auto& R : Reports) CdnSkipped += ToInt(R.Get("cdn_images_skipped", "0"));
+            if (CdnSkipped > 0)
+            {
+                S["cdn_images_skipped"] = CdnSkipped;
+                S["cdn_images_note"] = std::format("{} image mips only on the game's CDN were not downloaded, their images written at a "
+                                                   "lower size than the game's full one{}", CdnSkipped,
+                                                   J.CdnNote.empty() ? std::string(" (the CDN did not give them)") : ": " + J.CdnNote);
+            }
         }
         if (State == "done" && fs::exists(J.Out, Ec))
         {
@@ -603,6 +629,174 @@ namespace
         static std::mutex M;
         std::lock_guard<std::mutex> G(M);
         return std::format("{:08x}", (uint32_t)Rng());
+    }
+
+    // ---- what each game exports (game-info, once per server)
+
+    std::optional<std::vector<Json>> g_Games;   // under g_CacheLock
+
+    std::vector<Json> GamesInfo(Mcp::CancelToken& Cancel)
+    {
+        {
+            std::lock_guard<std::mutex> G(g_CacheLock);
+            if (g_Games) return *g_Games;
+        }
+        const Report R = RunChild({ "game-info", "all" }, 120, Cancel);
+        std::vector<Json> Found;
+        for (const auto& L : R.All("game"))
+        {
+            Json J = Json::parse(L, nullptr, false);
+            if (J.is_object()) Found.push_back(std::move(J));
+        }
+        std::lock_guard<std::mutex> G(g_CacheLock);
+        g_Games = Found;
+        return Found;
+    }
+
+    Json GameInfoOf(const std::string& Game, Mcp::CancelToken& Cancel)
+    {
+        for (const auto& G : GamesInfo(Cancel))
+            if (G.value("id", "") == Game) return G;
+        throw ToolError("no game " + Game + " (graywolf_game_info lists them)");
+    }
+
+    // ---- the full-size images on a game's CDN (CdnObjects): the setting cdn_images, as the GUI
+
+    std::mutex g_CdnLock;
+    std::optional<bool> g_CdnSession;   // the user's answer this session, when it was not saved
+
+    struct CdnPlan
+    {
+        bool Download = false;
+        std::string Why;   // when not: why, and how to have them
+    };
+
+    // Whether a run of Kinds downloads the game's CDN images: cdn_images on; ask: the user asked
+    // once (MayAsk, a client taking forms), the answer saved as the GUI saves it; else not.
+    CdnPlan PlanCdn(const std::string& Game, const std::vector<std::string>& Kinds, Mcp::Call& C, bool MayAsk)
+    {
+        CdnPlan P;
+        static const std::set<std::string> WithImages = { "image", "model", "map", "material", "camo" };
+        if (std::none_of(Kinds.begin(), Kinds.end(), [](const std::string& K) { return WithImages.count(K) > 0; })) return P;
+        const Json Info = GameInfoOf(Game, C.Cancel);
+        if (!Info.value("cdn_images", false)) return P;
+        const std::string Enable = "\"cdn_images\": \"on\" in graywolf.json, or the GUI's \"Full-size images from the game's server\" "
+                                   "box under the export formats, downloads them";
+        if (CdnObjects::Offline())
+        {
+            P.Why = "GRAYWOLF_OFFLINE_IMAGES=1 turns the CDN off";
+            return P;
+        }
+        const std::string Mode = Lower(SettingsManager::SavedSetting("cdn_images", "ask"));
+        if (Mode == "on" || Mode == "true")
+        {
+            P.Download = true;
+            return P;
+        }
+        if (Mode == "off" || Mode == "false")
+        {
+            P.Why = "cdn_images is off: " + Enable;
+            return P;
+        }
+        {
+            std::lock_guard<std::mutex> G(g_CdnLock);
+            if (g_CdnSession)
+            {
+                P.Download = *g_CdnSession;
+                if (!P.Download) P.Why = "not downloaded while this server runs (the question was not answered): " + Enable;
+                return P;
+            }
+        }
+        if (!MayAsk || !C.CanAsk())
+        {
+            P.Why = std::string(MayAsk ? "cdn_images is ask and this client takes no question (MCP elicitation): "
+                                       : "cdn_images is ask (graywolf_export asks it): ") + Enable;
+            return P;
+        }
+        const Json Schema = { { "type", "object" },
+                              { "properties", { { "download", { { "type", "boolean" }, { "title", "Download full-size images" },
+                                                                { "description", "Download them from the game's server, now and for every later export" } } } } },
+                              { "required", Json::array({ "download" }) } };
+        const std::string Message = Info.value("title", Game) +
+            " installs only the small sizes of its images; the game downloads the full-size ones from its own server while it is "
+            "played. Download them for this export? They are kept in %LOCALAPPDATA%\\GrayWolf\\cdn. The answer is saved "
+            "(cdn_images in graywolf.json): GrayWolf's GUI and this server will not ask again.";
+        const auto A = C.Ask(Message, Schema);
+        if (A && A->value("action", "") == "accept" && A->contains("content") && (*A)["content"].is_object() &&
+            (*A)["content"].contains("download") && (*A)["content"]["download"].is_boolean())
+        {
+            const bool Yes = (*A)["content"]["download"].get<bool>();
+            CdnObjects::Remember(Yes);
+            Mcp::Log(std::format("cdn_images: the user answered {}, saved", Yes ? "on" : "off"));
+            std::lock_guard<std::mutex> G(g_CdnLock);
+            g_CdnSession = Yes;
+            P.Download = Yes;
+            if (!Yes) P.Why = "the answer was not to download them (cdn_images off): " + Enable;
+            return P;
+        }
+        Mcp::Log("cdn_images: the question was declined or not answered, nothing saved");
+        std::lock_guard<std::mutex> G(g_CdnLock);
+        g_CdnSession = false;
+        P.Why = "the question was declined, not downloaded while this server runs: " + Enable;
+        return P;
+    }
+
+    // A scratch folder under the output root, removed with everything in it at the end of a tool
+    struct Scratch
+    {
+        fs::path P;
+        explicit Scratch(const char* Under) : P(OutDir(Under) / Wide(NewId())) {}
+        ~Scratch()
+        {
+            std::error_code Ec;
+            fs::remove_all(P, Ec);
+        }
+    };
+
+    // RunChild holding the export slot (one export at a time), waiting for it
+    Report RunExportChild(const std::vector<std::string>& Args, int TimeoutSec, Mcp::CancelToken& Cancel)
+    {
+        g_Slot.Take(Cancel);
+        try
+        {
+            Report R = RunChild(Args, TimeoutSec, Cancel);
+            g_Slot.Release();
+            return R;
+        }
+        catch (...)
+        {
+            g_Slot.Release();
+            throw;
+        }
+    }
+
+    // The files under Dir, by their lower-case path relative to it without extension
+    std::map<std::string, fs::path> FilesByName(const fs::path& Dir)
+    {
+        std::map<std::string, fs::path> Out;
+        std::error_code Ec;
+        for (auto It = fs::recursive_directory_iterator(Dir, fs::directory_options::skip_permission_denied, Ec);
+             !Ec && It != fs::recursive_directory_iterator(); It.increment(Ec))
+        {
+            std::error_code E2;
+            if (!It->is_regular_file(E2)) continue;
+            Out[Lower(Utf8(It->path().lexically_relative(Dir).replace_extension().generic_wstring()))] = It->path();
+        }
+        return Out;
+    }
+
+    std::vector<uint8_t> ReadFile(const fs::path& P, size_t Max = (size_t)-1)
+    {
+        std::ifstream F(P, std::ios::binary);
+        std::vector<uint8_t> B;
+        if (!F) return B;
+        F.seekg(0, std::ios::end);
+        const size_t Size = std::min<size_t>((size_t)F.tellg(), Max);
+        F.seekg(0);
+        B.resize(Size);
+        F.read((char*)B.data(), (std::streamsize)Size);
+        B.resize((size_t)F.gcount());
+        return B;
     }
 
     // ---- the tools
@@ -717,6 +911,10 @@ namespace
         Cmd.push_back(OptBool(Args, "with_heads", true) ? "--with-heads" : "--with-heads=off");
         if (const auto L = OptString(Args, "languages"); !L.empty()) Cmd.insert(Cmd.end(), { "--languages", L });
         if (!OptBool(Args, "pull_dependencies", true)) throw ToolError("pull_dependencies=false is not offered by the CLI yet");
+        // the full-size images on the game's CDN: asked before the export, not after it (the answer
+        // would otherwise need the images exported again)
+        const CdnPlan Cdn = PlanCdn(I.Game, SplitCsv(Types), C, true);
+        if (Cdn.Download) Cmd.push_back("--cdn-images");
 
         if (!g_Slot.TryTake())
         {
@@ -734,6 +932,7 @@ namespace
         J->Args = Cmd;
         J->Out = Out;
         J->Zones = Zones;
+        J->CdnNote = Cdn.Why;
         {
             std::lock_guard<std::mutex> G(g_JobsLock);
             g_Jobs[J->Id] = J;
@@ -741,7 +940,8 @@ namespace
         g_JobThreads++;
         std::thread(RunJob, J).detach();
         Mcp::Log(std::format("export job {}: {} zone(s) to {}", J->Id, Zones.size(), Utf8(Out)));
-        if (!OptBool(Args, "wait", true)) return Mcp::ToolResult::Object(Summary(*J));
+        // a task waits (its client follows the task, not the job)
+        if (C.Task().empty() && !OptBool(Args, "wait", true)) return Mcp::ToolResult::Object(Summary(*J));
 
         // Waiting: progress every 3 s, zones done plus a growing part of the current one (always
         // increasing). Cancelling this request cancels the export, as in the prototype.
@@ -785,29 +985,12 @@ namespace
         const Install I = FindInstall(Args, C.Cancel);
         const std::string Model = OptString(Args, "model");
         const std::string Zone = ResolveZones(I, { OptString(Args, "zone") }, C.Cancel).front();
-        const fs::path Scratch = OutDir("_preview") / Wide(NewId());
-        struct Cleanup
-        {
-            fs::path P;
-            ~Cleanup()
-            {
-                std::error_code Ec;
-                fs::remove_all(P, Ec);
-            }
-        } Clean{ Scratch };
-
-        g_Slot.Take(C.Cancel);
-        try
-        {
-            RunChild({ "disk-export", Zone, "--install", I.Path, "--game", I.Game, "--out", Utf8(Scratch), "--assets", "model:" + Model,
-                       "--type", "model", "--model-format", "semodel", "--image-format", "png" }, 900, C.Cancel);
-        }
-        catch (...)
-        {
-            g_Slot.Release();
-            throw;
-        }
-        g_Slot.Release();
+        const struct Scratch Dir("_preview");
+        const fs::path& Scratch = Dir.P;
+        std::vector<std::string> Cmd = { "disk-export", Zone, "--install", I.Path, "--game", I.Game, "--out", Utf8(Scratch), "--assets", "model:" + Model,
+                                         "--type", "model", "--model-format", "semodel", "--image-format", "png" };
+        if (PlanCdn(I.Game, { "model" }, C, false).Download) Cmd.push_back("--cdn-images");
+        RunExportChild(Cmd, 900, C.Cancel);
 
         std::vector<fs::path> Found;
         std::error_code Ec;
@@ -826,6 +1009,464 @@ namespace
         }
         if (Bytes.empty()) throw ToolError("render-model wrote no image for " + Model);
         return Mcp::ToolResult::Image(Bytes, "image/png");
+    }
+
+    // ---- what a game exports
+
+    // the graywolf_export argument a setting or a kind's format is given by, when it takes one
+    const std::map<std::string, std::string> kExportArgument = {
+        { "material_gdt", "material_gdt" }, { "split_maps", "split_maps" }, { "model_images", "model_images" },
+        { "sound_aliases", "sound_aliases" }, { "map_radiant", "map_radiant" }, { "decompile", "decompile" }, { "char_heads", "with_heads" },
+        { "model", "model_format" }, { "anim", "anim_format" }, { "image", "image_format" }, { "sound", "audio_format" } };
+
+    Mcp::ToolResult GameInfo(const Json& Args, Mcp::Call& C)
+    {
+        const std::string Want = OptString(Args, "game");
+        const std::string Cdn = Lower(SettingsManager::SavedSetting("cdn_images", "ask"));
+        Json Games = Json::array();
+        for (Json G : GamesInfo(C.Cancel))
+        {
+            if (!Want.empty() && G.value("id", "") != Want) continue;
+            if (Want.empty())
+            {
+                // the list: each game in brief, graywolf_game_info with its id for the rest
+                Json Kinds = Json::array();
+                for (const auto& K : G["kinds"])
+                    if (!K.value("research", false)) Kinds.push_back(K["kind"]);
+                Games.push_back({ { "id", G["id"] }, { "title", G["title"] }, { "kinds", Kinds }, { "cdn_images", G["cdn_images"] } });
+                continue;
+            }
+            for (auto& K : G["kinds"])
+                if (auto It = kExportArgument.find(K.value("kind", "")); It != kExportArgument.end() && K.contains("formats"))
+                    K["export_argument"] = It->second;
+            for (auto& S : G["settings"])
+                if (auto It = kExportArgument.find(S.value("key", "")); It != kExportArgument.end()) S["export_argument"] = It->second;
+            if (G.value("cdn_images", false)) G["cdn_images_setting"] = Cdn;
+            Games.push_back(std::move(G));
+        }
+        if (Games.empty()) throw ToolError("no game " + Want + " (graywolf_game_info without game lists them)");
+        Json Out = { { "games", Games } };
+        if (Want.empty())
+            Out["note"] = "research kinds (data dumps for naming or reading a game) are left out here; graywolf_game_info with a game id lists "
+                          "everything: each kind's formats, the game's settings and the graywolf_export argument for each";
+        return Mcp::ToolResult::Object(Out);
+    }
+
+    // ---- a text asset read back
+
+    const std::vector<std::string> kTextKinds = { "localize", "rawfile", "data", "script" };
+
+    struct TextRead
+    {
+        std::string Key;
+        Json Files;
+        std::string Text;
+        Json Failures;
+    };
+    std::mutex g_TextLock;
+    std::vector<std::shared_ptr<const TextRead>> g_TextCache;   // the newest last, a few kept for paging
+
+    // a file as text: false when it holds NUL bytes (compiled scripts, Lua bytecode)
+    bool IsText(const std::vector<uint8_t>& B)
+    {
+        return std::find(B.begin(), B.begin() + (std::ptrdiff_t)std::min<size_t>(B.size(), 1 << 16), (uint8_t)0) ==
+               B.begin() + (std::ptrdiff_t)std::min<size_t>(B.size(), 1 << 16);
+    }
+
+    std::shared_ptr<const TextRead> ExportText(const Install& I, const std::string& Zone, const std::string& Kind, const Json& Args, Mcp::Call& C)
+    {
+        const auto Names = OptList(Args, "names"), Filter = OptList(Args, "name_filter");
+        const bool Decompile = OptBool(Args, "decompile", false);
+        const long long Limit = std::clamp<long long>(OptInt(Args, "limit", 20), 1, 1000);
+        const std::string Key = Utf8(Norm(I.Path)) + "|" + I.Game + "|" + Zone + "|" + Kind + "|" + Csv(Names, nullptr, "names") + "|" +
+                                Csv(Filter, nullptr, "name_filter") + "|" + std::to_string(Decompile) + "|" + std::to_string(Limit);
+        {
+            std::lock_guard<std::mutex> G(g_TextLock);
+            for (const auto& E : g_TextCache)
+                if (E->Key == Key) return E;
+        }
+        const Scratch Dir("_read");
+        std::vector<std::string> Cmd = { "disk-export", Zone, "--install", I.Path, "--game", I.Game, "--out", Utf8(Dir.P), "--type", Kind };
+        if (!Names.empty())
+        {
+            std::string Joined;
+            for (const auto& N : Names) Joined += (Joined.empty() ? "" : ",") + Kind + ":" + N;
+            if (std::any_of(Names.begin(), Names.end(), [](const std::string& N) { return N.find(',') != std::string::npos; }))
+                throw ToolError("names: one name per item, no comma");
+            Cmd.insert(Cmd.end(), { "--assets", Joined });
+        }
+        else
+        {
+            if (!Filter.empty()) Cmd.insert(Cmd.end(), { "--name-filter", Csv(Filter, nullptr, "name_filter") });
+            Cmd.insert(Cmd.end(), { "--limit", std::to_string(Limit) });
+        }
+        if (Decompile) Cmd.push_back("--decompile");
+        const Report R = RunExportChild(Cmd, 1800, C.Cancel);
+
+        auto Out = std::make_shared<TextRead>();
+        Out->Key = Key;
+        Out->Files = Json::array();
+        Out->Failures = Json::array();
+        for (const auto& L : R.Lines)
+            if (L.starts_with("failure ") && Out->Failures.size() < 20) Out->Failures.push_back(L.substr(8));
+        std::string Folder = Kind;
+        for (const auto& K : GameInfoOf(I.Game, C.Cancel).value("kinds", Json::array()))
+            if (K.value("kind", "") == Kind) Folder = K.value("folder", Kind);
+        constexpr size_t Cap = 64u << 20;   // what one read keeps in memory
+        for (const auto& [Name, Path] : FilesByName(Dir.P / Wide(I.Game) / Wide(Folder)))
+        {
+            const std::string Rel = Utf8(Path.lexically_relative(Dir.P / Wide(I.Game) / Wide(Folder)).generic_wstring());
+            std::error_code Ec;
+            const uint64_t Size = fs::file_size(Path, Ec);
+            Json F = { { "path", Rel }, { "bytes", Size } };
+            const std::vector<uint8_t> B = Out->Text.size() + Size < Cap ? ReadFile(Path) : std::vector<uint8_t>();
+            if (Out->Text.size() + Size >= Cap) F["left_out"] = "past what one read returns: ask for fewer names";
+            else if (!IsText(B)) F["binary"] = true;
+            else
+            {
+                F["offset"] = Out->Text.size();
+                Out->Text += "=== " + Rel + " ===\n";
+                Out->Text.append((const char*)B.data(), B.size());
+                if (!Out->Text.empty() && Out->Text.back() != '\n') Out->Text += '\n';
+            }
+            Out->Files.push_back(std::move(F));
+        }
+        std::lock_guard<std::mutex> G(g_TextLock);
+        g_TextCache.push_back(Out);
+        size_t Held = 0;
+        for (const auto& E : g_TextCache) Held += E->Text.size();
+        while (g_TextCache.size() > 4 || (g_TextCache.size() > 1 && Held > Cap))
+        {
+            Held -= g_TextCache.front()->Text.size();
+            g_TextCache.erase(g_TextCache.begin());
+        }
+        return Out;
+    }
+
+    Mcp::ToolResult ReadText(const Json& Args, Mcp::Call& C)
+    {
+        const Install I = FindInstall(Args, C.Cancel);
+        const std::string Kind = OptString(Args, "kind");
+        if (std::find(kTextKinds.begin(), kTextKinds.end(), Kind) == kTextKinds.end())
+            throw ToolError("kind: localize, rawfile, data or script, not " + Kind);
+        if (Kind != "localize" && OptList(Args, "names").empty() && OptList(Args, "name_filter").empty())
+            throw ToolError("give names or name_filter (a zone may hold thousands of " + Kind + " files)");
+        const std::string Zone = ResolveZones(I, { OptString(Args, "zone") }, C.Cancel).front();
+        const auto Read = ExportText(I, Zone, Kind, Args, C);
+
+        // the page: whole UTF-8 sequences
+        const std::string& T = Read->Text;
+        size_t Start = (size_t)std::clamp<long long>(OptInt(Args, "offset", 0), 0, (long long)T.size());
+        const size_t Max = (size_t)std::clamp<long long>(OptInt(Args, "max_bytes", 60000), 1000, 400000);
+        while (Start < T.size() && ((unsigned char)T[Start] & 0xC0) == 0x80) Start++;
+        size_t End = std::min(T.size(), Start + Max);
+        while (End > Start && End < T.size() && ((unsigned char)T[End] & 0xC0) == 0x80) End--;
+        Json Out = { { "game", I.Game }, { "zone", Zone }, { "kind", Kind }, { "files", Read->Files }, { "total_bytes", T.size() },
+                     { "offset", Start }, { "returned_bytes", End - Start }, { "truncated", End < T.size() },
+                     { "next_offset", End < T.size() ? Json(End) : Json() } };
+        if (!Read->Failures.empty()) Out["failures"] = Read->Failures;
+        if (Read->Files.empty()) Out["note"] = "nothing written: check the names with graywolf_find_assets (kind " + Kind + ")";
+        // the text as it is in a second content block (no JSON escaping), and in structuredContent
+        Mcp::ToolResult R;
+        R.Content.push_back({ { "type", "text" }, { "text", Out.dump(-1, ' ', false, Json::error_handler_t::replace) } });
+        Out["text"] = Json(T.substr(Start, End - Start));
+        R.Content.push_back({ { "type", "text" }, { "text", Out["text"] } });
+        R.Structured = std::move(Out);
+        return R;
+    }
+
+    // ---- an asset's details, read back from its files exported to a scratch folder
+
+    template <class T>
+    T At(const std::vector<uint8_t>& B, size_t Offset)
+    {
+        T V{};
+        if (Offset + sizeof(T) <= B.size()) std::memcpy(&V, B.data() + Offset, sizeof(T));
+        return V;
+    }
+
+    std::string DxgiName(uint32_t F)
+    {
+        static const std::map<uint32_t, const char*> Names = {
+            { 2, "R32G32B32A32_FLOAT" }, { 10, "R16G16B16A16_FLOAT" }, { 11, "R16G16B16A16_UNORM" }, { 24, "R10G10B10A2_UNORM" },
+            { 26, "R11G11B10_FLOAT" }, { 28, "R8G8B8A8_UNORM" }, { 29, "R8G8B8A8_UNORM_SRGB" }, { 34, "R16G16_FLOAT" }, { 35, "R16G16_UNORM" },
+            { 41, "R32_FLOAT" }, { 49, "R8G8_UNORM" }, { 54, "R16_FLOAT" }, { 56, "R16_UNORM" }, { 61, "R8_UNORM" }, { 65, "A8_UNORM" },
+            { 71, "BC1_UNORM" }, { 72, "BC1_UNORM_SRGB" }, { 74, "BC2_UNORM" }, { 75, "BC2_UNORM_SRGB" }, { 77, "BC3_UNORM" },
+            { 78, "BC3_UNORM_SRGB" }, { 80, "BC4_UNORM" }, { 81, "BC4_SNORM" }, { 83, "BC5_UNORM" }, { 84, "BC5_SNORM" },
+            { 87, "B8G8R8A8_UNORM" }, { 91, "B8G8R8A8_UNORM_SRGB" }, { 95, "BC6H_UF16" }, { 96, "BC6H_SF16" }, { 98, "BC7_UNORM" },
+            { 99, "BC7_UNORM_SRGB" } };
+        const auto It = Names.find(F);
+        return It == Names.end() ? std::format("DXGI {}", F) : It->second;
+    }
+
+    // a .dds as the image kind writes it: its size, format, mips, faces
+    Json DdsInfo(const fs::path& P)
+    {
+        const auto B = ReadFile(P, 148);
+        if (B.size() < 128 || std::memcmp(B.data(), "DDS ", 4) != 0) return { { "error", "not a DDS file" } };
+        Json J = { { "width", At<uint32_t>(B, 16) }, { "height", At<uint32_t>(B, 12) }, { "mips", std::max<uint32_t>(1, At<uint32_t>(B, 28)) } };
+        if (const uint32_t Depth = At<uint32_t>(B, 24); Depth > 1) J["depth"] = Depth;
+        const uint32_t Flags = At<uint32_t>(B, 80);
+        const std::string FourCc((const char*)B.data() + 84, 4);
+        bool Cube = (At<uint32_t>(B, 112) & 0x200) != 0;
+        if ((Flags & 4) && FourCc == "DX10")
+        {
+            J["format"] = DxgiName(At<uint32_t>(B, 128));
+            Cube = Cube || (At<uint32_t>(B, 136) & 4) != 0;
+            if (const uint32_t Array = At<uint32_t>(B, 140); Array > 1) J["array"] = Array;
+        }
+        else if (Flags & 4) J["format"] = FourCc;
+        else J["format"] = std::format("uncompressed {}-bit", At<uint32_t>(B, 88));
+        if (Cube) J["cube"] = true;
+        return J;
+    }
+
+    // a sound as the sound kind writes it under WAV: a .wav's fmt and data, a .flac's STREAMINFO
+    Json SoundInfo(const fs::path& P)
+    {
+        const std::string Ext = Lower(Utf8(P.extension()));
+        Json J = { { "file", Ext.empty() ? std::string() : Ext.substr(1) } };
+        std::error_code Ec;
+        const uint64_t Size = fs::file_size(P, Ec);
+        J["bytes"] = Size;
+        if (Ext == ".flac")
+        {
+            const auto B = ReadFile(P, 64);
+            if (B.size() < 42 || std::memcmp(B.data(), "fLaC", 4) != 0) return J;
+            const uint8_t* S = B.data() + 8;   // STREAMINFO, past its block header
+            const uint32_t Rate = (uint32_t)S[10] << 12 | (uint32_t)S[11] << 4 | S[12] >> 4;
+            const uint32_t Channels = ((S[12] >> 1) & 7) + 1, Bits = (((S[12] & 1) << 4) | (S[13] >> 4)) + 1;
+            const uint64_t Frames = (uint64_t)(S[13] & 15) << 32 | (uint64_t)S[14] << 24 | (uint64_t)S[15] << 16 | (uint64_t)S[16] << 8 | S[17];
+            J.update({ { "rate", Rate }, { "channels", Channels }, { "bits", Bits }, { "frames", Frames } });
+            if (Rate) J["seconds"] = std::round((double)Frames / Rate * 1000) / 1000;
+            return J;
+        }
+        if (Ext != ".wav") return J;
+        const auto B = ReadFile(P, 1 << 16);
+        if (B.size() < 12 || std::memcmp(B.data(), "RIFF", 4) != 0 || std::memcmp(B.data() + 8, "WAVE", 4) != 0) return J;
+        uint32_t Rate = 0, Channels = 0, Bits = 0, ByteRate = 0, Facts = 0;
+        uint16_t Tag = 0;
+        uint64_t Data = 0;
+        for (size_t O = 12; O + 8 <= B.size();)
+        {
+            const std::string Id((const char*)B.data() + O, 4);
+            const uint32_t Len = At<uint32_t>(B, O + 4);
+            if (Id == "fmt ")
+            {
+                Tag = At<uint16_t>(B, O + 8);
+                Channels = At<uint16_t>(B, O + 10);
+                Rate = At<uint32_t>(B, O + 12);
+                ByteRate = At<uint32_t>(B, O + 16);
+                Bits = At<uint16_t>(B, O + 22);
+            }
+            else if (Id == "fact") Facts = At<uint32_t>(B, O + 8);
+            else if (Id == "data")
+            {
+                Data = std::min<uint64_t>(Len, Size > O + 8 ? Size - O - 8 : 0);
+                break;
+            }
+            O += 8 + (size_t)Len + (Len & 1);
+        }
+        static const std::map<uint16_t, const char*> Tags = { { 1, "pcm" }, { 2, "adpcm" }, { 3, "float" }, { 0x11, "ima adpcm" }, { 0x55, "mp3" } };
+        const auto T = Tags.find(Tag);
+        J.update({ { "rate", Rate }, { "channels", Channels }, { "bits", Bits }, { "encoding", T == Tags.end() ? std::format("format {}", Tag) : T->second } });
+        if (Facts && Rate) J["seconds"] = std::round((double)Facts / Rate * 1000) / 1000;
+        else if (ByteRate) J["seconds"] = std::round((double)Data / ByteRate * 1000) / 1000;
+        return J;
+    }
+
+    // a model's LOD files (<name>_LOD<n>.cast), its sidecars' materials
+    Json ModelInfo(const std::vector<std::pair<int, fs::path>>& Lods, size_t MaxBones)
+    {
+        Json J = { { "lod_count", Lods.size() } }, LodRows = Json::array(), Materials = Json::array();
+        std::set<std::string> Seen;
+        for (const auto& [Index, Path] : Lods)
+        {
+            const auto Bytes = ReadFile(Path);
+            std::vector<CastFile::Node> Roots;
+            const CastFile::Node* Model = nullptr;
+            if (CastFile::Parse(Bytes, Roots))
+                for (const auto& Root : Roots)
+                    for (const auto& Child : Root.Children)
+                        if (Model == nullptr && Child.Id == CastFile::IdModel) Model = &Child;
+            if (Model == nullptr)
+            {
+                LodRows.push_back({ { "lod", Index }, { "error", "its Cast file did not read" } });
+                continue;
+            }
+            uint64_t Vertices = 0, Faces = 0, Meshes = 0;
+            std::map<uint64_t, std::string> MaterialNames;
+            Json Bones = Json::array();
+            size_t BoneCount = 0;
+            for (const auto& Node : Model->Children)
+            {
+                if (Node.Id == CastFile::IdMesh)
+                {
+                    Meshes++;
+                    if (const auto* Vp = Node.Find("vp")) Vertices += Vp->Floats() / 3;
+                    if (const auto* F = Node.Find("f")) Faces += F->Count / 3;
+                }
+                else if (Node.Id == CastFile::IdSkeleton && Index == Lods.front().first)
+                {
+                    for (const auto& B : Node.Children)
+                        if (B.Id == CastFile::IdBone && BoneCount++ < MaxBones) Bones.push_back(B.String("n"));
+                }
+                else if (Node.Id == CastFile::IdMaterial) MaterialNames[Node.Hash] = Node.String("n");
+            }
+            if (Index == Lods.front().first)
+            {
+                J["bone_count"] = BoneCount;
+                J["bones"] = Bones;
+                if (BoneCount > MaxBones) J["bones_truncated"] = true;
+            }
+            LodRows.push_back({ { "lod", Index }, { "meshes", Meshes }, { "vertices", Vertices }, { "faces", Faces }, { "materials", MaterialNames.size() } });
+            // the materials as the game names them and their images, from the LOD's sidecar
+            Materials::Sidecar Side;
+            const bool HasSide = Materials::ReadSidecar(Materials::SidecarPath(Utf8(Path)), Side);
+            if (HasSide)
+                for (size_t M = 0; M < Side.Materials.size(); M++)
+                {
+                    if (!Seen.insert(Lower(Side.Materials[M].Name)).second) continue;
+                    // its images: every file its description and its game's inputs name, once
+                    Materials::Sidecar One;
+                    One.Materials = { Side.Materials[M] };
+                    if (M < Side.Sources.size()) One.Sources = { Side.Sources[M] };
+                    Json Images = Json::array();
+                    std::set<std::string> Named;
+                    Materials::ForEachPath(One, [&](std::string& File) {
+                        const std::string Stem = Utf8(fs::path(Wide(File)).stem());
+                        if (!File.empty() && Named.insert(Lower(Stem)).second) Images.push_back(Stem);
+                    });
+                    Json Row = { { "name", Side.Materials[M].Name }, { "images", Images } };
+                    if (M < Side.Sources.size() && !Side.Sources[M].Techset.empty()) Row["techset"] = Side.Sources[M].Techset;
+                    Materials.push_back(std::move(Row));
+                }
+            else
+                for (const auto& Node : Model->Children)
+                    if (Node.Id == CastFile::IdMaterial && Seen.insert(Lower(Node.String("n"))).second)
+                    {
+                        Json Images = Json::array();
+                        for (const auto& F : Node.Children)
+                            if (F.Id == CastFile::IdFile) Images.push_back(Utf8(fs::path(Wide(F.String("p"))).stem()));
+                        Materials.push_back({ { "name", Node.String("n") }, { "images", Images } });
+                    }
+        }
+        J["lods"] = LodRows;
+        J["materials"] = Materials;
+        return J;
+    }
+
+    Json AnimInfo(const fs::path& P, size_t MaxBones)
+    {
+        SeAnimClip Clip;
+        if (!ReadAnimClip(Utf8(P), Clip)) return { { "error", "its Cast file did not read" } };
+        static const char* Types[] = { "absolute", "additive", "relative", "delta" };
+        Json Bones = Json::array();
+        for (size_t I = 0; I < Clip.Bones.size() && I < MaxBones; I++) Bones.push_back(Clip.Bones[I].Name);
+        Json J = { { "frames", Clip.FrameCount }, { "fps", Clip.FrameRate }, { "bone_count", Clip.Bones.size() }, { "bones", Bones },
+                   { "type", Types[std::min<size_t>((size_t)Clip.Type, 3)] }, { "looping", Clip.Looping } };
+        if (Clip.FrameRate > 0) J["seconds"] = std::round((double)Clip.FrameCount / Clip.FrameRate * 1000) / 1000;
+        J["fps"] = std::round((double)Clip.FrameRate * 1000) / 1000;
+        if (Clip.Bones.size() > MaxBones) J["bones_truncated"] = true;
+        return J;
+    }
+
+    Mcp::ToolResult AssetInfo(const Json& Args, Mcp::Call& C)
+    {
+        const Install I = FindInstall(Args, C.Cancel);
+        const auto Assets = OptList(Args, "assets");
+        if (Assets.empty() || Assets.size() > 20) throw ToolError("assets: 1 to 20 \"kind:name\" (model, anim, image, sound)");
+        static const std::vector<std::string> InfoKinds = { "model", "anim", "image", "sound" };
+        std::vector<std::pair<std::string, std::string>> Wanted;
+        std::vector<std::string> Kinds;
+        for (const auto& A : Assets)
+        {
+            const size_t Colon = A.find(':');
+            const std::string Kind = Colon == std::string::npos ? "" : A.substr(0, Colon);
+            if (std::find(InfoKinds.begin(), InfoKinds.end(), Kind) == InfoKinds.end() || Colon + 1 == A.size() || A.find(',') != std::string::npos)
+                throw ToolError("assets: model:name, anim:name, image:name or sound:name, not " + A);
+            Wanted.emplace_back(Kind, A.substr(Colon + 1));
+            if (std::find(Kinds.begin(), Kinds.end(), Kind) == Kinds.end()) Kinds.push_back(Kind);
+        }
+        const std::string Zone = ResolveZones(I, { OptString(Args, "zone") }, C.Cancel).front();
+        const size_t MaxBones = (size_t)std::clamp<long long>(OptInt(Args, "max_bones", 300), 0, 5000);
+        const Scratch Dir("_info");
+        // Cast (bones, meshes, materials), every LOD, DDS images (their header says it all) and WAV
+        // sounds; no head joined, no per-model image folder
+        std::vector<std::string> Cmd = { "disk-export", Zone, "--install", I.Path, "--game", I.Game, "--out", Utf8(Dir.P),
+                                         "--assets", Csv(Assets, nullptr, "assets"), "--type", Csv(Kinds, nullptr, "kinds"),
+                                         "--model-format", "cast", "--anim-format", "cast", "--image-format", "dds", "--audio-format", "wav",
+                                         "--lods", "--model-images", "off", "--with-heads=off" };
+        if (PlanCdn(I.Game, Kinds, C, false).Download) Cmd.push_back("--cdn-images");
+        const Report R = RunExportChild(Cmd, 1800, C.Cancel);
+
+        const fs::path Root = Dir.P / Wide(I.Game);
+        std::map<std::string, std::map<std::string, fs::path>> Files;   // by kind folder
+        const auto In = [&](const char* Folder) -> const std::map<std::string, fs::path>& {
+            auto It = Files.find(Folder);
+            if (It == Files.end()) It = Files.emplace(Folder, FilesByName(Root / Folder)).first;
+            return It->second;
+        };
+        // a file by the asset's name: its path under the kind's folder, else its file name
+        const auto Find = [](const std::map<std::string, fs::path>& Where, std::string Name, const std::set<std::string>& Exts) {
+            Name = Lower(Name);
+            std::replace(Name.begin(), Name.end(), '\\', '/');
+            std::vector<fs::path> Hits;
+            for (const auto& [Key, P] : Where)
+            {
+                if (!Exts.count(Lower(Utf8(P.extension())))) continue;
+                const std::string Stem = Key.substr(Key.rfind('/') == std::string::npos ? 0 : Key.rfind('/') + 1);
+                if (Key == Name || Stem == Name || Key + Lower(Utf8(P.extension())) == Name) Hits.push_back(P);
+            }
+            return Hits.empty() ? std::optional<fs::path>() : std::optional<fs::path>(Hits.front());
+        };
+        Json Out = Json::array();
+        for (const auto& [Kind, Name] : Wanted)
+        {
+            Json Row = { { "kind", Kind }, { "name", Name } };
+            Json Info;
+            if (Kind == "model")
+            {
+                std::vector<std::pair<int, fs::path>> Lods;
+                static const std::regex Lod(R"(_lod(\d+)$)");
+                for (const auto& [Key, P] : In("models"))
+                {
+                    std::smatch M;
+                    const std::string Stem = Lower(Utf8(P.stem()));
+                    if (Lower(Utf8(P.extension())) == ".cast" && std::regex_search(Stem, M, Lod) && Stem.substr(0, (size_t)M.position(0)) == Lower(Name))
+                        Lods.emplace_back(std::stoi(M[1].str()), P);
+                }
+                std::sort(Lods.begin(), Lods.end());
+                if (!Lods.empty()) Info = ModelInfo(Lods, MaxBones);
+            }
+            else if (Kind == "anim")
+            {
+                if (const auto P = Find(In("anims"), Name, { ".cast" })) Info = AnimInfo(*P, MaxBones);
+            }
+            else if (Kind == "image")
+            {
+                if (const auto P = Find(In("images"), Name, { ".dds" })) Info = DdsInfo(*P);
+            }
+            else if (const auto P = Find(In("sounds"), Name, { ".wav", ".flac", ".mp3", ".ogg", ".opus" }))
+                Info = SoundInfo(*P);
+            if (Info.is_null()) Row["found"] = false;
+            else
+            {
+                Row["found"] = true;
+                Row.update(Info);
+            }
+            Out.push_back(std::move(Row));
+        }
+        Json Result = { { "game", I.Game }, { "zone", Zone }, { "assets", Out } };
+        Json Failures = Json::array();
+        for (const auto& L : R.Lines)
+            if (L.starts_with("failure ") && Failures.size() < 20) Failures.push_back(L.substr(8));
+        if (!Failures.empty()) Result["failures"] = Failures;
+        if (std::any_of(Out.begin(), Out.end(), [](const Json& A) { return !A.value("found", false); }))
+            Result["note"] = "an asset not found is not in this zone under that name: graywolf_find_assets finds its zone";
+        if (const long long Skipped = ToInt(R.Get("cdn_images_skipped", "0")); Skipped > 0)
+            Result["cdn_images_skipped"] = Skipped;   // the sizes then are the installed ones, not the game's full ones
+        return Mcp::ToolResult::Object(Result);
     }
 
     // ---- the tools' declarations (inputSchema/outputSchema as the prototype's)
@@ -887,8 +1528,10 @@ namespace
             "name, on whose skeleton every frame is posed. Black Ops III mod tools: material_gdt (material/image GDT entries), sound_aliases (alias CSV beside the audio), map_radiant (a map's "
             ".map). decompile: scripts decompiled (kind script). with_heads: each character's body also joined with its head "
             "(models/<body>+<head>/, one skeleton). What the assets need from other zones (textures, rigs) is pulled "
-            "too. A whole level takes minutes: wait=false returns a job id at once, followed with graywolf_export_status. One "
-            "export runs at a time.",
+            "too. A whole level takes minutes: wait=false returns a job id at once, followed with graywolf_export_status (a "
+            "client taking MCP tasks can run it as a task instead). One export runs at a time. Games whose full-size images are on "
+            "their CDN (graywolf_game_info: cdn_images): downloaded as the cdn_images setting says; when it is ask, the user is "
+            "asked once (MCP elicitation) and the answer saved; else the result counts the images left at a lower size.",
             Schema(R"({"type": "object", "required": ["install", "zones", "out_name"], "properties": {
                 "install": {"type": "string"}, "zones": {"type": "array", "items": {"type": "string"}}, "out_name": {"type": "string"},
                 "game": )" + OptStr + R"(, "assets": )" + OptArr + R"(, "kinds": )" + OptArr + R"(, "name_filter": )" + OptArr + R"(,
@@ -905,6 +1548,7 @@ namespace
             Schema(R"({"type": "object", "properties": {"job": {"type": "string"}, "state": {"type": "string"}, "out": {"type": "string"},
                 "files": {"type": "integer"}, "bytes": {"type": "integer"}}})"),
             Annotations(false), Export });
+        T.back().TaskSupport = true;
         const std::string JobIn = R"({"type": "object", "required": ["job"], "properties": {"job": {"type": "string"}}})";
         const std::string JobOut = R"({"type": "object", "properties": {"job": {"type": "string"}, "state": {"type": "string"}}})";
         T.push_back({ "graywolf_export_status", "An export's status",
@@ -919,6 +1563,42 @@ namespace
             Schema(R"({"type": "object", "required": ["install", "zone", "model"], "properties": {
                 "install": {"type": "string"}, "zone": {"type": "string"}, "model": {"type": "string"}, "game": )" + OptStr + "}}"),
             Json(), Annotations(false), PreviewModel });
+        T.push_back({ "graywolf_game_info", "What a game exports",
+            "Without game: every game id GrayWolf reads, its title, the kinds it exports and whether its full-size images are on "
+            "its CDN. With game: each kind it exports with the formats it is written in, the game's settings (their values, "
+            "default, the kinds they concern, the graywolf_export argument for each), and for a CDN game the cdn_images setting "
+            "now. Read off GrayWolf's own readers, so it is what an export of this build does.",
+            Schema(R"({"type": "object", "properties": {"game": )" + OptStr + "}}"),
+            Schema(R"({"type": "object", "properties": {"games": {"type": "array", "items": {"type": "object"}}}})"),
+            Annotations(true), GameInfo });
+        T.push_back({ "graywolf_read_text", "Read text assets",
+            "The text of a zone's assets of one kind, returned here (nothing kept on disk): localize (localized strings, a CSV "
+            "of key and text; names are the keys, none for the whole zone's), rawfile (rawfiles, Lua sources), data (string "
+            "tables as CSV) or script (scripts; decompile: decompiled to source as an export's are). names: whole asset names; "
+            "else name_filter (substrings) and limit (assets, default 20). The files follow one another, each under a "
+            "'=== <file> ===' line; a binary file (compiled, not decompiled) is only listed. Paged: at most max_bytes (default "
+            "60000) from offset; truncated and next_offset say what is left (pages of one read are kept a while).",
+            Schema(R"({"type": "object", "required": ["install", "zone", "kind"], "properties": {
+                "install": {"type": "string"}, "zone": {"type": "string"},
+                "kind": {"type": "string", "enum": ["localize", "rawfile", "data", "script"]}, "game": )" + OptStr + R"(,
+                "names": )" + OptArr + R"(, "name_filter": )" + OptArr + R"(, "limit": {"type": "integer", "default": 20},
+                "decompile": {"type": "boolean", "default": false},
+                "offset": {"type": "integer", "default": 0}, "max_bytes": {"type": "integer", "default": 60000}}})"),
+            Schema(R"({"type": "object", "properties": {"game": {"type": "string"}, "zone": {"type": "string"}, "files": {"type": "array"},
+                "total_bytes": {"type": "integer"}, "offset": {"type": "integer"}, "returned_bytes": {"type": "integer"},
+                "truncated": {"type": "boolean"}, "next_offset": {"type": ["integer", "null"]}, "text": {"type": "string"}}})"),
+            Annotations(true), ReadText });
+        T.push_back({ "graywolf_asset_info", "Describe assets",
+            "Details of named assets of a zone: model (bones and their names, LOD count, each LOD's meshes, vertices and faces, "
+            "the materials with their techset and image names), image (width, height, format, mips, cube), sound (duration, "
+            "rate, channels, bits, encoding), anim (frames, fps, duration, bones and their names, type). assets: 1 to 20 "
+            "\"kind:name\". The assets are exported alone into a scratch folder under the output root, read back and deleted.",
+            Schema(R"({"type": "object", "required": ["install", "zone", "assets"], "properties": {
+                "install": {"type": "string"}, "zone": {"type": "string"}, "assets": {"type": "array", "items": {"type": "string"}},
+                "game": )" + OptStr + R"(, "max_bones": {"type": "integer", "default": 300}}})"),
+            Schema(R"({"type": "object", "properties": {"game": {"type": "string"}, "zone": {"type": "string"},
+                "assets": {"type": "array", "items": {"type": "object"}}}})"),
+            Annotations(true), AssetInfo });
         return T;
     }
 
@@ -969,7 +1649,9 @@ int RunMcp(const CliOptions& Options)
     Info.Instructions =
         "GrayWolf extracts Call of Duty assets (models, anims, images, sounds, maps, scripts) from the games' files, offline. "
         "Start with graywolf_list_installs, then graywolf_list_zones or graywolf_find_assets (by asset name) for an install, "
-        "then graywolf_export. Exports write under " + Utf8(g_OutRoot) + ". For Black Ops III mod tools use model_format "
+        "then graywolf_export. graywolf_game_info says what a game exports and with which options; graywolf_read_text "
+        "returns text assets (strings, rawfiles, string tables, scripts) and graywolf_asset_info an asset's details without "
+        "exporting it. Exports write under " + Utf8(g_OutRoot) + ". For Black Ops III mod tools use model_format "
         "xmodel_export, anim_format xanim_bin with xanim_rig (the anims' model), and material_gdt / "
         "sound_aliases.";
     Mcp::Log("mcp: GrayWolf " + Info.Version + ", output root " + Utf8(g_OutRoot));

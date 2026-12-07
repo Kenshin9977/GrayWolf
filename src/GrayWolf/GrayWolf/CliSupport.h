@@ -14,6 +14,9 @@ void CliReport(const CliOptions& Options, const std::string& Report);
 
 // Applies the per-run export CLI flags by overriding the persisted settings the exporters read.
 void ApplyExportOverrides(const CliOptions& Options);
+// The names --model-format and --anim-format take, one per format (its first name)
+std::vector<std::string> ModelFormatNames();
+std::vector<std::string> AnimFormatNames();
 
 // A comma-separated list of case-insensitive substrings, lowered once so matching is cheap.
 std::vector<std::string> SplitNameFilter(const std::string& Filter);

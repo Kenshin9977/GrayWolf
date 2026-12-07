@@ -304,6 +304,12 @@ protected:
     // The entity string's trigger volumes (Maps::ReadTriggers): the MapTriggers at At in the map
     // entities AddMapEnts reads (Type)
     bool AddTriggers(Maps::MapScene& Scene, int64_t At, const char* Type = "map_ents", const Maps::TriggerLayout& L = {});
+    // The navigation assets' buffers (Maps::NavBuffer, kept raw for the navmesh writer): every
+    // zone-level asset of Type, its Buffers {count, pointer} pairs from Count (the first count),
+    // Stride apart, the pointer Pointer bytes after its count; a count is of bytes, or with
+    // LastPoints of 12-byte points (three floats, world units) for the last pair
+    void AddNavigation(Maps::MapScene& Scene, const char* Type, int Buffers, int64_t Count, int64_t Pointer, int64_t Stride,
+                       bool LastPoints = false);
     // The served zone as MapCollision reads it
     Maps::ClipSource ClipSource() const;
     size_t& Counter(const std::string& Name) { return Counters[Name]; }

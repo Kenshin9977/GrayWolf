@@ -887,6 +887,17 @@ namespace
         // ---- the clip map's brushes, brush models and collision triangles (Maps::ClipLayout)
         AddCollision(Scene, { "clipmap" }, ClipLayout());
 
+        // ---- the navigation assets' buffers, kept raw (Maps::NavBuffer; decoded by the navmesh
+        // writer with map_navmesh on). navmesh (0x78): after its name (an XHash, 16 bytes) six
+        // {i32 count, pointer} pairs at 0x10..0x68, the first five byte counts (Havok tagfiles:
+        // generation settings, cluster graph, the hkaiNavMesh, a JSON string; the fifth empty in
+        // zm_towers), the last a count of 12-byte points (inches); navvolume (0x50): four tagfiles
+        // (settings and hkaiNavVolume, twice). The Havok data is in metres, in the world's axes
+        // (zm_towers: its faces 0.3 inch above the drawn floors at the median, every path node over a face).
+        Scene.NavigationScale = 1.0f / 0.0254f;
+        AddNavigation(Scene, "navmesh", 6, 0x10, 8, 0x10, true);
+        AddNavigation(Scene, "navvolume", 4, 0x10, 8, 0x10);
+
         // ---- the sky: the first lighting state's first sky model but the black default
         if (const int64_t Lit = Root("lighting"); Lit >= 0 && At<uint32_t>(Img, Lit + LightingStateCount) > 0)
             if (const int64_t State = Off(At<uint64_t>(Img, Lit + LightingStates)); State >= 0)

@@ -23,6 +23,7 @@ namespace Maps
         size_t Models = 0, ModelMeshes = 0;           // models placed (a glTF mesh each), their surfaces
         size_t Instances = 0, InstanceNodes = 0;      // placements, their nodes (one per placement)
         size_t InstancesWithoutModel = 0;             // placements of a model the scene lacks
+        size_t Groups = 0;                            // group nodes (a scriptable, its states)
         size_t SkyMeshes = 0, Lights = 0;
         size_t Materials = 0, Images = 0;             // glTF materials and images
         size_t MissingTextures = 0;                   // colour maps without pixels

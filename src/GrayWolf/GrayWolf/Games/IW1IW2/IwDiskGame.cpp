@@ -1684,8 +1684,10 @@ namespace
             // the textures through the image kind's writer, then the scene's files
             std::vector<ImageJob> Jobs;
             std::set<std::string> Names;
+            const bool Geometry = DiskGame::MapTextures.Of(C.Settings) == "none";   // no image written
             for (const auto& [Path, Name] : Textures)
             {
+                if (Geometry) break;
                 Jobs.push_back({ Path, Name });
                 Names.insert(Name);
             }

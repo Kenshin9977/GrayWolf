@@ -1672,15 +1672,105 @@ namespace
             for (const auto& [K, N] : Read) Counter("map_" + K) += N;
         }
 
-        // ---- the scriptables: map_ents (0x948) holds their instances at 0x318 (count u32 0x318, 0x60
-        // records at 0x388: definition 0, origin 8, angles 20 (pitch, yaw, roll)); a definition
-        // (scriptable, 0xd8) lists its models (count u32 0xb4, xmodel pointers 0xb8), each placed.
-        // (Black Ops 7's offsets: the Spec's)
+        // ---- the scriptables: map_ents' instances (count u32 0x318, 0x60 records at 0x388: definition
+        // 0, origin 8, angles 20); a definition (scriptable) lists every model of every state (count
+        // 0xb4, pointers 0xb8; the Spec's offsets) and its parts (u8 0x64, 0x70 records at 0x30), each
+        // with states (u32 0x30, 0x30 records at 0x38: name FNV-1a 0, events u32 0x10, 0x18 records
+        // at 0x18: type u16 0xc, data 0x10). Event 7 sets the model: kind u8 0 (1 xmodel, 2 composite
+        // by pointer or hash), asset 8. A composite (name 8, u16 0x34 parts of 0x40 at 0x10: origin 8,
+        // quaternion 0x14, parent i32 0x30, xmodel 0x38) is a building level (MW4's DMZ FOB). A part
+        // whose states differ is written as groups scriptable_<K>/<state>, one shown (doc/maps.md).
         if (const int64_t Ents = Root("map_ents"); Ents >= 0)
         {
             const uint32_t Count = At<uint32_t>(Img, Ents + Family.ScriptableCount);
             const uint64_t Records = PointerAt(Ents + Family.ScriptableRecords);
             size_t Dynamic = 0;
+            std::map<uint64_t, uint64_t> CompositeAt;   // a composite by its hash (63 bits)
+            for (const int64_t P : AllOf("xcompositemodel")) CompositeAt[At<uint64_t>(Img, P) & 0x7FFFFFFFFFFFFFFFull] = Live().Addr((uint64_t)P);
+            // a state's name from its hash: the levels' names ("level_<n>", "level_<n>_blackcell"), else ""
+            std::map<uint64_t, std::string> StateNames;
+            for (int N = 0; N < 64; N++)
+                for (const std::string& S : { "level_" + std::to_string(N), "level_" + std::to_string(N) + "_blackcell" })
+                    StateNames.emplace(ExportNaming::Fnv1a(S), S);
+            struct Placed
+            {
+                uint64_t Address = 0;
+                float Axis[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+                float Origin[3] = { 0, 0, 0 };
+            };
+            struct State
+            {
+                std::string Name, Composite;   // its name ("" unknown), the composite it sets ("" none)
+                std::vector<Placed> Parts;
+            };
+            // a composite's parts in its own space, each composed with its parents' (none: -1)
+            const auto CompositeParts = [&](uint64_t C, std::vector<Placed>& Out) {
+                const uint32_t N = Get<uint16_t>(C + 0x34);
+                const uint64_t List = Get<uint64_t>(C + 0x10);
+                if (N == 0 || Locate(List, (uint64_t)N * 0x40) == nullptr) return;
+                std::vector<Placed> Local(N);
+                std::vector<int32_t> Parent(N);
+                for (uint32_t I = 0; I < N; I++)
+                {
+                    const uint64_t R = List + I * 0x40ull;
+                    float Q[4];
+                    for (int A = 0; A < 3; A++) Local[I].Origin[A] = Get<float>(R + 8 + A * 4);
+                    for (int A = 0; A < 4; A++) Q[A] = Get<float>(R + 0x14 + A * 4);
+                    Maps::AxisFromQuat(Q, Local[I].Axis);
+                    Local[I].Address = Get<uint64_t>(R + 0x38);
+                    Parent[I] = Get<int32_t>(R + 0x30);
+                }
+                for (uint32_t I = 0; I < N; I++)
+                {
+                    Placed P = Local[I];
+                    int Guard = 0;
+                    for (int32_t Up = Parent[I]; Up >= 0 && Up < (int32_t)N && Guard < 64; Up = Parent[Up], Guard++)
+                        Maps::Compose(Local[Up].Axis, Local[Up].Origin, P.Axis, P.Origin, P.Axis, P.Origin);
+                    Counter("map_composite_parts_parented") += Guard > 0;
+                    Out.push_back(P);
+                }
+            };
+            // the model a state's first model event sets
+            const auto ReadState = [&](uint64_t St, State& S) {
+                if (const auto It = StateNames.find(Get<uint64_t>(St)); It != StateNames.end()) S.Name = It->second;
+                const uint32_t Events = Get<uint32_t>(St + 0x10);
+                const uint64_t List = Get<uint64_t>(St + 0x18);
+                for (uint32_t E = 0; E < Events && Locate(List + E * 0x18ull, 0x18) != nullptr; E++)
+                {
+                    const uint64_t Ev = List + E * 0x18ull, Data = Get<uint64_t>(Ev + 0x10);
+                    if (Get<uint16_t>(Ev + 0xc) != 7 || Locate(Data, 0x10) == nullptr) continue;
+                    const uint8_t Kind = Get<uint8_t>(Data);
+                    uint64_t Asset = Get<uint64_t>(Data + 8);
+                    if (Kind == 1 && Locate(Asset, 0xd8) != nullptr) S.Parts.push_back({ Asset });
+                    if (Kind == 2)
+                    {
+                        if (Locate(Asset, 0x38) == nullptr)
+                        {
+                            const auto It = CompositeAt.find(Asset & 0x7FFFFFFFFFFFFFFFull);
+                            Asset = It != CompositeAt.end() ? It->second : 0;
+                        }
+                        if (Asset == 0 || Locate(Asset, 0x38) == nullptr) Counter("map_composites_unresolved")++;
+                        else
+                        {
+                            S.Composite = CString(Get<uint64_t>(Asset + 8));
+                            if (S.Composite.empty()) S.Composite = GameBlackOps7::HashName("xcompositemodel", Get<uint64_t>(Asset));
+                            CompositeParts(Asset, S.Parts);
+                        }
+                    }
+                    return;
+                }
+            };
+            // what a state shows, to compare states
+            const auto Shows = [](const State& S) {
+                std::string Key = S.Composite;
+                for (const Placed& P : S.Parts) Key += std::to_string(P.Address) + ",";
+                return Key;
+            };
+            // not Blackcell's (the paid skin): its level's look
+            const auto Regular = [](const State& S) {
+                const auto Ends = [](const std::string& N, const std::string& E) { return N.size() >= E.size() && N.compare(N.size() - E.size(), E.size(), E) == 0; };
+                return S.Name.find("blackcell") == std::string::npos && S.Composite.find("blackcell") == std::string::npos && !Ends(S.Composite, "_bc");
+            };
             for (uint32_t K = 0; K < Count && Locate(Records + (uint64_t)K * 0x60, 0x60) != nullptr; K++)
             {
                 const uint64_t Rec = Records + (uint64_t)K * 0x60, Def = Get<uint64_t>(Rec);
@@ -1695,20 +1785,106 @@ namespace
                 Maps::AnglesToAxis(Angles, In.Axis);
                 const uint32_t ModelsIn = Get<uint32_t>(Def + Family.ScriptableModelCount);
                 const uint64_t List = Get<uint64_t>(Def + Family.ScriptableModels);
-                for (uint32_t M = 0; M < ModelsIn && M < 64 && Locate(List + M * 8, 8) != nullptr; M++)
+                if (Dbg) std::fprintf(Dbg, "[map scriptable] %u models %u definition %llx\n", K, ModelsIn, (unsigned long long)Def);
+                const std::string Base = "scriptable_" + std::to_string(K);
+
+                // the parts whose states differ (or set a composite): their states
+                std::vector<std::vector<State>> Staged;
+                const uint32_t PartCount = Get<uint8_t>(Def + 0x64);
+                const uint64_t Parts = Get<uint64_t>(Def + 0x30);
+                for (uint32_t P = 0; P < PartCount && Locate(Parts + P * 0x70ull, 0x70) != nullptr; P++)
                 {
-                    const uint64_t Address = Get<uint64_t>(List + M * 8);
-                    const std::string Name = NameOf(Address);
-                    if (Name.empty())
+                    const uint32_t N = Get<uint32_t>(Parts + P * 0x70ull + 0x30);
+                    const uint64_t States = Get<uint64_t>(Parts + P * 0x70ull + 0x38);
+                    std::vector<State> Read;
+                    bool Composite = false;
+                    std::set<std::string> Looks;
+                    for (uint32_t S = 0; S < N && Locate(States + S * 0x30ull, 0x30) != nullptr; S++)
+                    {
+                        State St;
+                        ReadState(States + S * 0x30ull, St);
+                        if (St.Name.empty()) St.Name = !St.Composite.empty() ? St.Composite : "state_" + std::to_string(S);
+                        Composite = Composite || !St.Composite.empty();
+                        if (!St.Parts.empty()) Looks.insert(Shows(St));
+                        Read.push_back(std::move(St));
+                    }
+                    if (Composite || Looks.size() > 1) Staged.push_back(std::move(Read));
+                }
+
+                // the models placed at the scriptable's origin: the definition's, less those its states place
+                std::set<uint64_t> ByState;
+                for (const auto& States : Staged)
+                    for (const State& S : States)
+                        for (const Placed& P : S.Parts) ByState.insert(P.Address);
+                std::vector<uint64_t> Flat;
+                for (uint32_t M = 0; M < ModelsIn && Locate(List + M * 8ull, 8) != nullptr; M++)
+                    if (const uint64_t A = Get<uint64_t>(List + M * 8ull); !ByState.count(A)) Flat.push_back(A);
+
+                // a group for the scriptable when it has states
+                int Group = -1;
+                if (!Staged.empty())
+                {
+                    Maps::Group G;
+                    G.Name = Base, G.Kind = "scriptable";
+                    std::copy(In.Axis, In.Axis + 9, G.Axis);
+                    std::copy(In.Origin, In.Origin + 3, G.Origin);
+                    Group = (int)Scene.Groups.size();
+                    Scene.Groups.push_back(G);
+                    Counter("map_scriptables_with_states")++;
+                }
+                const auto Place = [&](uint64_t Address, const Maps::Instance& At, const std::string& Name, int Under) {
+                    const std::string Model = NameOf(Address);
+                    if (Model.empty())
                     {
                         Counter("map_scriptable_models_unread")++;
-                        continue;
+                        return false;
                     }
-                    if (Live().Contains(Address)) Models.emplace(Name, Address);
-                    In.Name = "scriptable_" + std::to_string(K) + (M ? "_" + std::to_string(M) : std::string());
-                    In.Model = Name;
-                    Scene.DynamicInstances.push_back(In);
+                    if (Live().Contains(Address)) Models.emplace(Model, Address);
+                    Maps::Instance I = At;
+                    I.Name = Name, I.Model = Model, I.Group = Under;
+                    Scene.DynamicInstances.push_back(I);
                     Dynamic++;
+                    return true;
+                };
+                for (size_t M = 0; M < Flat.size(); M++) Place(Flat[M], In, Base + (M ? "_" + std::to_string(M) : std::string()), Group);
+
+                for (size_t P = 0; P < Staged.size(); P++)
+                {
+                    const auto& States = Staged[P];
+                    // the state shown: levels, the last regular one with a model (else the last with
+                    // one); other states, the first with a model (a prop before it breaks)
+                    int Shown = -1;
+                    const bool Levels = std::any_of(States.begin(), States.end(), [](const State& S) { return S.Name.rfind("level_", 0) == 0; });
+                    for (int S = 0; S < (int)States.size(); S++)
+                        if (!States[S].Parts.empty() && (Levels ? Regular(States[S]) || Shown < 0 || !Regular(States[Shown]) : Shown < 0)) Shown = S;
+                    std::set<std::string> Names;
+                    for (int S = 0; S < (int)States.size(); S++)
+                    {
+                        const State& St = States[S];
+                        if (St.Parts.empty()) continue;
+                        Maps::Group G;
+                        G.Name = (Staged.size() > 1 ? "part" + std::to_string(P) + "_" : std::string()) + St.Name;
+                        if (!Names.insert(G.Name).second) G.Name += "_" + std::to_string(S);
+                        G.Parent = Group, G.Kind = "state", G.Hidden = S != Shown;
+                        std::copy(In.Axis, In.Axis + 9, G.Axis);
+                        std::copy(In.Origin, In.Origin + 3, G.Origin);
+                        const int Under = (int)Scene.Groups.size();
+                        Scene.Groups.push_back(G);
+                        Counter("map_scriptable_states")++;
+                        Counter("map_scriptable_states_hidden") += G.Hidden;
+                        size_t Written = 0;
+                        for (size_t I = 0; I < St.Parts.size(); I++)
+                        {
+                            Maps::Instance At;
+                            Maps::Compose(In.Axis, In.Origin, St.Parts[I].Axis, St.Parts[I].Origin, At.Axis, At.Origin);
+                            Written += Place(St.Parts[I].Address, At, Base + "_" + std::to_string(S) + "_" + std::to_string(I), Under);
+                        }
+                        Counter("map_scriptable_state_parts") += Written;
+                        if (!St.Composite.empty()) Counter("map_composite_parts") += Written;
+                        if (Dbg)
+                            std::fprintf(Dbg, "[map scriptable] %u state %d '%s' composite '%s' parts %zu%s\n", K, S, G.Name.c_str(), St.Composite.c_str(), Written,
+                                         G.Hidden ? " hidden" : " shown");
+                    }
                 }
             }
             Counter("map_scriptables") += Count;

@@ -60,4 +60,5 @@ namespace Maps
     std::unique_ptr<ISceneWriter> RadiantWriter(bool Materials, const std::string& Tree, bool Patches, const std::string& Game,
                                                 const std::string& Props = "all", const std::string& Fit = "fit");
     const ISceneWriter& CollisionWriter();   // MapCollisionWriter.cpp: the clip map's collision as JSON
+    const ISceneWriter& NavmeshWriter();     // MapNavmeshWriter.cpp: the AI navigation mesh as JSON
 }

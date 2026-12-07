@@ -18,6 +18,7 @@ namespace Maps
     struct CastStats
     {
         size_t WorldMeshes = 0, Models = 0, Instances = 0, InstancesWithoutModel = 0, Materials = 0;
+        size_t HiddenStates = 0;   // placements of a scriptable's hidden states, left out
     };
     bool WriteCastScene(const MapScene& Scene, const std::string& CastPath, const Materials::IAdapter* Adapter,
                         CastStats& Stats, std::string& Error);

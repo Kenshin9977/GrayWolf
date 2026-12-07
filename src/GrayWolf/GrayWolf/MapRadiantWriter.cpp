@@ -3413,7 +3413,8 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
     for (const auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances, &Scene.SplinedInstances })
         for (const Instance& I : *List)
         {
-            if (I.Model.empty()) continue;
+            // a scriptable's hidden states (another level of an upgradable building) would overlap the one shown
+            if (I.Model.empty() || Scene.Hidden(I.Group)) continue;
             if (!Within(I.Origin)) Stats.BeyondWorld++;
             else if (!Scene.Models.count(I.Model) && !Target->PlacesUnwrittenModels() && !Target->Stock(I.Model, "xmodel.gdf")) Stats.ModelsLeftOut++;
             else if (I.Scale < Target->MinModelScale()) Stats.ScaledToNothing++;

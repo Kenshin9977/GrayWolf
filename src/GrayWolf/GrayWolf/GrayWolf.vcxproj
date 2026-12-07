@@ -244,6 +244,7 @@
     <ClCompile Include="MapRadiantTextures.cpp" />
     <ClCompile Include="SoundAliasCsv.cpp" />
     <ClCompile Include="MapCollisionWriter.cpp" />
+    <ClCompile Include="MapNavmeshWriter.cpp" />
     <ClCompile Include="MapMaterials.cpp" />
     <ClCompile Include="ModelViewport.cpp" />
     <ClCompile Include="CastReader.cpp" />
@@ -398,6 +399,7 @@
     <ClInclude Include="MapRadiantGeometry.h" />
     <ClInclude Include="SoundAliasCsv.h" />
     <ClInclude Include="MapCollisionWriter.h" />
+    <ClInclude Include="MapNavmeshWriter.h" />
     <ClInclude Include="MapSceneWriter.h" />
     <ClInclude Include="MapMaterials.h" />
     <ClInclude Include="CastReader.h" />

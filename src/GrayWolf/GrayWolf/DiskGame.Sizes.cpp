@@ -81,7 +81,8 @@ namespace
     constexpr double MapPerFootprint = 1.0;
     // (Black Ops III's mp_freerun_04: the resized and PNG copies added nothing there, its images
     // being PNG already and none over 2k; Radiant writes the world and models as text)
-    constexpr double MapTerrain = 0.001, MapTextures2k = 1.0, MapTextures1k = 1.0, MapPng = 1.0, MapCast = 1.08, MapRadiant = 2.7,
+    // (map_textures none: the .glb alone, 270 MB against 2.2 GB with 1k textures on Black Ops 4's zm_towers)
+    constexpr double MapTerrain = 0.001, MapTextures2k = 1.0, MapTextures1k = 1.0, MapTexturesNone = 0.12, MapPng = 1.0, MapCast = 1.08, MapRadiant = 2.7,
                      MapCollision = 1.04;
 
     const char* ImageKey = "exportimg";
@@ -122,6 +123,7 @@ namespace
         const std::string Tex = Of(S, "map_textures");
         if (Tex == "2k") F *= MapTextures2k;
         else if (Tex == "1k") F *= MapTextures1k;
+        else if (Tex == "none") F *= MapTexturesNone;
         if (Of(S, "map_png") == "on") F *= MapPng;
         if (Of(S, "map_cast") == "on") F *= MapCast;
         if (Of(S, "map_radiant") == "on") F *= MapRadiant;

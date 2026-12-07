@@ -252,6 +252,9 @@ namespace DiskGame
     // map_collision: also the map's collision as JSON (MapCollisionWriter.h):
     // <map>_collision.json, its clip map's brushes, brush models and triangles
     extern const Setting MapCollision;
+    // map_navmesh: also the map's AI navigation mesh as JSON (MapNavmeshWriter.h): <map>_navmesh.json,
+    // its faces, edges, adjacency and per-face data, when the game's reader keeps its navigation assets
+    extern const Setting MapNavmesh;
     // map_content: everything, or the terrain alone (its meshes "terrain*" and their materials: a
     // quick look at a terrain, and the regress's terrain witnesses)
     extern const Setting MapContent;
@@ -707,6 +710,9 @@ namespace DiskGame
 
         // The image format when --image-format is not given (nullptr: the saved setting).
         virtual const char* DefaultImageFormat() const { return nullptr; }
+        // Whether its install holds only an image's low mips, the large ones on the game's CDN
+        // (CdnObjects, the setting cdn_images): what game-info and the MCP server say of it
+        virtual bool ImagesFromCdn() const { return false; }
 
         // Where its levels' display names are, in its own localized strings (LevelNames): the
         // zones holding them, and the keys a level zone's name is looked up with. Names are

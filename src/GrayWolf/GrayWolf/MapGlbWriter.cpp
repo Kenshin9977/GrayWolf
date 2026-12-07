@@ -180,13 +180,15 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
                                        P.Weights.empty() ? nullptr : &P.Weights } });
     };
 
+    const auto Kind = [&](const char* K) { return Scene.NodeKinds ? std::string(K) : std::string(); };
     for (const Mesh& M : Scene.Objects)
         for (const Surface& Sf : M.Surfaces)
         {
             const std::string Name = M.Surfaces.size() == 1 ? M.Name : M.Name + "/" + Sf.Material;
             const int Idx = AddSurface(Name, Sf);
             if (Idx < 0) continue;
-            W.AddNode(Name, Idx, GltfSceneWriter::Identity());
+            // extras.kind (geometry-only exports): the level ("world") or a brush model (doors, movers)
+            W.AddNode(Name, Idx, GltfSceneWriter::Identity(), Kind(M.Name.rfind("brushmodel_", 0) == 0 ? "brushmodel" : "world"));
             Stats.WorldMeshes++;
             Stats.WorldTriangles += Triangles;
             if (Textured) Stats.WorldSurfacesTextured++;
@@ -214,19 +216,40 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
         }
         return ModelMesh.emplace(Model, Idx).first->second;
     };
+    // the groups (a scriptable, its states): a node each, its children placed relative to it; a
+    // hidden one's extras.hidden (the import script hides its collection)
+    std::vector<int> GroupNode(Scene.Groups.size(), -1);
+    for (size_t G = 0; G < Scene.Groups.size(); G++)
+    {
+        const Group& Gr = Scene.Groups[G];
+        float Axis[9], Origin[3];
+        std::copy(Gr.Axis, Gr.Axis + 9, Axis);
+        std::copy(Gr.Origin, Gr.Origin + 3, Origin);
+        const int Parent = Gr.Parent >= 0 && Gr.Parent < (int)G ? GroupNode[Gr.Parent] : -1;
+        if (Parent >= 0) Relative(Scene.Groups[Gr.Parent].Axis, Scene.Groups[Gr.Parent].Origin, Gr.Axis, Gr.Origin, Axis, Origin);
+        GroupNode[G] = W.AddNode(Gr.Name, -1, GltfSceneWriter::MatrixFromAxis(Axis, Origin, 1.0f), Gr.Kind, Parent);
+        if (Gr.Hidden) W.SetHidden(GroupNode[G]);
+        Stats.Groups++;
+    }
     for (const auto* Placed : { &Scene.StaticInstances, &Scene.DynamicInstances, &Scene.SplinedInstances })
         for (const Instance& In : *Placed)
         {
-            const auto Matrix = GltfSceneWriter::MatrixFromAxis(In.Axis, In.Origin, In.Scale);
+            const bool Grouped = In.Group >= 0 && In.Group < (int)Scene.Groups.size();
+            float Axis[9], Origin[3];
+            std::copy(In.Axis, In.Axis + 9, Axis);
+            std::copy(In.Origin, In.Origin + 3, Origin);
+            if (Grouped) Relative(Scene.Groups[In.Group].Axis, Scene.Groups[In.Group].Origin, In.Axis, In.Origin, Axis, Origin);
+            const int Parent = Grouped ? GroupNode[In.Group] : -1;
+            const auto Matrix = GltfSceneWriter::MatrixFromAxis(Axis, Origin, In.Scale);
             const int Mesh = MeshOf(In.Model);
             if (Mesh < 0)
             {
                 // an empty at the spot, named after the model: what is missing and where
-                W.AddNode(In.Model.empty() ? In.Name : In.Model, -1, Matrix);
+                W.AddNode(In.Model.empty() ? In.Name : In.Model, -1, Matrix, Kind("model"), Parent);
                 Stats.InstancesWithoutModel++;
                 continue;
             }
-            W.AddNode(In.Name, Mesh, Matrix);
+            W.AddNode(In.Name, Mesh, Matrix, Kind("model"), Parent);
             Stats.InstanceNodes++;
             Stats.Instances++;
         }
@@ -234,7 +257,7 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
     // Sky: a model at the origin, or a texture for the import script
     if (!Scene.Sky.Model.empty())
         if (const int Mesh = MeshOf(Scene.Sky.Model); Mesh >= 0)
-            W.AddNode("sky_" + std::to_string(Stats.SkyMeshes++), Mesh, GltfSceneWriter::Identity());
+            W.AddNode("sky_" + std::to_string(Stats.SkyMeshes++), Mesh, GltfSceneWriter::Identity(), Kind("sky"));
     // the import script, and the sky texture: its PNG bytes written beside the .glb, or the file
     // it names
     std::string SkyPath;
@@ -368,6 +391,7 @@ std::string Describe(const WriteStats& S)
        << "\nlights=" << S.Lights << "\nmaterials=" << S.Materials << "\nimages=" << S.Images
        << "\nmissing_textures=" << S.MissingTextures << "\nalpha_masked=" << S.AlphaMasked
        << "\nalpha_blended=" << S.AlphaBlended << "\nlayer_weight_surfaces=" << S.LayerWeightSurfaces << "\n";
+    if (S.Groups) Os << "groups=" << S.Groups << "\n";
     return Os.str();
 }
 

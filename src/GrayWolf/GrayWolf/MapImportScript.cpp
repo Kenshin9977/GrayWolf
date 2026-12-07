@@ -642,8 +642,13 @@ SCALE = TO_BLENDER.to_scale()[0]
 AXES = TO_BLENDER.to_3x3().normalized().to_4x4()
 
 
-def placement(node):
-    m = gl_matrix(node["matrix"]) if "matrix" in node else Matrix.Identity(4)
+def local_matrix(node):
+    return gl_matrix(node["matrix"]) if "matrix" in node else Matrix.Identity(4)
+
+
+def placement(node, parent=None):
+    """the node's placement in Blender; parent: its parent's matrix in the game's space (a group's)"""
+    m = local_matrix(node) if parent is None else parent @ local_matrix(node)
     m.translation = m.translation * SCALE
     return AXES @ m
 
@@ -879,13 +884,59 @@ def sky_surface(index):
 LIGHTS = DOC.get("extensions", {}).get("KHR_lights_punctual", {}).get("lights", [])
 counts = {"objects": 0, "instances": 0, "empties": 0, "lights": 0, "cells": 0, "world": 0}
 GN_POINTS = {}   # the props' placements by mesh ("fast" and "objects")
-OBJ_NAMES = {}   # their node names ("objects")
+)PY"
+R"PY(OBJ_NAMES = {}   # their node names ("objects")
 WORLD = []   # the world surfaces (models placed once, at the origin), split by map cell below
+GROUP_COLS, HIDDEN_COLS = [], []   # a collection per group node (a scriptable, its states); those drawn hidden
+
+
+def add_group(i, parent_m, parent_col, path):
+    """A group node (extras.kind "scriptable" or "state": a scriptable's states, one shown, the others
+    with extras.hidden): a collection under 'scriptables' (its path in the name: Blender's collection
+    names are global), its models one object each (linked duplicates), a hidden state's collection
+    hidden (its eye shows it)."""
+    global scriptables_col
+    n = nodes[i]
+    gm = parent_m @ local_matrix(n)
+    if parent_col is None:
+        if scriptables_col is None:
+            scriptables_col = collection("scriptables", top)
+        parent_col = scriptables_col
+    name = path + "/" + n.get("name", "group") if path else n.get("name", "group")
+    col = collection(name, parent_col)
+    GROUP_COLS.append(col)
+    extras = n.get("extras", {})
+    if extras.get("hidden"):
+        HIDDEN_COLS.append(col)
+        col.hide_render = True
+    if extras.get("kind"):
+        col["graywolf_kind"] = extras["kind"]
+    for c in n.get("children", []):
+        cn = nodes[c]
+        if "children" in cn and "mesh" not in cn:
+            add_group(c, gm, col, name)
+        elif "mesh" in cn:
+            ob = bpy.data.objects.new(mesh(cn["mesh"]).name, mesh(cn["mesh"]))
+            ob["placement"] = cn.get("name", "node")
+            ob.matrix_world = placement(cn, gm)
+            col.objects.link(ob)
+            counts["objects"] += 1
+        else:
+            ob = bpy.data.objects.new(cn.get("name", "node"), None)
+            ob.empty_display_size = 0.25
+            ob.matrix_world = placement(cn, gm)
+            col.objects.link(ob)
+            counts["empties"] += 1
+
+
+scriptables_col = None   # made with the first group
 content = root["children"] if root else range(len(nodes))
 for i in content:
     n = nodes[i]
-)PY"
-R"PY(    name = n.get("name", "node")
+    name = n.get("name", "node")
+    if "children" in n and "mesh" not in n:
+        add_group(i, Matrix.Identity(4), None, "")
+        continue
     m = placement(n)
     if "mesh" in n and INSTANCES in ("geometry_nodes", "objects") and users[n["mesh"]] > 1:
         GN_POINTS.setdefault(n["mesh"], []).append(m)
@@ -1092,7 +1143,8 @@ def world_cells(arrays, size):
     arrays = [g for g in arrays if len(g["tris"])]
     if not arrays:
         return
-    keys = [np.floor(g["pos"][g["tris"]].mean(axis=1)[:, :2] / size).astype(np.int64) for g in arrays]
+)PY"
+R"PY(    keys = [np.floor(g["pos"][g["tris"]].mean(axis=1)[:, :2] / size).astype(np.int64) for g in arrays]
     fine, inv, cnt = np.unique(np.concatenate(keys), axis=0, return_inverse=True, return_counts=True)
     inv = inv.ravel()
     top = int(max(fine.max(axis=0) - fine.min(axis=0))).bit_length()
@@ -1140,12 +1192,23 @@ del WORLD_ARRAYS
 # hidden in the viewport and not selectable: their overlays (cones, lines to the ground) covered
 # the map, a box selection took them too, and a viewport lit by them crawls. A render uses them.
 for lc in bpy.context.view_layer.layer_collection.children[top.name].children:
-)PY"
-R"PY(    if lc.collection == models_col:
+    if lc.collection == models_col:
         lc.exclude = True
     elif lc.collection == lights_col and counts["lights"] > 0:
         lc.hide_viewport = True
 lights_col.hide_select = True
+
+
+def hide_layers(lc, hidden):
+    """the eye of each of the hidden collections under the layer collection lc"""
+    for c in lc.children:
+        if c.collection in hidden:
+            c.hide_viewport = True
+        hide_layers(c, hidden)
+
+
+if HIDDEN_COLS:
+    hide_layers(bpy.context.view_layer.layer_collection, set(HIDDEN_COLS))
 
 
 def sky_strength(node):
@@ -1355,7 +1418,8 @@ def region_test(box=None, planes=None):
         return lambda pts: (np.asarray(pts, np.float64).reshape(-1, 3) @ P[:, :3].T + P[:, 3] > 0).all(axis=1)
     lo, hi = np.asarray(box[0], np.float64), np.asarray(box[1], np.float64)
     return lambda pts: ((np.asarray(pts, np.float64).reshape(-1, 3) >= lo) &
-                        (np.asarray(pts, np.float64).reshape(-1, 3) <= hi)).all(axis=1)
+)PY"
+R"PY(                        (np.asarray(pts, np.float64).reshape(-1, 3) <= hi)).all(axis=1)
 
 
 def _target(ob, collection):
@@ -1414,8 +1478,7 @@ def is_world(ob):
     return ob is not None and ob.type == "MESH" and bool(ob.get("graywolf_world"))
 
 
-)PY"
-R"PY(_ATTR = {"FLOAT": ("value", 1, np.float32), "INT": ("value", 1, np.int32), "BOOLEAN": ("value", 1, bool),
+_ATTR = {"FLOAT": ("value", 1, np.float32), "INT": ("value", 1, np.int32), "BOOLEAN": ("value", 1, bool),
          "INT8": ("value", 1, np.int8), "FLOAT_VECTOR": ("vector", 3, np.float32),
          "FLOAT2": ("vector", 2, np.float32), "FLOAT_COLOR": ("color", 4, np.float32),
          "BYTE_COLOR": ("color_srgb", 4, np.float32), "INT32_2D": ("value", 2, np.int32),
@@ -1619,7 +1682,8 @@ class GRAYWOLF_OT_make_editable(bpy.types.Operator):
 
     def execute(self, context):
         region = self.region
-        planes = view_clip_planes(context) if region in ("AUTO", "CLIP") else None
+)PY"
+R"PY(        planes = view_clip_planes(context) if region in ("AUTO", "CLIP") else None
         if region == "CLIP" and planes is None:
             self.report({"WARNING"}, "no clipping region in this view: Alt+B, then drag a box")
             return {"CANCELLED"}
@@ -1668,8 +1732,7 @@ class GREYHOUNDX_OT_realize_placements(bpy.types.Operator):
     def execute(self, context):
         if self.mode == "BOX":
             boxes = [o for o in context.selected_objects if not is_scatter(o)]
-)PY"
-R"PY(            if not boxes:
+            if not boxes:
                 self.report({"WARNING"}, "select an object whose bounds enclose the placements (a cube)")
                 return {"CANCELLED"}
             pts = [o.matrix_world @ Vector(c) for o in boxes for c in o.bound_box]
@@ -1728,6 +1791,8 @@ HOWTO = """GrayWolf map - how to select a part of the map
    the selected cells become one object per placed model, the world one object per piece, so each
    can be picked alone. With an Alt+B region, only what is inside it. Ctrl+Z undoes it.
 5. The lights are hidden: the eye of the 'lights' collection shows them.
+   A scriptable with states (an upgradable building's levels) is a collection under
+   'scriptables', one per state: the highest level shown, the eye of another shows it.
 6. Python: greyhoundx_realize(box=((x0, y0, z0), (x1, y1, z1))) realizes the props in a box."""
 _how = bpy.data.texts.get("GrayWolf map - how to") or bpy.data.texts.new("GrayWolf map - how to")
 _how.from_string(HOWTO + "\n")

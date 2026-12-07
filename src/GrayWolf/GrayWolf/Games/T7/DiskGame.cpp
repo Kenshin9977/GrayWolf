@@ -975,6 +975,13 @@ namespace
             CheckBrushModels(Scene, L, Clip >= 0 ? At<uint32_t>(Img, Clip + C.ModelCount) : 0);
         }
 
+        // ---- the navigation assets' buffers, kept raw for the navmesh writer (Maps::NavBuffer):
+        // navmesh (0x68) and navvolume (0x48), after the name pointer {u32 byte count, pointer}
+        // pairs from 0x8, six and four of them: Havok hk_2014.2.0-r1 packfiles, in metres
+        Scene.NavigationScale = 1.0f / 0.0254f;
+        AddNavigation(Scene, "navmesh", 6, 0x8, 8, 0x10);
+        AddNavigation(Scene, "navvolume", 4, 0x8, 8, 0x10);
+
         // ---- the sky: the first named in the first lighting state, a model of this zone found by name
         const int64_t State = Off(At<uint64_t>(Img, World + WorldStates));
         for (int K = 0; State >= 0 && At<uint32_t>(Img, World + WorldStateCount) > 0 && K < 4 && Scene.Sky.Model.empty(); K++)

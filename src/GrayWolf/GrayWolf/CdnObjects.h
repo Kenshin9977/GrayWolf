@@ -45,6 +45,9 @@ namespace CdnObjects
     void AttachAsker();
     bool Question(std::string& Host);
     void Answer(bool Download);
+    // The user's answer saved as the setting (on/off), as the GUI's dialog and its checkbox save
+    // it; also from a run that saves no other setting (an MCP server asking through its client)
+    void Remember(bool Download);
 
     // The consent's state machine alone (self-test): what Allowed decides, given the setting,
     // whether a GUI asks, whether the call is on the GUI's thread and the session's answer so far;

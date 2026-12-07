@@ -348,7 +348,9 @@ bool Tagfile::Open(const uint8_t* Bytes, size_t Avail)
 bool Tagfile::ReadTypes(const uint8_t* Begin, const uint8_t* End)
 {
     const auto Sub = Sections(Begin, End);
-    const auto TypeNames = Strings(Find(Sub, "TST1")), FieldNames = Strings(Find(Sub, "FST1"));
+    // (SDK 2017.2, Black Ops 4: TSTR and FSTR)
+    const auto TypeNames = Strings(Find(Sub, "TST1") ? Find(Sub, "TST1") : Find(Sub, "TSTR"));
+    const auto FieldNames = Strings(Find(Sub, "FST1") ? Find(Sub, "FST1") : Find(Sub, "FSTR"));
     const Section* Na = Find(Sub, "TNA1");
     const Section* Bd = Find(Sub, "TBDY");
     if (Na == nullptr || Bd == nullptr) return false;
@@ -373,8 +375,8 @@ bool Tagfile::ReadTypes(const uint8_t* Begin, const uint8_t* End)
         T.Parent = (uint32_t)B.Next();
         const uint64_t F = T.Flags = (uint32_t)B.Next();
         uint64_t SubType = 0;
-        if (F & 1) SubType = B.Next();
-        if ((F & 2) && (SubType & 0xf)) B.Next();
+        if (F & 1) SubType = T.SubType = (uint32_t)B.Next();
+        if ((F & 2) && (SubType & 0xf)) T.Pointer = (uint32_t)B.Next();
         if (F & 4) B.Next();
         if (F & 8) T.Size = (uint32_t)B.Next(), B.Next();
         if (F & 0x10) B.Next();
@@ -439,6 +441,122 @@ int64_t Tagfile::ObjectOf(const std::string& Name) const
     for (const Item& I : Items)
         if (T != 0 && I.Type == T && (I.Flags & 0x10) && I.Offset < DataSize) return I.Offset;
     return -1;
+}
+
+uint32_t Tagfile::Body(uint32_t T) const
+{
+    for (int Depth = 0; T != 0 && T < Types.size() && Depth < 32; Depth++)
+    {
+        if (Types[T].Flags != 0 || Types[T].Parent == 0) return T;
+        T = Types[T].Parent;
+    }
+    return T < Types.size() ? T : 0;
+}
+
+std::optional<Field> Tagfile::FieldOf(uint32_t T, std::string_view Path) const
+{
+    Field Out;
+    Out.Type = T;
+    while (!Path.empty())
+    {
+        const size_t Dot = Path.find('.');
+        const std::string_view Name = Path.substr(0, Dot);
+        Path = Dot == std::string_view::npos ? std::string_view() : Path.substr(Dot + 1);
+        bool Found = false;
+        // the record, then its bases
+        for (uint32_t R = Body(Out.Type), Depth = 0; R != 0 && !Found && Depth < 32; R = Body(Types[R].Parent), Depth++)
+            for (const Member& M : Types[R].Members)
+                if (M.Name == Name)
+                {
+                    Out.Offset += M.Offset, Out.Type = M.Type, Found = true;
+                    break;
+                }
+        if (!Found) return std::nullopt;
+    }
+    return Out;
+}
+
+Run Tagfile::Target(size_t At) const
+{
+    const uint64_t Index = Read<uint64_t>(At);
+    if (Index == 0 || Index >= Items.size()) return {};
+    const Item& I = Items[Index];
+    Run R;
+    R.Type = Body(I.Type);
+    R.Offset = I.Offset;
+    R.Stride = R.Type < Types.size() ? Types[R.Type].Size : 0;
+    R.Count = I.Count;
+    if (R.Offset > DataSize || (uint64_t)R.Count * R.Stride > DataSize - R.Offset) return {};
+    return R;
+}
+
+Run Tagfile::Array(size_t At, uint32_t T, std::string_view Path) const
+{
+    const auto F = FieldOf(T, Path);
+    return F ? Target(At + F->Offset) : Run{};
+}
+
+double Tagfile::Scalar(size_t At, uint32_t T) const
+{
+    const uint32_t B = Body(T);
+    if (B == 0 || B >= Types.size()) return 0;
+    const Type& Y = Types[B];
+    if (Y.Name == "hkHalf16")
+    {
+        const uint32_t Bits = (uint32_t)Read<uint16_t>(At) << 16;
+        float F;
+        std::memcpy(&F, &Bits, 4);
+        return F;
+    }
+    switch (Y.SubType & 0xf)
+    {
+    case 2: return Read<uint8_t>(At) != 0;
+    case 4:
+    {
+        const bool Signed = (Y.SubType & 0x200) != 0;
+        switch (Y.Size)
+        {
+        case 1: return Signed ? (double)Read<int8_t>(At) : (double)Read<uint8_t>(At);
+        case 2: return Signed ? (double)Read<int16_t>(At) : (double)Read<uint16_t>(At);
+        case 4: return Signed ? (double)Read<int32_t>(At) : (double)Read<uint32_t>(At);
+        case 8: return Signed ? (double)Read<int64_t>(At) : (double)Read<uint64_t>(At);
+        default: return 0;
+        }
+    }
+    case 5: return Y.Size == 8 ? Read<double>(At) : (double)Read<float>(At);
+    default:
+        // a record wrapping one scalar (hkFlags, hkEnum): its member
+        return Y.Members.size() == 1 ? Scalar(At + Y.Members[0].Offset, Y.Members[0].Type) : 0;
+    }
+}
+
+double Tagfile::Number(size_t At, uint32_t T, std::string_view Path, double Fallback) const
+{
+    const auto F = FieldOf(T, Path);
+    return F ? Scalar(At + F->Offset, F->Type) : Fallback;
+}
+
+void Tagfile::Scalars(size_t At, uint32_t T, std::string_view Path, float* Out, int N) const
+{
+    for (int K = 0; K < N; K++) Out[K] = 0;
+    const auto F = FieldOf(T, Path);
+    if (!F) return;
+    const uint32_t B = Body(F->Type);
+    if (B == 0 || B >= Types.size()) return;
+    const uint32_t Element = Body(Types[B].Pointer);
+    const uint32_t Size = Element != 0 && Element < Types.size() ? Types[Element].Size : 0;
+    const int Count = std::min<int>(N, (int)(Types[B].SubType >> 8));
+    for (int K = 0; K < Count && Size != 0; K++) Out[K] = (float)Scalar(At + F->Offset + (size_t)K * Size, Element);
+}
+
+std::string Tagfile::Text(uint32_t ItemIndex) const
+{
+    if (ItemIndex == 0 || ItemIndex >= Items.size()) return {};
+    const Item& I = Items[ItemIndex];
+    if (I.Offset > DataSize || I.Count > DataSize - I.Offset) return {};
+    std::string S((const char*)Data + I.Offset, I.Count);
+    if (const size_t End = S.find('\0'); End != std::string::npos) S.resize(End);
+    return S;
 }
 
 const Layout* LayoutFor(const std::string& Sdk)

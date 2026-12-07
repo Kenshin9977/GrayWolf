@@ -119,6 +119,7 @@ void KeepTerrain(MapScene& Scene, std::map<std::string, uint64_t>& Models)
     Scene.StaticInstances.clear();
     Scene.DynamicInstances.clear();
     Scene.SplinedInstances.clear();
+    Scene.Groups.clear();
     Scene.Lights.clear();
     Scene.MapEnts.clear();
     Scene.EntityKeys.clear();

@@ -75,7 +75,11 @@ public:
     int AddMesh(const std::string& name, const std::vector<Part>& parts);
 
     // Scene nodes. AddNode places a mesh instance; a mesh may be referenced by many nodes (instancing).
-    int AddNode(const std::string& name, int mesh, const std::array<float, 16>& matrix);
+    // kind, when given, is written as the node's extras {"kind": kind} (a geometry-only map's "world", "brushmodel", "model", "sky").
+    // parent: a node added before, whose child it is (matrix then relative to it); -1 a root (under the scene root)
+    int AddNode(const std::string& name, int mesh, const std::array<float, 16>& matrix, const std::string& kind = std::string(), int parent = -1);
+    // marks a node's extras {"hidden": true}: drawn hidden by default (glTF has no such flag: the map import script applies it)
+    void SetHidden(int node);
     int AddLightNode(const std::string& name, LightType type, float r, float g, float b,
                      float intensityCandelaOrLux, float range, const std::array<float, 16>& matrix,
                      float outerConeAngle = 0.7853982f);
@@ -98,7 +102,7 @@ private:
     struct Mesh { std::string name; std::vector<Primitive> prims; };
     struct Material { std::string name; int baseColorImage; float rgba[4]; Alpha alpha; float cutoff; };
     struct Image { std::string name; int bufferView; std::string uri; };
-    struct Node { std::string name; int mesh; int light; std::array<float, 16> matrix; };
+    struct Node { std::string name; int mesh; int light; std::array<float, 16> matrix; std::string kind; int parent = -1; bool hidden = false; };
     struct Light { std::string name; LightType type; float color[3]; float intensity; float range; float outerCone; };
 
     // Appends bytes to the binary blob (4-byte aligned start), returns a bufferView index.

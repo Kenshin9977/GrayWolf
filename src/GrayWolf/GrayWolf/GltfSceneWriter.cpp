@@ -205,10 +205,15 @@ GltfSceneWriter::Primitive GltfSceneWriter::AddPrimitive(const std::vector<Verte
     return {posAcc, normAcc, uvAcc, colAcc, idxAcc, material};
 }
 
-int GltfSceneWriter::AddNode(const std::string& name, int mesh, const std::array<float, 16>& matrix)
+int GltfSceneWriter::AddNode(const std::string& name, int mesh, const std::array<float, 16>& matrix, const std::string& kind, int parent)
 {
-    m_nodes.push_back({name, mesh, -1, matrix});
+    m_nodes.push_back({name, mesh, -1, matrix, kind, parent >= 0 && parent < (int)m_nodes.size() ? parent : -1});
     return (int)m_nodes.size() - 1;
+}
+
+void GltfSceneWriter::SetHidden(int node)
+{
+    if (node >= 0 && node < (int)m_nodes.size()) m_nodes[node].hidden = true;
 }
 
 int GltfSceneWriter::AddLightNode(const std::string& name, LightType type, float r, float g, float b,
@@ -217,7 +222,7 @@ int GltfSceneWriter::AddLightNode(const std::string& name, LightType type, float
 {
     m_lights.push_back({name, type, {r, g, b}, intensity, range, outerConeAngle});
     const int lightIndex = (int)m_lights.size() - 1;
-    m_nodes.push_back({name, -1, lightIndex, matrix});
+    m_nodes.push_back({name, -1, lightIndex, matrix, std::string()});
     return (int)m_nodes.size() - 1;
 }
 
@@ -359,7 +364,20 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
             jn["mesh"] = n.mesh;
         if (n.light >= 0)
             jn["extensions"]["KHR_lights_punctual"] = {{"light", n.light}};
+        if (!n.kind.empty())
+            jn["extras"]["kind"] = n.kind;
+        if (n.hidden)
+            jn["extras"]["hidden"] = true;
         doc["nodes"].push_back(jn);
+    }
+    // the children of each node (a node's parent was added before it); the roots: nodes without one
+    std::vector<int> topLevel;
+    for (size_t i = 0; i < m_nodes.size(); i++)
+    {
+        if (m_nodes[i].parent < 0)
+            topLevel.push_back((int)i);
+        else
+            doc["nodes"][(size_t)m_nodes[i].parent]["children"].push_back((int)i);
     }
 
     json roots = json::array();
@@ -372,16 +390,16 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
         for (float f : m_rootMatrix)
             rootNode["matrix"].push_back(f);
         json children = json::array();
-        for (size_t i = 0; i < m_nodes.size(); i++)
-            children.push_back((int)i);
+        for (int i : topLevel)
+            children.push_back(i);
         rootNode["children"] = children;
         doc["nodes"].push_back(rootNode);
         roots.push_back((int)m_nodes.size()); // the root is the last-appended node
     }
     else
     {
-        for (size_t i = 0; i < m_nodes.size(); i++)
-            roots.push_back((int)i);
+        for (int i : topLevel)
+            roots.push_back(i);
     }
     doc["scenes"] = json::array({{{"nodes", roots}}});
     doc["scene"] = 0;

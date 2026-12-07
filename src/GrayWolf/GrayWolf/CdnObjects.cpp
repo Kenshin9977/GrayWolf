@@ -186,7 +186,7 @@ namespace
             Session = Download ? CdnObjects::Decision::Yes : CdnObjects::Decision::No;
             Pending = false;
         }
-        if (Save) SettingsManager::SetSetting("cdn_images", Download ? "on" : "off");
+        if (Save) CdnObjects::Remember(Download);
         Answered.notify_all();
     }
 }
@@ -194,6 +194,11 @@ namespace
 void CdnObjects::Answer(bool Download)
 {
     Settle(Download, true);
+}
+
+void CdnObjects::Remember(bool Download)
+{
+    SettingsManager::SetChosenSetting("cdn_images", Download ? "on" : "off");
 }
 
 bool CdnObjects::IsKept(const std::string& Base, uint64_t Key)

@@ -18,10 +18,15 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   `--name-filter`, and the format options ([Export formats](export-formats.md)). A format given
   here holds for that run only.
 - The output does not reach a pipe: use `--report <file>` to read a run's result from a script.
+- A map's geometry alone, fast (no image read or written), for top-down and navigation tools:
+  `disk-export --game <id> <map .ff> --type map --map-textures none [--map-collision on] [--map-navmesh on]`
+  ([Maps](maps.md#geometry-only); `--map-navmesh`, Black Ops III and 4: [AI navigation mesh](maps.md#ai-navigation-mesh)).
 
 ## Other commands
 
 - `list-installs`: the Call of Duty installs found on this machine.
+- `game-info <game|all>`: what a game exports, as JSON lines: its kinds and their formats, its
+  settings, whether its full-size images are on its CDN.
 - `mcp`: GrayWolf for AI agents ([MCP](mcp.md)).
 - `identify`: a game or an asset from its name or hash. `coverage`: what one fast file gives,
   per asset type. `disk-where`: which zone defines an asset (camos by display name too).

@@ -52,7 +52,63 @@ namespace Maps
         float Origin[3] = { 0, 0, 0 };
         float Scale = 1.0f;
         std::string Destroyed;   // a destructible's other model, when it has one
+        int Group = -1;          // the MapScene::Groups node it sits under, -1 at the scene's root
     };
+
+    // A node grouping instances (a scriptable, one of its states): placed in world space like an
+    // instance (its children keep their world placement: a writer with a hierarchy draws them
+    // relative to it), under Parent (another group, -1 at the root). Hidden: drawn hidden by
+    // default (a scriptable's other states: the glTF's extras.hidden, which the import script
+    // applies; a writer without a hierarchy leaves its instances out).
+    struct Group
+    {
+        std::string Name;
+        int Parent = -1;
+        float Axis[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+        float Origin[3] = { 0, 0, 0 };
+        bool Hidden = false;
+        std::string Kind;   // extras.kind ("scriptable", "state")
+    };
+
+    // A placement given in a parent's space (LocalAxis rows, LocalOrigin) put in the parent's own
+    // space: Axis and Origin (the parent's placement: PAxis rows, POrigin)
+    inline void Compose(const float PAxis[9], const float POrigin[3], const float LocalAxis[9], const float LocalOrigin[3],
+                        float Axis[9], float Origin[3])
+    {
+        float A[9], O[3];
+        for (int I = 0; I < 3; I++)
+        {
+            O[I] = POrigin[I];
+            for (int K = 0; K < 3; K++) O[I] += LocalOrigin[K] * PAxis[K * 3 + I];
+            for (int R = 0; R < 3; R++)
+            {
+                A[R * 3 + I] = 0;
+                for (int K = 0; K < 3; K++) A[R * 3 + I] += LocalAxis[R * 3 + K] * PAxis[K * 3 + I];
+            }
+        }
+        for (int I = 0; I < 9; I++) Axis[I] = A[I];
+        for (int I = 0; I < 3; I++) Origin[I] = O[I];
+    }
+
+    // Compose's inverse for a rigid parent (PAxis orthonormal): the placement Axis, Origin given in
+    // the parent's space
+    inline void Relative(const float PAxis[9], const float POrigin[3], const float Axis[9], const float Origin[3],
+                         float LocalAxis[9], float LocalOrigin[3])
+    {
+        float A[9], O[3];
+        for (int K = 0; K < 3; K++)
+        {
+            O[K] = 0;
+            for (int I = 0; I < 3; I++) O[K] += (Origin[I] - POrigin[I]) * PAxis[K * 3 + I];
+            for (int R = 0; R < 3; R++)
+            {
+                A[R * 3 + K] = 0;
+                for (int I = 0; I < 3; I++) A[R * 3 + K] += Axis[R * 3 + I] * PAxis[K * 3 + I];
+            }
+        }
+        for (int I = 0; I < 9; I++) LocalAxis[I] = A[I];
+        for (int I = 0; I < 3; I++) LocalOrigin[I] = O[I];
+    }
 
     struct Light
     {
@@ -188,13 +244,27 @@ namespace Maps
         }
     };
 
+    // The level's navigation data as the game keeps it: the raw buffers of its navigation assets
+    // (Black Ops 4's navmesh and navvolume, Havok AI tagfiles), decoded by the writer
+    // (MapNavmeshWriter.cpp) only when map_navmesh asks for them.
+    struct NavBuffer
+    {
+        std::string Asset;      // "navmesh", "navvolume"
+        uint32_t Instance = 0;  // which asset of that type (zone order)
+        uint32_t Field = 0;     // which buffer of the asset (its order in the asset)
+        bool Points = false;    // not a tagfile: three floats per point, in world units
+        std::vector<uint8_t> Bytes;
+    };
+
     struct MapScene
     {
         std::string Name;
         std::string Game;                           // the game id ("bo4"): the materials sidecar's
+        bool NodeKinds = false;                     // the .glb's nodes carry extras.kind (map_textures none)
         std::vector<Mesh> Objects;                  // world geometry
         std::map<std::string, Mesh> Models;         // what the instances place, by name
         std::vector<Instance> StaticInstances, DynamicInstances, SplinedInstances;
+        std::vector<Group> Groups;                  // what Instance::Group numbers
         std::vector<Light> Lights;
         std::map<std::string, Material> Materials;  // by name
         std::map<std::string, Image> Images;        // by name
@@ -203,6 +273,16 @@ namespace Maps
         std::string MapEnts;                        // the entity string, as the game keeps it
         std::map<std::string, std::string> EntityKeys;   // a key the entity string numbers (MW3, Ghosts on), by number
         Maps::Collision Collision;                  // the clip map's brushes, when the game reads them
+        std::vector<NavBuffer> Navigation;          // the navigation assets' buffers, when the game reads them
+        float NavigationScale = 1;                  // world units per navigation unit (Black Ops 4: inches per metre)
+
+        // whether group G (Instance::Group) or one it sits under is hidden
+        bool Hidden(int G) const
+        {
+            for (int Guard = 0; G >= 0 && G < (int)Groups.size() && Guard < 64; G = Groups[G].Parent, Guard++)
+                if (Groups[G].Hidden) return true;
+            return false;
+        }
 
         // true when the vertices of Material hold layer weights (VertexColors), not colours
         bool LayerWeights(const std::string& Material) const

@@ -1039,6 +1039,7 @@ namespace
         const char* Engine() const override { return "IW8"; }
         std::vector<std::string> Aliases() const override { return { "mw2019-disk-export" }; }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return std::make_unique<IW8Zone>(std::string(), std::string(), nullptr); }
+        bool ImagesFromCdn() const override { return true; }
         // the char_heads setting (its zones' CharacterHeads)
         const std::vector<DiskGame::Setting>& Settings() const override
         {

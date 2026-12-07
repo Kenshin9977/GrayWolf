@@ -27,6 +27,13 @@ public:
 
     static std::string GetSetting(const std::string& Key, const std::string& Default = "");
     static void SetSetting(const std::string& Key, const std::string& Value);
+    // A setting the user chose when asked (the GUI's dialog, or an MCP client's question): as
+    // SetSetting, and also in a run that saves nothing else (GRAYWOLF_SETTINGS_READONLY): there
+    // only Key is written, into the file as it is now (what another GrayWolf saved stays)
+    static void SetChosenSetting(const std::string& Key, const std::string& Value);
+    // Key as the settings file holds it now (another GrayWolf may have saved it since this run
+    // read it), this run's copy updated; a run setting first, as GetSetting
+    static std::string SavedSetting(const std::string& Key, const std::string& Default = "");
     // A number setting: Default when unset, else its value held to [Lo, Hi]
     static float GetSettingFloat(const std::string& Key, float Default, float Lo, float Hi);
     // Sets a setting for this run only (a command line flag): read before the saved value, never

@@ -45,8 +45,9 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    "4k|1080|all: BO4 UI texture zones to read, 4K (default) or 1080p (the same images at half size)")
         ->group("Shared options");
     App.add_option("--map-textures", Options.MapTextures,
-                   "full|2k|1k: map textures larger than that copied at that size with mips (maps/textures/), "
-                   "which the import script reads (full: none)")
+                   "full|2k|1k|none: map textures larger than that copied at that size with mips (maps/textures/), "
+                   "which the import script reads (full: none); none: geometry only, no image read or written "
+                   "(untextured materials, no .materials.json)")
         ->group("Shared options");
     App.add_option("--map-png", Options.MapPng,
                    "on|off: also write PNG copies of map colour maps (maps/textures/) for glTF tools other than "
@@ -129,6 +130,10 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
     App.add_option("--map-collision", Options.MapCollision,
                    "on|off: also write the map's collision as <map>_collision.json (the clip map's brushes, brush "
                    "models, triggers and triangles), for navigation and top-down tools")
+        ->group("Shared options");
+    App.add_option("--map-navmesh", Options.MapNavmesh,
+                   "on|off: also write the map's AI navigation mesh as <map>_navmesh.json (faces, edges, adjacency, "
+                   "per-face data; Black Ops 4's Havok navmesh)")
         ->group("Shared options");
     App.add_option("--map-content", Options.MapContent,
                    "all|terrain: the whole map, or its terrain alone (meshes and their materials; no models, "

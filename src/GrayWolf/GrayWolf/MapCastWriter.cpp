@@ -132,7 +132,8 @@ bool WriteCastScene(const MapScene& Scene, const std::string& CastPath, const Ma
     std::map<std::string, std::string> ModelFile;   // model -> path relative to the scene file
     std::set<std::string> Placed;
     for (const auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances, &Scene.SplinedInstances })
-        for (const Instance& I : *List) Placed.insert(I.Model);
+        for (const Instance& I : *List)
+            if (!Scene.Hidden(I.Group)) Placed.insert(I.Model);
     if (!Scene.Sky.Model.empty()) Placed.insert(Scene.Sky.Model);
     for (const std::string& Name : Placed)
     {
@@ -180,7 +181,15 @@ bool WriteCastScene(const MapScene& Scene, const std::string& CastPath, const Ma
     size_t Serial = 0;
     for (const auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances, &Scene.SplinedInstances })
         for (const Instance& I : *List)
+        {
+            // a scriptable's hidden states (another level of an upgradable building) would overlap the one shown
+            if (Scene.Hidden(I.Group))
+            {
+                Stats.HiddenStates++;
+                continue;
+            }
             Place(I, (I.Name.empty() ? I.Model : I.Name) + "_" + std::to_string(Serial++));
+        }
     if (!Scene.Sky.Model.empty())
     {
         Instance Sky;
@@ -214,6 +223,7 @@ namespace
             }
             Result.Counters = { { "map_cast_scenes", 1 }, { "map_cast_models", Stats.Models },
                                 { "map_cast_instances", Stats.Instances }, { "map_cast_world_meshes", Stats.WorldMeshes } };
+            if (Stats.HiddenStates) Result.Counters.push_back({ "map_cast_hidden_state_instances", Stats.HiddenStates });
             return true;
         }
     };
