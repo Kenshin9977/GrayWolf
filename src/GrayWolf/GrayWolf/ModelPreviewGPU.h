@@ -46,6 +46,7 @@ struct PreviewGpuMaterial
         float AlphaParams[4] = { 0, 1, 1, 1 };   // the alpha map's low, high, uv scale
         float AlphaMask[4] = { 1, 0, 0, 0 };
         float EmissiveColor[4] = { 1, 1, 1, 0 };   // rgb: the emission's colour (linear)
+        float GlossParams[4] = { -1, -1, 0, 2 };   // the gloss range (x < 0: 1 - g); z: the metal encoding; w: the gloss bias (< 0: sqrt decode)
     } C;
     int Blend = 0;                              // 0 opaque, 1 cutout, 2 blend
 };

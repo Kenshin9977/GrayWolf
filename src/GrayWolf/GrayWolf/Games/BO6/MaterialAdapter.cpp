@@ -5,7 +5,7 @@
 #include "Games/IW/IwTerrain.h"
 
 // Black Ops 6 materials: a slot's semantic is a byte. Four layers of 14 slots from 82: colour (sRGB), "nog" (gloss in r, normal
-// y in g, occlusion in b, normal x in a), emissive, opacity, reveal, tint mask; slot 10 of a layer
+// octahedral in g and a, occlusion in b), emissive, opacity, reveal, tint mask; slot 10 of a layer
 // after the first is its blend mask. 44/45 the proxy's colour and nog, 5 the thermal map, 10 the
 // damage map (both left out). The alpha mode from the sort key (Games/IW/IwMaterialAlpha.h), never the
 // colour map's alpha; a reader that does not give the sort key: cutout by the opacity map.
@@ -34,7 +34,7 @@ namespace
     protected:
         void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
-            D.NormalEnc = Materials::NormalEncoding::AG;
+            D.NormalEnc = Materials::NormalEncoding::Oct;
             if (!IwMaterialAlpha::Apply(M, At(M, 0, OpacityMap), D))
                 if (const auto* Op = At(M, 0, OpacityMap))
                 {
@@ -63,6 +63,7 @@ namespace
             }
             // a terrain's material layers (Games/IW/IwTerrain)
             IwTerrain::DescribeLayers(M, D);
+            IwMaterialAlpha::ColourReflectance(D);
         }
     };
     const BlackOps6Materials Adapter;

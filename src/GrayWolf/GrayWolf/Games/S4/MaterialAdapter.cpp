@@ -8,9 +8,9 @@
 // 0-7 colour, 8-15 "nog", 16-23 emissive, 24-31 opacity, 32-39 reveal. Read off global_stream_mp's
 // books 2026-11-20: a weapon's slot 0 is its "_c&_s" (the specular packed in the colour's alpha, not
 // an opacity), 8 its "_n&_u&_g", 0x19 "loot_opacity_0_a", 1-2 / 9-10 / 0x19-0x1a the loot layers'.
-// The first layer described: the colour, the nog as Modern Warfare 2019's (gloss r, normal y g,
-// occlusion b, normal x a: "ag"), the emissive, the opacity map as a cutout. Without these slots: the
-// names and the readers' hints.
+// The first layer described: the colour, the nog as Modern Warfare 2019's (gloss r, the normal
+// octahedral in g and a, occlusion b: "oct"), the emissive, the opacity map as a cutout. Without these
+// slots: the names and the readers' hints.
 namespace
 {
     constexpr uint32_t Color = 0, Nog = 8, Emissive = 16, OpacityMap = 24;
@@ -45,7 +45,7 @@ namespace
         }
         void Refine(const Materials::Source& M, Materials::Description& D, bool BySemantic) const override
         {
-            if (!D.Normal.Empty()) D.NormalEnc = Materials::NormalEncoding::AG;
+            if (!D.Normal.Empty()) D.NormalEnc = Materials::NormalEncoding::Oct;
             if (!BySemantic) return;
             if (!D.Emissive.Empty() && Placeholder(D.Emissive.Path)) D.Emissive = {};
             const auto* Op = M.BySemantic(OpacityMap);

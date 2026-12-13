@@ -64,11 +64,19 @@ namespace
             N.Suffix = "_normal";
             N.What = Output::Op::Normal;
             N.Enc = D.NormalEnc;
-            Put(D.NormalEnc == Materials::NormalEncoding::AG ? "normal_ag" : "normal", D.Normal, N);
+            Put(D.NormalEnc == Materials::NormalEncoding::AG || D.NormalEnc == Materials::NormalEncoding::Oct ? "normal_ag" : "normal", D.Normal, N);
         }
-        // a gloss read inverted is the roughness the file is named for
-        Put("roughness", D.Roughness, Grey("_roughness", D.Roughness));
-        Put("metalness", D.Metalness, Grey("_metalness", D.Metalness));
+        // a gloss read inverted is the roughness the file is named for (through the game's gloss curve)
+        Output Rough = Grey("_roughness", D.Roughness);
+        if (D.Roughness.Invert)
+        {
+            Rough.GlossRange[0] = D.GlossRange[0], Rough.GlossRange[1] = D.GlossRange[1];
+            Rough.GlossBias = D.GlossBias, Rough.GlossSqrt = D.GlossSqrt;
+        }
+        Put("roughness", D.Roughness, Rough);
+        Output Metal = Grey("_metalness", D.Metalness);
+        Metal.Metal = D.MetalEnc;
+        Put("metalness", D.Metalness, Metal);
         Put("specular", D.Specular, Rgb("_specular"));
         Put("occlusion", D.Occlusion, Grey("_ao", D.Occlusion));
         Put("emissive", D.Emissive, Rgb("_emissive"));
@@ -135,7 +143,15 @@ namespace
             switch (O.What)
             {
             case Output::Op::Grey:
-                Q[0] = O.Invert ? (uint8_t)(255 - P[O.Channel]) : P[O.Channel];
+                if (O.Invert && O.GlossRange[0] >= 0.0f)
+                    Q[0] = (uint8_t)std::lround(std::clamp(Materials::RoughnessFromGloss(P[O.Channel] / 255.0f, O.GlossRange, O.GlossBias, O.GlossSqrt), 0.0f, 1.0f) * 255.0f);
+                else if (O.Metal != Materials::Description::MetalEncoding::Linear)
+                {
+                    float M = 0, F0 = 0;
+                    Materials::FromReflectance(O.Metal, P[O.Channel] / 255.0f, M, F0);
+                    Q[0] = (uint8_t)std::lround(M * 255.0f);
+                }
+                else Q[0] = O.Invert ? (uint8_t)(255 - P[O.Channel]) : P[O.Channel];
                 break;
             case Output::Op::Rgb:
                 Q[0] = P[0], Q[1] = P[1], Q[2] = P[2];
@@ -143,12 +159,11 @@ namespace
             case Output::Op::Normal:
             {
                 // x, y as stored (the game's convention: no y flip), z rebuilt, as "patchnormals" writes them
-                const uint8_t Xb = O.Enc == Materials::NormalEncoding::AG ? P[3] : P[0];
-                const float X = Xb / 127.5f - 1.0f, Y = P[1] / 127.5f - 1.0f;
-                const float Z = std::sqrt(std::max(0.0f, 1.0f - X * X - Y * Y));
-                Q[0] = Xb;
-                Q[1] = P[1];
-                Q[2] = O.Enc == Materials::NormalEncoding::XYZ ? P[2] : (uint8_t)std::clamp(std::lround((Z + 1.0f) * 127.5f), 0L, 255L);
+                float X, Y, Z;
+                Materials::DecodeNormal(O.Enc, P, X, Y, Z);
+                Q[0] = O.Enc == Materials::NormalEncoding::Oct ? Materials::NormalByte(X) : O.Enc == Materials::NormalEncoding::AG ? P[3] : P[0];
+                Q[1] = O.Enc == Materials::NormalEncoding::Oct ? Materials::NormalByte(Y) : P[1];
+                Q[2] = O.Enc == Materials::NormalEncoding::XYZ ? P[2] : Materials::NormalByte(Z);
                 break;
             }
             }
@@ -178,7 +193,7 @@ std::vector<std::pair<std::string, std::vector<Output>>> Plan(const std::vector<
     {
         std::set<std::string> Roles;
         for (const Read& R : List) Roles.insert(R.Role);
-        // packed: read in two roles, or a normal with x in alpha (no other tool reads one)
+        // packed: read in two roles, or a normal with x in alpha or octahedral (no other tool reads one)
         if (Roles.size() < 2 && !Roles.count("normal_ag")) continue;
         // an engine placeholder ("$white") is no texture of the asset's
         if (const std::string Stem = fs::path(Path).stem().string(); !Stem.empty() && Stem[0] == '$') continue;

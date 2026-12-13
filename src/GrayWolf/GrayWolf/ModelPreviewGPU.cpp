@@ -65,6 +65,7 @@ cbuffer Material : register(b1)
     float4 TransmissionColor, TransmissionMask;   // rgb linear, w: 1 = the map is a thickness
     float4 AlphaParams, AlphaMask;                // the alpha map's low, high, uv scale; its channel
     float4 EmissiveColor;                         // rgb: the emission's colour (linear)
+    float4 GlossParams;                           // xy: the gloss range (x < 0: 1 - g); z: metal 0 linear, 1 reflectance^2, 2 reflectance; w: gloss bias (< 0: sqrt decode)
 };
 cbuffer Scene : register(b2)
 {
@@ -121,6 +122,15 @@ float3 PerturbNormal(float3 local, float3 p, float3 n, float2 uv)
 
 float3 DecodeNormal(float4 t)
 {
+    if (NormalEncoding == 3)
+    {
+        // the nog's hemi-octahedral pair turned 45 degrees (MaterialDescription.h)
+        float2 uv = float2(t.g, t.a) * 2 - 1;
+        float3 o = float3((uv.x + uv.y) * 0.5, (uv.x - uv.y) * 0.5, 0);
+        o.z = max(1 - abs(o.x) - abs(o.y), 0);
+        if (Flags & 256) o.y = -o.y;
+        return normalize(o);
+    }
     float2 xy = NormalEncoding == 1 ? t.ag : t.rg;
     xy = xy * 2 - 1;
     if (Flags & 256) xy.y = -xy.y;
@@ -236,7 +246,13 @@ float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
     float3 color;
     {
         float rough = (Flags & 4) ? dot(RoughnessMap.Sample(Surface, uv), RoughMask) : RoughValue;
-        if (RoughInvert > 0.5) rough = 1 - rough;
+        if (RoughInvert > 0.5)
+        {
+            // Materials::RoughnessFromGloss; w: the bias, negative for the sqrt decode
+            if (GlossParams.w < 0) rough = 1 - sqrt(saturate(1 - rough));
+            rough = GlossParams.x < 0 ? 1 - rough
+                  : pow(2 / (exp2(GlossParams.x + rough * (GlossParams.y - GlossParams.x)) + abs(GlossParams.w)), 0.25);
+        }
         if (Flags & 2048)
             rough = lerp(LayerRoughness(LayerRough0, uv0, LayerTint[0], rough, MaterialPad.x > 0.5),
                          LayerRoughness(LayerRough1, uv1, LayerTint[1], rough, MaterialPad.y > 0.5), mask);
@@ -247,8 +263,15 @@ float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
         if (Flags & 8)
         {
             float metal = dot(MetalnessMap.Sample(Surface, uv), MetalMask);
+            float f0 = 0.04;
+            if (GlossParams.z > 0.5)   // Materials::FromReflectance
+            {
+                float r = GlossParams.z < 1.5 ? metal * metal : metal;
+                metal = saturate((r - 0.1) / 0.9);
+                f0 = min(r, 0.1);
+            }
             cDiff = albedo.rgb * (1 - metal);
-            cSpec = lerp(0.04, albedo.rgb, metal);
+            cSpec = f0 * (1 - metal) + albedo.rgb * metal;
         }
         else if (Flags & 16)
         {
@@ -459,6 +482,10 @@ namespace
         Mask(M.C.MetalMask, D.Metalness.Channel);
         Mask(M.C.OcclusionMask, D.Occlusion.Channel);
         M.C.RoughInvert = D.Roughness.Invert ? 1.0f : 0.0f;
+        M.C.GlossParams[0] = D.GlossRange[0], M.C.GlossParams[1] = D.GlossRange[1];
+        M.C.GlossParams[3] = D.GlossRange[0] < 0.0f ? 2.0f : D.GlossSqrt ? -D.GlossBias : D.GlossBias;
+        M.C.GlossParams[2] = D.MetalEnc == Materials::Description::MetalEncoding::Reflectance ? 1.0f
+                           : D.MetalEnc == Materials::Description::MetalEncoding::ReflectanceLinear ? 2.0f : 0.0f;
         M.C.RoughValue = D.RoughnessValue;
         M.C.MetalValue = D.MetalnessValue;
         M.C.Cutoff = D.AlphaCutoff;

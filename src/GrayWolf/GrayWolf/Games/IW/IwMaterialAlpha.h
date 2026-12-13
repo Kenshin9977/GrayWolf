@@ -24,4 +24,18 @@ namespace IwMaterialAlpha
         else D.Alpha = OpacityMap ? Materials::AlphaMode::Cutout : Materials::AlphaMode::Opaque;
         return true;
     }
+
+    // An opaque material's colour alpha as its reflectance (Infinite Warfare's "cs" colour map,
+    // Drobot 2017 slides 109-111: v <= 0.1 a non-metal's F0, above it the metal fraction (v - 0.1)
+    // / 0.9; measured on weapons to Black Ops 7: dielectric 8-12/255, metal ~250): the metalness
+    // read from the colour's alpha, MetalEncoding::ReflectanceLinear. Not with layers, a cutout or
+    // a blend (their alpha may be an opacity), nor a placeholder colour ($white)
+    inline void ColourReflectance(Materials::Description& D)
+    {
+        if (D.Albedo.Empty() || D.Albedo.Path.find('$') != std::string::npos || !D.Metalness.Empty() || !D.Specular.Empty() ||
+            !D.Layers.empty() || D.Alpha != Materials::AlphaMode::Opaque || !D.AlphaMap.Image.Empty())
+            return;
+        D.Metalness = { D.Albedo.Path, 3, false };
+        D.MetalEnc = Materials::Description::MetalEncoding::ReflectanceLinear;
+    }
 }

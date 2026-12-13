@@ -1,5 +1,6 @@
 #include "stdafx.h"
 
+#include "Games/IW/IwMaterialAlpha.h"
 #include "MaterialDescription.h"
 
 #include <filesystem>
@@ -7,7 +8,7 @@
 // Modern Warfare III materials: a slot's semantic is a byte, one per layer (docs/games/MWIII.md):
 // 0-3 colour, 4-7 "nog", 8-11 emissive, 12-15 opacity, 16-19 reveal. The first layer described:
 // the colour (its alpha the packed "_s", not an opacity), the nog as Black Ops 6's (gloss r, normal
-// y g, occlusion b, normal x a: "ag"), the emissive, the opacity map as a cutout. Measured
+// octahedral in g and a, occlusion b: "oct"), the emissive, the opacity map as a cutout. Measured
 // 2026-11-12 (nog red mean 114 std 36, blue 244 and not the normal's z). Without these slots: the
 // names and the readers' hints.
 namespace
@@ -44,7 +45,7 @@ namespace
         }
         void Refine(const Materials::Source& M, Materials::Description& D, bool BySemantic) const override
         {
-            if (!D.Normal.Empty()) D.NormalEnc = Materials::NormalEncoding::AG;
+            if (!D.Normal.Empty()) D.NormalEnc = Materials::NormalEncoding::Oct;
             if (!BySemantic) return;
             if (!D.Emissive.Empty() && Placeholder(D.Emissive.Path)) D.Emissive = {};   // "$black": none
             const auto* Op = M.BySemantic(OpacityMap);
@@ -55,6 +56,7 @@ namespace
             }
             else
                 D.Alpha = Materials::AlphaMode::Opaque;
+            IwMaterialAlpha::ColourReflectance(D);
         }
     };
     const ModernWarfare3Materials Adapter;

@@ -26,6 +26,10 @@ namespace MaterialSplit
         int Channel = 0;               // Grey: the source's channel
         bool Invert = false;           // Grey: 255 - value (a gloss as a roughness)
         Materials::NormalEncoding Enc = Materials::NormalEncoding::XY;   // Normal: where x is
+        float GlossRange[2] = { -1.0f, -1.0f };   // Grey inverted: a gloss through Materials::RoughnessFromGloss
+        float GlossBias = 2.0f;
+        bool GlossSqrt = false;
+        Materials::Description::MetalEncoding Metal = Materials::Description::MetalEncoding::Linear;   // Grey: a metalness decoded
         bool operator<(const Output& O) const { return Suffix < O.Suffix; }
     };
 

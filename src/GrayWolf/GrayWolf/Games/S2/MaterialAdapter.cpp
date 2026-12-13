@@ -32,7 +32,8 @@ namespace
         void Refine(const Materials::Source&, Materials::Description& D, bool) const override
         {
             if (!D.Metalness.Empty()) D.MetalEnc = Materials::Description::MetalEncoding::Reflectance;
-            if (!D.Roughness.Empty() && D.Roughness.Invert) D.GlossRange[0] = 0.0f, D.GlossRange[1] = 17.0f;
+            // its lit shaders: alpha^2 = 2 / (1 + exp2(18 g)) (Chan 2018, slide 6; the DXBC)
+            if (!D.Roughness.Empty() && D.Roughness.Invert) D.GlossRange[0] = 0.0f, D.GlossRange[1] = 18.0f, D.GlossBias = 1.0f;
         }
     };
     const WW2Materials Adapter;

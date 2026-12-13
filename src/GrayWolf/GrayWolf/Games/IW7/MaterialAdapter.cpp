@@ -7,7 +7,7 @@
 
 // Infinite Warfare materials (MaterialDescription.h; measured in graywolf-tools docs/games/IW7.md). The
 // packing is in the images' names: <c>_<sg>_packed_cs (rgb colour, a metalness), <n>_packed_nog (r gloss,
-// g normal y, b occlusion, a normal x), _packed_ng (no occlusion), <c>_packed_a (the colour's alpha in r,
+// g and a the normal (octahedral), b occlusion), _packed_ng (no occlusion), <c>_packed_a (the colour's alpha in r,
 // in the specOcclusionMap slot); unpacked ones are IW6's (specular rgb, gloss in its a; _o occlusion).
 // The second layer's "...Map1" slots (camo) left out. The alpha mode from the sort key
 // (Games/IW/IwMaterialAlpha.h) and an "_atest" techset; a packed colour map's alpha is never an opacity.
@@ -65,9 +65,13 @@ namespace
         void Refine(const Materials::Source& M, Materials::Description& D, bool BySemantic) const override
         {
             if (!BySemantic) return;
-            if (!D.Normal.Empty()) D.NormalEnc = Materials::NormalEncoding::AG;
+            if (!D.Normal.Empty()) D.NormalEnc = Materials::NormalEncoding::Oct;
             // the alpha: the packed_a's, else an unpacked colour map's
             const Packing P(M);
+            // the nog's gloss as its lit shaders read it: g = 1 - sqrt(1 - R), GGX alpha^2 =
+            // 2 / (exp2(20 g) + 2) (1 356 of the 1 696 exp2(20 x) of techsets_global_core_mp's DXBC)
+            if ((P.Nog || P.Ng) && !D.Roughness.Empty() && D.Roughness.Invert)
+                D.GlossRange[0] = 0.0f, D.GlossRange[1] = 20.0f, D.GlossSqrt = true;
             const bool HasAlpha = P.Opacity != nullptr || (P.Color != nullptr && !P.PackedColor);
             const bool Tested = M.Techset.find("_atest") != std::string::npos;
             if (IwMaterialAlpha::Apply(M, M.SortKey > 2 || Tested ? P.Opacity : nullptr, D))
@@ -82,6 +86,8 @@ namespace
             }
             else if (Tested || P.PackedColor)
                 D.Alpha = Materials::AlphaMode::Opaque;
+            // the "cs" colour's alpha: a reflectance, not a metalness (IwMaterialAlpha::ColourReflectance)
+            if (P.PackedColor && !D.Metalness.Empty()) D.MetalEnc = Materials::Description::MetalEncoding::ReflectanceLinear;
         }
     };
     const IW7Materials Adapter;

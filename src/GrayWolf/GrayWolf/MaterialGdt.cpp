@@ -232,7 +232,7 @@ namespace
             Low = std::min<int>(Low, P[3]);
             High = std::max<int>(High, P[3]);
         }
-        if (Count > 0 && Grey < Count * 4 && High - Low > 8) Enc = Materials::NormalEncoding::AG;
+        if (Enc != Materials::NormalEncoding::Oct && Count > 0 && Grey < Count * 4 && High - Low > 8) Enc = Materials::NormalEncoding::AG;
         AsAg = Enc == Materials::NormalEncoding::AG;
         if (fs::is_regular_file(To, Ec) && fs::last_write_time(To, Ec) >= fs::last_write_time(From, Ec2) && !Ec && !Ec2)
         {
@@ -243,12 +243,11 @@ namespace
         for (size_t I = 0; I < Count; I++)
         {
             const stbi_uc* P = Px + I * 4;
-            const stbi_uc Xb = Enc == Materials::NormalEncoding::AG ? P[3] : P[0];
-            const float X = Xb / 127.5f - 1.0f, Y = P[1] / 127.5f - 1.0f;
-            const float Z = std::sqrt(std::max(0.0f, 1.0f - X * X - Y * Y));
-            Rgb[I * 3] = Xb;
-            Rgb[I * 3 + 1] = P[1];
-            Rgb[I * 3 + 2] = (stbi_uc)std::clamp(std::lround((Z + 1.0f) * 127.5f), 0L, 255L);
+            float X, Y, Z;
+            Materials::DecodeNormal(Enc, P, X, Y, Z);
+            Rgb[I * 3] = Enc == Materials::NormalEncoding::Oct ? Materials::NormalByte(X) : Enc == Materials::NormalEncoding::AG ? P[3] : P[0];
+            Rgb[I * 3 + 1] = Enc == Materials::NormalEncoding::Oct ? Materials::NormalByte(Y) : P[1];
+            Rgb[I * 3 + 2] = Materials::NormalByte(Z);
         }
         stbi_image_free(Px);
         return stbi_write_png(To.string().c_str(), W, H, 3, Rgb.data(), W * 3) != 0;
@@ -413,7 +412,8 @@ namespace
                            Materials::Description::MetalEncoding Enc, fs::path& Diffuse, fs::path& F0)
     {
         uint32_t Hash = 2166136261u;
-        for (const char C : Metal.generic_string() + "#" + "rgba"[Channel & 3] + (Enc == Materials::Description::MetalEncoding::Reflectance ? "r" : "l"))
+        const char* EncTag = Enc == Materials::Description::MetalEncoding::Reflectance ? "r" : Enc == Materials::Description::MetalEncoding::ReflectanceLinear ? "v" : "l";
+        for (const char C : Metal.generic_string() + "#" + "rgba"[Channel & 3] + EncTag)
             Hash = (Hash ^ (uint8_t)C) * 16777619u;
         char Tag[16];
         std::snprintf(Tag, sizeof(Tag), "_m%08x", Hash);
@@ -458,19 +458,15 @@ namespace
                     const size_t I = (size_t)Y * W + X;
                     const size_t J = (size_t)(Y * MH / H) * MW + (size_t)(X * MW / W);
                     const double V = Mt[J * 4 + (Channel & 3)] / 255.0;
-                    double Metalness = V, Dielectric = 0.04;
-                    if (Enc == Materials::Description::MetalEncoding::Reflectance)
-                    {
-                        const double R = V * V;
-                        Metalness = std::clamp((R - 0.1) / 0.9, 0.0, 1.0);
-                        Dielectric = std::min(R, 0.1);
-                    }
+                    float Mf = 0, Df = 0;
+                    Materials::FromReflectance(Enc, (float)V, Mf, Df);
+                    const double Metalness = Mf, Dielectric = Df;
                     for (int K = 0; K < 3; K++)
                     {
                         const double L = ToLinear[C[I * 4 + K]];
                         D[I * 4 + K] = ToSrgb(L * (1.0 - Metalness));
-                        S[I * 3 + K] = ToSrgb(Enc == Materials::Description::MetalEncoding::Reflectance ? Metalness * L + Dielectric
-                                                                                                     : Dielectric + (L - Dielectric) * Metalness);
+                        S[I * 3 + K] = ToSrgb(Enc != Materials::Description::MetalEncoding::Linear ? Metalness * L + Dielectric
+                                                                                                  : Dielectric + (L - Dielectric) * Metalness);
                     }
                     D[I * 4 + 3] = C[I * 4 + 3];
                 }
@@ -827,14 +823,14 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
         if (UnpackNormal(*Done, From, To, D.NormalEnc, AsAg))
         {
             Normal.Path = (fs::path(Normal.Path).parent_path() / To.filename()).generic_string();
-            Counter(AsAg ? "normals_unpacked_ag" : "normals_unpacked_xy")++;
+            Counter(D.NormalEnc == Materials::NormalEncoding::Oct ? "normals_unpacked_oct" : AsAg ? "normals_unpacked_ag" : "normals_unpacked_xy")++;
         }
         else
             Counter("normals_not_unpacked")++;
     }
     if (Slot(M, "normalMap", Normal, Dir, "normalMap", "Normal", "compressed"))
     {
-        Counter(D.NormalEnc == Materials::NormalEncoding::AG ? "normal_ag" : D.NormalEnc == Materials::NormalEncoding::XYZ ? "normal_xyz" : "normal_xy")++;
+        Counter(std::string("normal_") + Materials::NormalEncodingName(D.NormalEnc))++;
         if (D.NormalFlipY) Counter("normal_flip_y")++;
     }
     // BO3's cosinePowerMap is a gloss map: a roughness map as its inverse beside it
@@ -884,10 +880,12 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
     if (M.Slots.count("cosinePowerMap") && D.GlossRange[0] >= 0.0f)
     {
         char B[32];
+        float Range[2];
+        Materials::GlossRangeAsBo3(D, Range);
         M.Values.emplace_back("glossSurfaceType", "<custom>");
-        std::snprintf(B, sizeof(B), "%g", D.GlossRange[0]);
+        std::snprintf(B, sizeof(B), "%g", Range[0]);
         M.Values.emplace_back("glossRangeMin", B);
-        std::snprintf(B, sizeof(B), "%g", D.GlossRange[1]);
+        std::snprintf(B, sizeof(B), "%g", Range[1]);
         M.Values.emplace_back("glossRangeMax", B);
         Counter("gloss_range_source")++;
     }

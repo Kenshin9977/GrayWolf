@@ -481,12 +481,13 @@ std::string SidecarText(const Sidecar& S)
         PutMap(J, "normal", D.Normal, false);
         if (!D.Normal.Empty())
         {
-            J["normal"]["encoding"] = D.NormalEnc == NormalEncoding::AG ? "ag" : D.NormalEnc == NormalEncoding::XYZ ? "xyz" : "xy";
+            J["normal"]["encoding"] = NormalEncodingName(D.NormalEnc);
             if (D.NormalFlipY) J["normal"]["flip_y"] = true;
         }
         PutMap(J, "roughness", D.Roughness, true);
         PutMap(J, "metalness", D.Metalness, true);
-        if (!D.Metalness.Empty() && D.MetalEnc == Description::MetalEncoding::Reflectance) J["metalness"]["encoding"] = "reflectance";
+        if (!D.Metalness.Empty() && D.MetalEnc != Description::MetalEncoding::Linear)
+            J["metalness"]["encoding"] = D.MetalEnc == Description::MetalEncoding::Reflectance ? "reflectance" : "reflectance_linear";
         PutMap(J, "specular", D.Specular, false);
         if (!D.Specular.Empty() && D.LegacySpecular)
         {
@@ -498,7 +499,12 @@ std::string SidecarText(const Sidecar& S)
             J["specular"]["mask"] = true;
             J["specular"]["tint"] = Floats(D.SpecularTint, 3);
         }
-        if (D.GlossRange[0] >= 0.0f) J["gloss_range"] = Floats(D.GlossRange, 2);
+        if (D.GlossRange[0] >= 0.0f)
+        {
+            J["gloss_range"] = Floats(D.GlossRange, 2);
+            if (D.GlossBias != 2.0f) J["gloss_bias"] = Rounded(D.GlossBias);
+            if (D.GlossSqrt) J["gloss_decode"] = "sqrt";
+        }
         PutMap(J, "occlusion", D.Occlusion, true);
         PutMap(J, "emissive", D.Emissive, false);
         if (!D.Emissive.Empty() && (D.EmissiveColor[0] != 1.0f || D.EmissiveColor[1] != 1.0f || D.EmissiveColor[2] != 1.0f))
@@ -606,13 +612,17 @@ bool ReadSidecar(const std::string& Path, Sidecar& S)
             if (J.contains("normal"))
             {
                 const std::string E = J["normal"].value("encoding", std::string("xy"));
-                D.NormalEnc = E == "ag" ? NormalEncoding::AG : E == "xyz" ? NormalEncoding::XYZ : NormalEncoding::XY;
+                D.NormalEnc = E == "ag" ? NormalEncoding::AG : E == "xyz" ? NormalEncoding::XYZ : E == "oct" ? NormalEncoding::Oct : NormalEncoding::XY;
                 D.NormalFlipY = J["normal"].value("flip_y", false);
             }
             GetMap(J, "roughness", D.Roughness);
             GetMap(J, "metalness", D.Metalness);
-            if (J.contains("metalness") && J["metalness"].is_object() && J["metalness"].value("encoding", std::string()) == "reflectance")
-                D.MetalEnc = Description::MetalEncoding::Reflectance;
+            if (J.contains("metalness") && J["metalness"].is_object())
+            {
+                const std::string E = J["metalness"].value("encoding", std::string());
+                if (E == "reflectance") D.MetalEnc = Description::MetalEncoding::Reflectance;
+                else if (E == "reflectance_linear") D.MetalEnc = Description::MetalEncoding::ReflectanceLinear;
+            }
             GetMap(J, "specular", D.Specular);
             if (J.contains("specular") && J["specular"].is_object())
             {
@@ -622,6 +632,8 @@ bool ReadSidecar(const std::string& Path, Sidecar& S)
                 GetFloats(J["specular"], "tint", D.SpecularTint, 3);
             }
             GetFloats(J, "gloss_range", D.GlossRange, 2);
+            D.GlossBias = J.value("gloss_bias", 2.0f);
+            D.GlossSqrt = J.value("gloss_decode", std::string()) == "sqrt";
             GetMap(J, "occlusion", D.Occlusion);
             GetMap(J, "emissive", D.Emissive);
             if (J.contains("emissive") && J["emissive"].is_object()) GetFloats(J["emissive"], "color", D.EmissiveColor, 3);

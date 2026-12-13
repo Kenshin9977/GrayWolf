@@ -15,28 +15,29 @@ namespace
     class Bo7 final : public Techsets::Format
     {
     public:
-        Bo7()
+        explicit Bo7(const BO7::TechsetOffsets& Off) : O(Off)
         {
             // techset (0x50): hash 0, five u64 masks 0x18 (a technique per set bit: its slot, 0 to
             // 319), the techniques 0x40 in mask order
-            L.TechsetMasks = 0x18, L.TechsetMaskWords = 5, L.TechsetTechniques = 0x40;
-            L.TechsetRaw = { { 0x8, 0x10 }, { 0x48, 8 } };
+            L.TechsetMasks = 0x18, L.TechsetMaskWords = O.TechsetMaskWords, L.TechsetTechniques = O.TechsetTechniques;
+            L.TechsetRaw = O.TechsetRaw;
             // technique (0xc8): shader records 0x38 vs, 0x40 ps, 0x48 hs and 0x50 ds (the 72
             // tessellated techniques), 0x58 never seen set; the arguments 0x80 (u8 0xbe: u8 0xbb
             // constants first, then u8 0xbc resources, then u8 0xbd others)
             L.TechniqueStages = { { 0x38, "vs" }, { 0x40, "ps" }, { 0x48, "hs" }, { 0x50, "ds" }, { 0x58, "s58" } };
-            L.TechniqueArgs = 0x80, L.TechniqueArgCount = 0xbe;
-            L.TechniqueRaw = { { 0x88, 0x40 } };
+            L.TechniqueArgs = 0x80, L.TechniqueArgCount = O.ArgCount;
+            L.TechniqueRaw = O.TechniqueRaw;
             // shader record (0x70): hash 0, the bytecode record 0x18, the DXBC size u32 0x2c
             L.ShaderDxbcSize = 0x2c, L.ShaderCode = 0x18;
-            L.ShaderRaw = { { 0x30, 0x40 } };
+            L.ShaderRaw = O.ShaderRaw;
             // material (0x78): techset 0x20 (something else when the u64 at 0x18 is 0x1000000: the
             // table's other branch, f3853680); image slots 0x28 (u8 0x68), images 0x30 (u8 0x6d),
             // constant slots 0x38 (u8 0x69), constant rows 0x40 (u8 0x6e)
-            L.MaterialTechset = 0x20, L.MaterialImageSlots = 0x28, L.MaterialImageSlotCount = 0x68, L.MaterialImages = 0x30, L.MaterialImageCount = 0x6d;
-            L.MaterialConstSlots = 0x38, L.MaterialConstSlotCount = 0x69, L.MaterialConsts = 0x40, L.MaterialConstCount = 0x6e;
-            L.MaterialKind = 0x18, L.MaterialNoTechset = 0x1000000;
-            L.MaterialRaw = { { 0x48, 0x20 } };
+            const int64_t M = -O.MaterialShift;
+            L.MaterialTechset = 0x20 + M, L.MaterialImageSlots = 0x28 + M, L.MaterialImageSlotCount = 0x68 + M, L.MaterialImages = 0x30 + M, L.MaterialImageCount = 0x6d + M;
+            L.MaterialConstSlots = 0x38 + M, L.MaterialConstSlotCount = 0x69 + M, L.MaterialConsts = 0x40 + M, L.MaterialConstCount = 0x6e + M;
+            L.MaterialKind = 0x18 + M, L.MaterialNoTechset = 0x1000000;
+            L.MaterialRaw = { { 0x48 + M, 0x20 } };
             // the material buffer t42, space 1 (the code buffer 42 the lit techniques bind); a block's
             // header 40 bytes the code fills (+36: the layer count)
             L.MaterialBuffer = 42, L.BlockHeader = 40;
@@ -78,7 +79,7 @@ namespace
         {
             const auto& B = *Z.Image;
             const uint32_t NS = (uint32_t)M.ImageSemantics.size(), NI = (uint32_t)M.ConstantSemantics.size();
-            const uint32_t PerImages = B[(size_t)(M.Pos + 0x6a)], PerConsts = B[(size_t)(M.Pos + 0x6b)];
+            const uint32_t PerImages = B[(size_t)(M.Pos + 0x6a - O.MaterialShift)], PerConsts = B[(size_t)(M.Pos + 0x6b - O.MaterialShift)];
             const uint32_t GS = (uint32_t)std::count_if(M.ImageSemantics.begin(), M.ImageSemantics.end(), [](uint8_t V) { return V < 0x47; });
             const uint32_t GI = (uint32_t)std::count_if(M.ConstantSemantics.begin(), M.ConstantSemantics.end(), [](uint8_t V) { return V < 0x5a; });
             if (PerImages == 0 || PerConsts == 0 || NS <= GS || (NS - GS) % PerImages != 0 || (NI - GI) % PerConsts != 0 ||
@@ -100,20 +101,27 @@ namespace
         {
             const auto& B = *Z.Image;
             Extra["flags"] = Techsets::Hex(B, Pos + 0x68, 0x18);
-            const uint32_t Count = B[(size_t)(Pos + 0xc0)];
+            const uint32_t Count = B[(size_t)(Pos + O.RecordCount)];
             if (const int64_t P = Z.Ptr(Pos + 0x8); P >= 0) Raw["0x08[]"] = Techsets::Hex(B, P, (int64_t)Count * 16);
             if (const int64_t P = Z.Ptr(Pos + 0x60); P >= 0) Raw["0x60[]"] = Techsets::Hex(B, P, (int64_t)Count * 8);
-            Raw["0xa8"] = std::format("{:x}", B[(size_t)(Pos + 0xa8)]);
-            Raw["arg_groups"] = std::format("{} constants, {} resources, {} last", B[(size_t)(Pos + 0xbb)], B[(size_t)(Pos + 0xbc)], B[(size_t)(Pos + 0xbd)]);
+            if (O.BaseSlot >= 0) Raw[std::format("0x{:x}", O.BaseSlot)] = std::format("{:x}", B[(size_t)(Pos + O.BaseSlot)]);
+            const int64_t G = O.ArgGroups;
+            Raw["arg_groups"] = std::format("{} constants, {} resources, {} last", B[(size_t)(Pos + G)], B[(size_t)(Pos + G + 1)], B[(size_t)(Pos + G + 2)]);
         }
 
     private:
+        BO7::TechsetOffsets O;
         Techsets::Layout L;
     };
 }
 
 std::shared_ptr<const Techsets::Format> BO7::TechsetFormat()
 {
-    static const auto F = std::make_shared<Bo7>();
+    static const auto F = std::make_shared<Bo7>(TechsetOffsets{});
     return F;
+}
+
+std::shared_ptr<const Techsets::Format> BO7::TechsetFormat(const TechsetOffsets& O)
+{
+    return std::make_shared<Bo7>(O);
 }

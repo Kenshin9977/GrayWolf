@@ -7,6 +7,14 @@
   its releases), or SEModel, glTF/GLB, OBJ, Maya `.ma`, XNALara, SMD, xmodel_export/xmodel_bin
   (`--model-format`). Each model gets a `<model>.materials.json` sidecar (textures per slot,
   shading settings); Cast files carry the same materials.
+- **Materials**: the packed maps are read as each game stores them, in the Blender import scripts,
+  the preview and `--split-maps on` (one standard file per map: `_normal`, `_roughness`,
+  `_metalness`, `_ao`...). The normal of Infinite Warfare to Black Ops 7 is octahedral (green and
+  alpha). A gloss becomes a roughness through the game's own curve where it is known (Black Ops,
+  BO2, BO3, BO4, Advanced Warfare, MWR, WWII, Infinite Warfare, MW2019 and the older IW games, read
+  off their shaders); MWIII and later store `1 - roughness` (their shaders: roughness = 1 - gloss). The metalness comes from the colour map's alpha on Infinite Warfare, MW2019, MWIII,
+  Black Ops 6 and 7 (a reflectance: up to 0.1 a non-metal's F0, above it the metal), and from
+  WWII's specular map.
 - **Anims**: Cast, SEAnim or xanim_export (`--anim-format`), with their notetracks. An XANIM_BIN
   without its skeleton is written with a warning.
 - **Images**: PNG, TGA or DDS (`--image-format`).

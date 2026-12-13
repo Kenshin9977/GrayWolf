@@ -398,6 +398,19 @@ def normal_xy(nt, m, y, vec=None):
     if n is None:
         return None
     xy = n.outputs["Color"]
+    if m.get("encoding") == "oct":
+        # IW to BO7's nog: u in g, v in a turned 45 degrees (x = g + a - 1, y = g - a), z = 1 - |x| - |y|;
+        # (x / z, y / z) gives normal_out's (x, y, 1) that direction
+        sep = nt.nodes.new("ShaderNodeSeparateColor")
+        nt.links.new(n.outputs["Color"], sep.inputs[0])
+        x = fmath(nt, "SUBTRACT", fmath(nt, "ADD", sep.outputs[1], n.outputs["Alpha"], y=y), 1.0, y=y)
+        yy = fmath(nt, "SUBTRACT", sep.outputs[1], n.outputs["Alpha"], y=y)
+        z = fmath(nt, "SUBTRACT", fmath(nt, "SUBTRACT", 1.0, fmath(nt, "ABSOLUTE", x, y=y), y=y), fmath(nt, "ABSOLUTE", yy, y=y), y=y)
+        z = fmath(nt, "MAXIMUM", z, 0.05, y=y)
+        comb = nt.nodes.new("ShaderNodeCombineXYZ")
+        nt.links.new(fmath(nt, "DIVIDE", x, z, y=y), comb.inputs[0])
+        nt.links.new(fmath(nt, "DIVIDE", yy, z, y=y), comb.inputs[1])
+        return comb.outputs[0]
     if m.get("encoding") == "ag":
         sep = nt.nodes.new("ShaderNodeSeparateColor")
         comb = nt.nodes.new("ShaderNodeCombineXYZ")
@@ -418,13 +431,24 @@ def normal_out(nt, bsdf, xy, flip_y, y):
     nt.links.new(nm.outputs[0], bsdf.inputs["Normal"])
 
 
-def roughness_of(nt, m, value, y, vec=None):
-    """A roughness map's channel (1 - it for gloss), else the value."""
+def roughness_of(nt, m, value, y, vec=None, gloss_range=None, gloss_bias=2.0, gloss_sqrt=False):
+    """A roughness map's channel; a gloss (invert) through the game's curve when its range is known
+    (g = 1 - sqrt(1 - g) when gloss_sqrt, power p = 2^(lo + g (hi - lo)), GGX alpha^2 =
+    2 / (p + bias), roughness alpha^(1/2): Materials::RoughnessFromGloss), else 1 - it; no map: the value."""
     r = tex_node(nt, m, False, y, vec)
     if r is None:
         return value
     out = channel(nt, r, m.get("channel", "r"), y)
-    return one_minus(nt, out, y) if m.get("invert") else out
+    if not m.get("invert"):
+        return out
+    if gloss_range and gloss_range[0] >= 0:
+        if gloss_sqrt:
+            out = one_minus(nt, fmath(nt, "SQRT", one_minus(nt, out, y), y=y), y)
+        e = fmath(nt, "MULTIPLY_ADD", out, gloss_range[1] - gloss_range[0], gloss_range[0], y=y)
+        p = fmath(nt, "POWER", 2.0, e, y=y)
+        a = fmath(nt, "DIVIDE", 2.0, fmath(nt, "ADD", p, gloss_bias, y=y), y=y)
+        return fmath(nt, "POWER", a, 0.25, y=y)
+    return one_minus(nt, out, y)
 
 
 def layered(nt, d, uv, base_rough):
@@ -530,7 +554,16 @@ def sidecar_material(name, d, src):
     # (F0 = 0.08 * level), a pre-PBR one's colour times its scale
     mt = tex_node(nt, d.get("metalness"), False, -900)
     if mt is not None:
-        feed(nt, bsdf.inputs["Metallic"], channel(nt, mt, d["metalness"].get("channel", "r"), -900))
+        mv = channel(nt, mt, d["metalness"].get("channel", "r"), -900)
+        enc = d["metalness"].get("encoding")
+        if enc in ("reflectance", "reflectance_linear"):
+            # a reflectance (Materials::FromReflectance): v (WWII: squared), metal (v - 0.1) / 0.9,
+            # a non-metal's F0 min(v, 0.1) as Specular IOR Level (F0 = 0.08 * level)
+            v = fmath(nt, "MULTIPLY", mv, mv, y=-900) if enc == "reflectance" else mv
+            if "Specular IOR Level" in bsdf.inputs:
+                feed(nt, bsdf.inputs["Specular IOR Level"], fmath(nt, "MULTIPLY", fmath(nt, "MINIMUM", v, 0.1, y=-1000), 12.5, y=-1000))
+            mv = fmath(nt, "MULTIPLY_ADD", v, 1.0 / 0.9, -0.1 / 0.9, y=-900, clamp=True)
+        feed(nt, bsdf.inputs["Metallic"], mv)
     sp = tex_node(nt, d.get("specular"), True, -900) if mt is None else None
     if sp is not None and "Specular IOR Level" in bsdf.inputs:
         bw = nt.nodes.new("ShaderNodeRGBToBW")
@@ -544,7 +577,8 @@ def sidecar_material(name, d, src):
     if n is not None:
         normal_out(nt, bsdf, n, d.get("normal", {}).get("flip_y", False), -300)
     if rough is None:
-        rough = roughness_of(nt, d.get("roughness"), base_rough, 0)
+        rough = roughness_of(nt, d.get("roughness"), base_rough, 0, gloss_range=d.get("gloss_range"),
+                             gloss_bias=d.get("gloss_bias", 2.0), gloss_sqrt=d.get("gloss_decode") == "sqrt")
     feed(nt, bsdf.inputs["Roughness"], rough)
     e = tex_node(nt, d.get("emissive"), True, -600)
     if e:
@@ -564,7 +598,8 @@ def sidecar_material(name, d, src):
             r = nt.nodes.new("ShaderNodeMapRange")
             r.location = (-450, -1200)
             r.clamp = True
-            nt.links.new(channel(nt, at, am.get("channel", "r"), -1200), r.inputs["Value"])
+)PY"
+R"PY(            nt.links.new(channel(nt, at, am.get("channel", "r"), -1200), r.inputs["Value"])
             r.inputs["From Min"].default_value = am.get("low", 0.0)
             r.inputs["From Max"].default_value = am.get("high", 1.0)
             alpha = r.outputs["Result"]
@@ -621,8 +656,7 @@ def model_material(name):
     base = re.sub(r"\.\d{3}$", "", name)
     if base not in BUILT:
         d = SIDECAR.get(base)
-)PY"
-R"PY(        BUILT[base] = None if d is None else invisible_material(base) if normal_only(d) else sidecar_material(base, d, None)
+        BUILT[base] = None if d is None else invisible_material(base) if normal_only(d) else sidecar_material(base, d, None)
     return BUILT[base]
 
 
@@ -849,7 +883,8 @@ def import_gltf(path, col):
             "bones": sum(len(o.data.bones) for o in new if o.type == "ARMATURE"), "shapes": 0}
 
 
-if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
+)PY"
+R"PY(if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
     bpy.ops.object.mode_set(mode="OBJECT")
 COL = bpy.data.collections.new(NAME)
 bpy.context.scene.collection.children.link(COL)

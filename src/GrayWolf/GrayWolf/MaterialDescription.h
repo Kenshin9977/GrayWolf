@@ -7,6 +7,8 @@
 // alpha mode.
 // Written beside a model as <model>.materials.json.
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -24,8 +26,36 @@ namespace Materials
         Auto,    // cutout when the colour map's alpha is used, else opaque (decided on load)
     };
 
-    // XY: x in r, y in g, z rebuilt. AG: x in a, y in g (DXT5nm). XYZ: all three.
-    enum class NormalEncoding { XY, AG, XYZ };
+    // XY: x in r, y in g, z rebuilt. AG: x in a, y in g (DXT5nm). XYZ: all three. Oct: the "nog" of
+    // Infinite Warfare to Black Ops 7, a hemi-octahedral pair turned 45 degrees: u in g, v in a,
+    // x = (u + v) / 2, y = (u - v) / 2, z = 1 - |x| - |y|. Measured 2026-12-13 (C:\tmp\nog-test): the
+    // texels fill the square up to r 1.41 on the diagonals (a plain pair stops at 1), and this
+    // decoding leaves the least curl in the normals of IW, MW2019, MWIII, Vanguard, BO6 and BO7.
+    enum class NormalEncoding { XY, AG, XYZ, Oct };
+
+    // A texel's normal (x, y, z unit, z >= 0, y as the game stores it) from its rgba bytes
+    inline void DecodeNormal(NormalEncoding Enc, const uint8_t* P, float& X, float& Y, float& Z)
+    {
+        if (Enc == NormalEncoding::Oct)
+        {
+            const float U = P[1] / 127.5f - 1.0f, V = P[3] / 127.5f - 1.0f;
+            X = (U + V) * 0.5f, Y = (U - V) * 0.5f;
+            Z = std::max(0.0f, 1.0f - std::abs(X) - std::abs(Y));
+            const float L = std::sqrt(X * X + Y * Y + Z * Z);
+            if (L > 0.0f) X /= L, Y /= L, Z /= L;
+            return;
+        }
+        X = (Enc == NormalEncoding::AG ? P[3] : P[0]) / 127.5f - 1.0f;
+        Y = P[1] / 127.5f - 1.0f;
+        Z = Enc == NormalEncoding::XYZ ? P[2] / 127.5f - 1.0f : std::sqrt(std::max(0.0f, 1.0f - X * X - Y * Y));
+    }
+    // a normal component (-1..1) as a byte
+    inline uint8_t NormalByte(float C) { return (uint8_t)std::clamp(std::lround((C + 1.0f) * 127.5f), 0L, 255L); }
+    // its name in a sidecar ("normal": {"encoding": ...})
+    inline const char* NormalEncodingName(NormalEncoding E)
+    {
+        return E == NormalEncoding::AG ? "ag" : E == NormalEncoding::XYZ ? "xyz" : E == NormalEncoding::Oct ? "oct" : "xy";
+    }
 
     // A texture file (relative to the model file) and the channel holding the value (0..3 = rgba;
     // colour maps use rgb). Invert: the value is 1 - sample (a gloss map read as roughness).
@@ -117,7 +147,10 @@ namespace Materials
         // How the metalness map reads. Linear: metal = value, a non-metal's F0 0.04. Reflectance
         // (WWII's specular map r, read off its pixel shaders): v = value^2, metal = saturate((v -
         // 0.1) / 0.9), F0 = metal * albedo + min(v, 0.1), the diffuse albedo * (1 - metal).
-        enum class MetalEncoding { Linear, Reflectance };
+        // ReflectanceLinear: the same with v = value (Infinite Warfare's colour alpha, Drobot,
+        // "Rendering of Call of Duty: Infinite Warfare", 2017, slides 109-111; measured to Black
+        // Ops 7: dielectric 8-12 of 255, metal ~250). FromReflectance below.
+        enum class MetalEncoding { Linear, Reflectance, ReflectanceLinear };
         MetalEncoding MetalEnc = MetalEncoding::Linear;
         Map Specular;                   // sRGB F0 colour, used when Metalness is empty
         // A pre-PBR specular map (reflection colour, not F0): F0 = map * SpecularScale, the colour
@@ -135,6 +168,11 @@ namespace Materials
         // the gloss (pre-PBR exp2(9.3775 g) IW, exp2(13 g) Black Ops; AW, MWR exp2(16 g); WWII 17 for
         // its exp2(18 g)); GlossRange[0] < 0: not known (the full range)
         float GlossRange[2] = { -1.0f, -1.0f };
+        // The rest of the game's curve, read in its lit shaders (RoughnessFromGloss): GGX alpha^2 =
+        // 2 / (p + GlossBias) (WWII 1, the others 2); GlossSqrt: the map stores 1 - (1 - g)^2, the
+        // shader takes g = 1 - sqrt(1 - stored) (Infinite Warfare, Modern Warfare 2019)
+        float GlossBias = 2.0f;
+        bool GlossSqrt = false;
         Map Occlusion;
         Map Emissive;                   // sRGB colour
         float EmissiveColor[3] = { 1, 1, 1 };   // the emission times this (linear)
@@ -148,6 +186,57 @@ namespace Materials
 
     // What an exporter or a model file knows about one material: the input of an adapter.
     // Thickness: a transmission map read inverted (as Gloss is a roughness map read inverted).
+    // A metalness map's value (0..1 as stored) as its metal fraction and a non-metal's F0
+    inline void FromReflectance(Description::MetalEncoding E, float V, float& Metal, float& F0)
+    {
+        if (E == Description::MetalEncoding::Linear)
+        {
+            Metal = V, F0 = 0.04f;
+            return;
+        }
+        const float R = E == Description::MetalEncoding::Reflectance ? V * V : V;
+        Metal = std::clamp((R - 0.1f) / 0.9f, 0.0f, 1.0f);
+        F0 = std::min(R, 0.1f);
+    }
+    // A gloss g (0..1) as the roughness glTF and Blender take (alpha = roughness^2), by the gloss's
+    // range (Description::GlossRange, log2 of the specular power): power p = 2^(lo + g (hi - lo)),
+    // GGX alpha^2 = 2 / (p + 2), the peak match of Blinn-Phong Treyarch gave (Chan, "Material
+    // Advances in Call of Duty: WWII", 2018, slide 6; AW 2015 eq. 4-5): roughness (2 / (p + 2))^(1/4).
+    // The bias and the sqrt decode (Description::GlossBias, GlossSqrt) as each game's lit pixel
+    // shaders do it: WWII 2 / (1 + exp2(18 g)); Infinite Warfare and Modern Warfare 2019
+    // g' = 1 - sqrt(1 - g), 2 / (exp2(20 g') + 2) (their DXBC, 2026-12).
+    // A range not known (lo < 0): 1 - g. At g 0.5: WWII 0.25, AW 0.30, Black Ops 0.38, IW7 0.43.
+    inline float RoughnessFromGloss(float G, const float Range[2], float Bias = 2.0f, bool Sqrt = false)
+    {
+        if (Range[0] < 0.0f) return 1.0f - G;
+        if (Sqrt) G = 1.0f - std::sqrt(std::max(1.0f - G, 0.0f));
+        const float P = std::exp2(Range[0] + G * (Range[1] - Range[0]));
+        return std::pow(2.0f / (P + Bias), 0.25f);
+    }
+    inline float RoughnessFromGloss(float G, const Description& D)
+    {
+        return RoughnessFromGloss(G, D.GlossRange, D.GlossBias, D.GlossSqrt);
+    }
+    // The curve as Black Ops III's linear one (alpha^2 = 2 / (exp2(lo + g (hi - lo)) + 2), its
+    // glossRange): the least-squares line through log2(2 / alpha^2 - 2) over g, within 0..17. The
+    // range itself when it already has that form.
+    inline void GlossRangeAsBo3(const Description& D, float Out[2])
+    {
+        Out[0] = D.GlossRange[0], Out[1] = D.GlossRange[1];
+        if (D.GlossRange[0] < 0.0f || (D.GlossBias == 2.0f && !D.GlossSqrt)) return;
+        double Sx = 0, Sy = 0, Sxx = 0, Sxy = 0;
+        const int N = 33;
+        for (int I = 0; I < N; I++)
+        {
+            const float G = I / float(N - 1), R = RoughnessFromGloss(G, D);
+            const double A2 = double(R) * R * R * R;
+            const double Y = std::log2(std::max(2.0 / A2 - 2.0, 1.0));
+            Sx += G, Sy += Y, Sxx += double(G) * G, Sxy += G * Y;
+        }
+        const double Slope = (N * Sxy - Sx * Sy) / (N * Sxx - Sx * Sx), Lo = (Sy - Slope * Sx) / N;
+        Out[0] = (float)std::clamp(Lo, 0.0, 17.0), Out[1] = (float)std::clamp(Lo + Slope, 0.0, 17.0);
+    }
+
     enum class Role { Unknown, Albedo, Normal, Gloss, Roughness, Specular, Metalness, Occlusion, Emissive, Transmission, Thickness };
     struct Source
     {

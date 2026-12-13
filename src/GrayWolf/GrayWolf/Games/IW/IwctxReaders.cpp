@@ -595,7 +595,12 @@ std::unique_ptr<XAnim_t> IwctxReaders::ReadXAnim(const CoDAnim_t* Animation, con
         // each part's records (parts 0 and 1), then merged by time as the game's iterator yields them
         uint32_t Counts = 0;
         std::memcpy(&Counts, B.data() + 22 * 4, 4);
-        std::vector<std::pair<uint16_t, float>> Heads[2];
+        // a record: {u16 name, u16 parameter offset, f32 time 0..1, u32, u16, u8 flags, u8 parameter size}. A
+        // one-shot sound (flags & 4, "AudioOneShot") names its alias by parameter: the k-th (offset / size) of
+        // the names no record points at, in the list's order (Black Ops 7, 2026-12-13: all 24 reloads of the
+        // hawk, 13 one-shots for 13 such names in its reload_empty). Written AudioOneShot@<alias>
+        struct Head { uint16_t Index; float Time; int32_t Param; };
+        std::vector<Head> Heads[2];
         for (size_t K = 0; K < 2 && K < Parts.size(); K++)
         {
             uint64_t Off = 0;
@@ -605,11 +610,15 @@ std::unique_ptr<XAnim_t> IwctxReaders::ReadXAnim(const CoDAnim_t* Animation, con
             {
                 const uint64_t Rec = Off + J * 16ull;
                 if (Rec + 8 > Parts[K].size()) break;
-                uint16_t Index = 0;
+                uint16_t Index = 0, Offset = 0;
                 float Time = 0;
                 std::memcpy(&Index, Parts[K].data() + Rec, 2);
+                std::memcpy(&Offset, Parts[K].data() + Rec + 2, 2);
                 std::memcpy(&Time, Parts[K].data() + Rec + 4, 4);
-                Heads[K].emplace_back(Index, Time);
+                int32_t Param = -1;
+                if (Rec + 16 <= Parts[K].size() && (Parts[K][Rec + 14] & 4) != 0 && Parts[K][Rec + 15] != 0)
+                    Param = Offset / Parts[K][Rec + 15];
+                Heads[K].push_back({Index, Time, Param});
             }
         }
         const uint16_t NameCount = Read<uint16_t>(At + L.NoteNameCount);
@@ -620,14 +629,25 @@ std::unique_ptr<XAnim_t> IwctxReaders::ReadXAnim(const CoDAnim_t* Animation, con
             const uint64_t Hash = (uint64_t)Read<uint32_t>(NameList + NameCount * 4ull + Index * 4ull) << 32 | Read<uint32_t>(NameList + Index * 4ull);
             return L.NoteName(Hash);
         };
+        std::vector<uint16_t> Unnamed;
+        {
+            std::vector<bool> Used(NameCount, false);
+            for (const auto& H : Heads)
+                for (const auto& R : H)
+                    if (R.Index < NameCount) Used[R.Index] = true;
+            for (uint16_t N = 0; N < NameCount; N++)
+                if (!Used[N]) Unnamed.push_back(N);
+        }
         for (size_t I = 0, J = 0; I < Heads[0].size() || J < Heads[1].size();)
         {
-            const bool Second = J < Heads[1].size() && (I >= Heads[0].size() || Heads[1][J].second < Heads[0][I].second);
-            const auto& [Index, Time] = Second ? Heads[1][J++] : Heads[0][I++];
+            const bool Second = J < Heads[1].size() && (I >= Heads[0].size() || Heads[1][J].Time < Heads[0][I].Time);
+            const Head& R = Second ? Heads[1][J++] : Heads[0][I++];
             // a notetrack at FLT_MAX (Black Ops 6 has some) is on no frame: the game's iterator
             // yields it last, at no time the animation reaches; it is left out
-            if (!(Time >= 0.0f && Time <= 1.0f)) continue;
-            Anim->Reader->Notetracks.emplace_back(Name(Index), (size_t)std::lround(Time * (float)Anim->FrameCount));
+            if (!(R.Time >= 0.0f && R.Time <= 1.0f)) continue;
+            std::string Note = Name(R.Index);
+            if (R.Param >= 0 && (size_t)R.Param < Unnamed.size()) Note += "@" + Name(Unnamed[R.Param]);
+            Anim->Reader->Notetracks.emplace_back(std::move(Note), (size_t)std::lround(R.Time * (float)Anim->FrameCount));
         }
     }
     const XAnimLayout* Layout = &L;

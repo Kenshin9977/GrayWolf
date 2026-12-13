@@ -8,6 +8,7 @@
 #include "DiskGame.h"
 #include "Games/BO7/BO7Family.h"
 #include "Games/MW4/GameMW4.h"
+#include "Games/MW4/TechsetFormat.h"
 #include "Games/MW4/VfxLayout.h"
 #include "Games/MW4/WeaponStats.h"
 #include "Games/IW/IwctxReaders.h"
@@ -36,6 +37,8 @@ namespace
         S.SoundLinks = { 0x20, 0x38, 0x48, 0x18, 0x10, 0x34, 0x30, 0x20 };
         // particlesystem (0x80): Black Ops 7's, two modules larger (Games/MW4/VfxLayout.cpp)
         S.VfxLayout = &MW4::VfxLayout;
+        // techset, technique, shader and material: Black Ops 7's, smaller (Games/MW4/TechsetFormat.cpp)
+        S.Techsets = &MW4::TechsetFormat;
         // a script bundle value (its loader 0x20a0360, a hand table) of type 10 points to {an
         // animtree's string record}: animtree keys (Black Ops 7 reads nothing for 10); the other
         // codes read as Black Ops 7's (6/7 a table, 8 an array, 9/18 a record, 5 a string)
@@ -104,6 +107,8 @@ namespace
                 S.CamoImagesTo = Base.CamoImagesTo, S.CamoAssets = Base.CamoAssets;
                 S.VfxLayout = &MW4::CampaignVfxLayout;
             }
+            // techsets: not compared against the campaign's tables yet
+            S.Techsets = nullptr;
             // a level loads after code_pre_gfx, code_post_gfx, global, global_sp, ingame and ingame_sp
             // (sp26 has no _mp zone); the campaign's anim sets and characters are in global_sp and ingame_sp
             S.LevelZones = { "code_pre_gfx", "code_post_gfx", "global", "global_sp", "ingame", "ingame_sp" };

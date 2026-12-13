@@ -6,7 +6,7 @@
 
 // Modern Warfare 4 materials: Black Ops 7's material struct (0x78, the same {semantic, image} slots),
 // described as Black Ops 7's (Games/BO7/MaterialAdapter.cpp): the first layer's colour 0x47 (sRGB)
-// and "nog" 0x48 (gloss r, normal y g, occlusion b, normal x a), its opacity map 0x4a, the alpha mode
+// and "nog" 0x48 (gloss r, the normal octahedral in g and a, occlusion b), its opacity map 0x4a, the alpha mode
 // from the sort key, the terrain's material layers (Games/IW/IwTerrain). Not yet checked against
 // Modern Warfare 4's shaders.
 namespace
@@ -27,7 +27,7 @@ namespace
     protected:
         void Refine(const Materials::Source& M, Materials::Description& D, bool BySemantic) const override
         {
-            if (BySemantic && !D.Normal.Empty()) D.NormalEnc = Materials::NormalEncoding::AG;
+            if (BySemantic && !D.Normal.Empty()) D.NormalEnc = Materials::NormalEncoding::Oct;
             IwMaterialAlpha::Apply(M, M.BySemantic(OpacityMap), D);
             IwTerrain::DescribeLayers(M, D);
         }
