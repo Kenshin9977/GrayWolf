@@ -69,6 +69,41 @@ void IwctxReaders::UnpackNormalQuat(uint32_t Packed, float (&Normal)[3])
     Normal[0] = Bx + Bx, Normal[1] = By + By, Normal[2] = 1.0f + Bz + Bz;
 }
 
+namespace
+{
+    // A level's bytes per row of blocks (4x4 for BC, one pixel row otherwise) and its row count, 0
+    // for a format TranslateBC does not write
+    bool RowLayout(uint32_t Dxgi, uint32_t W, uint32_t H, uint32_t& Row, uint32_t& Rows)
+    {
+        uint32_t Block = 0, Pixel = 0;
+        if ((Dxgi >= 70 && Dxgi <= 72) || (Dxgi >= 79 && Dxgi <= 81)) Block = 8;            // BC1, BC4
+        else if ((Dxgi >= 73 && Dxgi <= 78) || (Dxgi >= 82 && Dxgi <= 84) || (Dxgi >= 94 && Dxgi <= 99)) Block = 16;   // BC2, 3, 5, 6, 7
+        else if (Dxgi == 2) Pixel = 16;
+        else if (Dxgi == 10 || Dxgi == 11) Pixel = 8;
+        else if (Dxgi == 24 || Dxgi == 26 || Dxgi == 28 || Dxgi == 29 || Dxgi == 34 || Dxgi == 87) Pixel = 4;
+        else if (Dxgi == 56 || Dxgi == 57) Pixel = 2;
+        else if (Dxgi == 61 || Dxgi == 62 || Dxgi == 65) Pixel = 1;
+        else return false;
+        Row = Block ? (W + 3) / 4 * Block : W * Pixel;
+        Rows = Block ? (H + 3) / 4 : H;
+        return true;
+    }
+
+    // A streamed level whose rows are padded to 256 bytes (Modern Warfare 4's: a 160x160 BC7 icon's
+    // 640-byte block rows stored as 768, which read tight drew it as slanted bands) made tight; a
+    // level stored tight, or of a size neither layout gives, kept as it is
+    void Unpad(std::unique_ptr<uint8_t[]>& Data, uint32_t& Size, uint32_t Dxgi, uint32_t W, uint32_t H)
+    {
+        uint32_t Row = 0, Rows = 0;
+        if (!RowLayout(Dxgi, W, H, Row, Rows) || Row % 256 == 0) return;
+        const uint32_t Padded = (Row + 255) & ~255u;
+        if ((uint64_t)Rows * Padded != Size) return;
+        auto Tight = std::make_unique<uint8_t[]>((size_t)Rows * Row);
+        for (uint32_t R = 0; R < Rows; R++) std::memcpy(Tight.get() + (size_t)R * Row, Data.get() + (size_t)R * Padded, Row);
+        Data = std::move(Tight), Size = Rows * Row;
+    }
+}
+
 std::unique_ptr<XImageDDS> IwctxReaders::LoadXImage(const XImage_t& Image, const uint8_t* Formats, uint32_t FormatCount)
 {
     constexpr int64_t InZoneSize = 0x18, Width = 0x20, Height = 0x22, Format = 0x2a, MipCount = 0x2e, Mips = 0x30, Pixels = 0x38;
@@ -83,7 +118,9 @@ std::unique_ptr<XImageDDS> IwctxReaders::LoadXImage(const XImage_t& Image, const
     {
         auto Data = std::make_unique<uint8_t[]>(Size);
         if (CoDAssets::GameInstance->Read(Data.get(), InZone, Size) != Size) return nullptr;
-        return CoDRawImageTranslator::TranslateBC(Data, Size, W, H, Dxgi);
+        uint32_t Got = Size;
+        Unpad(Data, Got, Dxgi, W, H);
+        return CoDRawImageTranslator::TranslateBC(Data, Got, W, H, Dxgi);
     }
     const uint64_t MipsAt = Read<uint64_t>(At + Mips);
     const uint32_t Count = Read<uint8_t>(At + MipCount) & 0xF;
@@ -104,8 +141,9 @@ std::unique_ptr<XImageDDS> IwctxReaders::LoadXImage(const XImage_t& Image, const
         uint32_t Got = 0;
         auto Data = CoDAssets::GamePackageCache->ExtractPackageObject(Key, Got);
         if (Data == nullptr || Got == 0) continue;
-        const uint32_t Shift = Count - 1 - K;
-        return CoDRawImageTranslator::TranslateBC(Data, Got, std::max(1u, (uint32_t)W >> Shift), std::max(1u, (uint32_t)H >> Shift), Dxgi);
+        const uint32_t Shift = Count - 1 - K, Lw = std::max(1u, (uint32_t)W >> Shift), Lh = std::max(1u, (uint32_t)H >> Shift);
+        Unpad(Data, Got, Dxgi, Lw, Lh);
+        return CoDRawImageTranslator::TranslateBC(Data, Got, Lw, Lh, Dxgi);
     }
     return nullptr;
 }
