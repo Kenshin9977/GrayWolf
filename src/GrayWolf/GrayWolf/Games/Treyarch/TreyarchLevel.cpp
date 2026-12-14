@@ -140,8 +140,18 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
         }
         return Name;
     };
+    // the baked lightmaps: each surface's (a u8), each packed vertex's UV in it
+    if (L.SurfaceLightmap >= 0 && Packed && L.VertexLightmapUv >= 0)
+    {
+        W.Lightmap = L.SurfaceLightmap, W.NoLightmap = L.NoLightmap;
+        W.LightmapUv = [&Img, Vertices, Bytes, Stride, &L](uint32_t Key, float* Out) {
+            if (Vertices < 0 || (uint64_t)Key + Stride > Bytes || Vertices + (int64_t)Key + Stride > (int64_t)Img.size()) return false;
+            for (int K = 0; K < 2; K++) Out[K] = (float)At<uint16_t>(Img, Vertices + Key + L.VertexLightmapUv + K * 2) / 65535.0f;
+            return true;
+        };
+    }
     if (LayerData >= 0)
-        W.MoreUvs = [&](int64_t Sf, uint32_t Local, float* Out, uint32_t Max) -> uint32_t {
+        W.MoreUvs =[&](int64_t Sf, uint32_t Local, float* Out, uint32_t Max) -> uint32_t {
             const auto It = Records.find(At<uint32_t>(Img, Sf + L.SurfaceMaterial));
             if (It == Records.end()) return 0;
             const LayerRecord& R = It->second;
@@ -158,6 +168,49 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
         };
     if (const size_t Bad = Maps::AddWorld(Scene, W, Read, MaterialOf)) Counter("map_triangles_unread") += Bad;
     if (!Records.empty()) Counter("map_layer_uv_materials") += Records.size();
+
+    // ---- the baked lightmaps (their secondary images: three pages, MapScene's Lightmap) and the
+    // reflection probes (their cubes written by the image kind)
+    if (L.LightmapCount >= 0 && L.Lightmaps >= 0 && L.LightmapPixels)
+    {
+        const int64_t Arrays = Off(PointerAt(World + L.Lightmaps));
+        const int32_t Count = At<int32_t>(Img, World + L.LightmapCount);
+        for (int32_t K = 0; Arrays >= 0 && K < Count && K < 64; K++)
+        {
+            const int64_t Secondary = Off(PointerAt(Arrays + (int64_t)K * 8 + 4));
+            Maps::Lightmap Lm;
+            Lm.Index = K;
+            Lm.Source = Secondary >= 0 ? AssetName(DiskGame::Kind::Image, Secondary) : std::string();
+            uint32_t Wd = 0, Ht = 0;
+            if (Secondary < 0 || !L.LightmapPixels(Secondary, Wd, Ht, Lm.Rgba) || Ht % 3 != 0 || Lm.Rgba.size() != (size_t)Wd * Ht * 4)
+            {
+                Counter("map_lightmaps_unread")++;
+                continue;
+            }
+            Lm.Width = Wd, Lm.Height = Ht / 3;
+            Scene.Lightmaps.push_back(std::move(Lm));
+        }
+        if (!Scene.Lightmaps.empty()) Counter("map_lightmaps") += Scene.Lightmaps.size();
+        if (Dbg)
+            for (const auto& Lm : Scene.Lightmaps)
+                std::fprintf(Dbg, "[map] lightmap %d %s page %ux%u\n", Lm.Index, Lm.Source.c_str(), Lm.Width, Lm.Height);
+    }
+    if (L.ProbeCount >= 0 && L.Probes >= 0)
+    {
+        const int64_t Probes = Off(PointerAt(World + L.Probes));
+        const uint32_t Count = At<uint32_t>(Img, World + L.ProbeCount);
+        for (uint32_t K = 0; Probes >= 0 && K < Count && K < 4096; K++)
+        {
+            const int64_t P = Probes + (int64_t)K * L.ProbeSize;
+            const int64_t Cube = Off(PointerAt(P + L.ProbeImage));
+            Maps::ReflectionProbe Probe;
+            for (int J = 0; J < 3; J++) Probe.Origin[J] = At<float>(Img, P + J * 4);
+            Probe.Image = Cube >= 0 ? AssetName(DiskGame::Kind::Image, Cube) : std::string();
+            if (Probe.Image.empty() || Probe.Image[0] == '$') continue;
+            Scene.Images[Probe.Image];   // written by the image kind with the textures
+            Scene.Probes.push_back(Probe);
+        }
+    }
     AddStaticModels(Scene, Models, Off(PointerAt(World + L.SModels)), At<uint32_t>(Img, World + L.SModelCount), L.SModelSize,
                     L.SModelModel, L.SModelPlacement);
 

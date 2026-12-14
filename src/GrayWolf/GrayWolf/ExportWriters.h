@@ -38,6 +38,19 @@ namespace ExportWriters
 
     // Writes one image now: the DDS bytes as they are, or decoded and encoded (PNG/TGA).
     bool WriteImage(const XImageDDS& Dds, const std::string& Path, const std::string& Format);
+    // Writes W x H RGBA pixels a reader made: Float (four floats a pixel, linear) as a Radiance
+    // .hdr (its RGB), else bytes (R8G8B8A8) as WriteImage writes Format (PNG, TGA, DDS)
+    bool WritePixels(const void* Pixels, uint32_t W, uint32_t H, bool Float, const std::string& Path, const std::string& Format = "PNG");
+
+    // Whether an image's DDS format holds an alpha channel: 1 (BC2, BC3, BC7, RGBA, BGRA, A8...), 0
+    // (BC1, BC4, BC5, BC6H, R8, R8G8, BGRX...: the alpha a decoder gives is 255), -1 not a DDS read.
+    int DdsAlpha(const uint8_t* Data, size_t Size);
+    // The images this process wrote (WriteImage, an ImageSink's files and links, the live export's),
+    // their DdsAlpha by file stem (lower case: the same image in another format or folder). NoteImage
+    // Alpha: Path's; ImageAlpha: Path's stem's, else Path read when it is a .dds, else -1 (unknown)
+    void NoteImageAlpha(const std::string& Path, const XImageDDS& Dds);
+    void NoteImageAlpha(const std::string& Path, int Alpha);
+    int ImageAlpha(const std::string& Path);
 
     struct ImageSinkStats
     {

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "Image.h"
+#include "NormalSlope.h"
 
 // A far faster PNG encoder than the one WIC ships
 #include "fpng.h"
@@ -144,10 +145,12 @@ bool Image::ConvertToFormat(std::unique_ptr<DirectX::ScratchImage>& Image, Direc
     {
         switch (Patch)
         {
-        case ImagePatch::Normal_Bumpmap: PatchNormalFromBumpmap(Image); break;
         case ImagePatch::Normal_Expand: PatchNormalFromCompressed(Image); break;
         case ImagePatch::Normal_COD_NOG: PatchNormalCODFromNOG(Image); break;
-        case ImagePatch::Normal_AG: PatchNormalFromAG(Image); break;
+        case ImagePatch::Normal_Slope_Iw:
+        case ImagePatch::Normal_Slope_Bo2:
+        case ImagePatch::Normal_Slope_Ghosts:
+        case ImagePatch::Normal_Slope_Cod2: PatchNormalFromSlope(Image, Patch); break;
         case ImagePatch::Color_StripAlpha: PatchAlphaChannel(Image); break;
         }
     }
@@ -375,22 +378,6 @@ namespace
     }
 }
 
-void Image::PatchNormalFromBumpmap(std::unique_ptr<DirectX::ScratchImage>& Image)
-{
-    // G and A as the normal's X and Y, Z as 1.0: closer than most reconstructions
-    TransformPixels(Image, [](DirectX::XMVECTOR scanline)
-    {
-        float GreenVal = DirectX::XMVectorGetY(scanline);
-        float AlphaVal = DirectX::XMVectorGetW(scanline);
-
-        scanline = DirectX::XMVectorSetX(scanline, AlphaVal);
-        scanline = DirectX::XMVectorSetY(scanline, GreenVal);
-        scanline = DirectX::XMVectorSetZ(scanline, 1.0);
-        scanline = DirectX::XMVectorSetW(scanline, 1.0);
-        return scanline;
-    });
-}
-
 void Image::PatchNormalFromCompressed(std::unique_ptr<DirectX::ScratchImage>& Image)
 {
     TransformPixels(Image, [](DirectX::XMVECTOR scanline)
@@ -415,13 +402,18 @@ void Image::PatchNormalCODFromNOG(std::unique_ptr<DirectX::ScratchImage>& Image)
     });
 }
 
-void Image::PatchNormalFromAG(std::unique_ptr<DirectX::ScratchImage>& Image)
+void Image::PatchNormalFromSlope(std::unique_ptr<DirectX::ScratchImage>& Image, ImagePatch Patch)
 {
-    // a DXT5nm normal map (A: X, G: Y; R and B unused) as a traditional one (XYZ), alpha 1.0
-    TransformPixels(Image, [](DirectX::XMVECTOR scanline)
+    // the game's slope pair (NormalSlope.h) as the unit normal its shaders light with, alpha 1.0
+    const NormalSlope::Params& P = Patch == ImagePatch::Normal_Slope_Bo2      ? NormalSlope::Bo2
+                                 : Patch == ImagePatch::Normal_Slope_Ghosts   ? NormalSlope::Ghosts
+                                 : Patch == ImagePatch::Normal_Slope_Cod2     ? NormalSlope::Cod2
+                                                                              : NormalSlope::IwDxt5nm;
+    TransformPixels(Image, [&P](DirectX::XMVECTOR scanline)
     {
-        const float X = DirectX::XMVectorGetW(scanline), Y = DirectX::XMVectorGetY(scanline);
-        return DirectX::XMVectorSet(X, Y, NormalZ(X, Y), 1.0f);
+        float X, Y, Z;
+        NormalSlope::Unit(P, DirectX::XMVectorGetByIndex(scanline, P.Channel[0]), DirectX::XMVectorGetByIndex(scanline, P.Channel[1]), X, Y, Z);
+        return DirectX::XMVectorSet(X * 0.5f + 0.5f, Y * 0.5f + 0.5f, Z * 0.5f + 0.5f, 1.0f);
     });
 }
 

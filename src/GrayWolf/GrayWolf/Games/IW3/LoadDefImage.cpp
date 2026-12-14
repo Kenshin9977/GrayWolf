@@ -31,13 +31,13 @@ namespace LoadDefImage
     }
 
     std::unique_ptr<XImageDDS> Dds(uint32_t W, uint32_t H, ImageFormat Fmt, const uint8_t* Pixels, uint64_t Level, Convert How, uint64_t Faces,
-                                   uint64_t Stride)
+                                   uint64_t Stride, uint32_t Mips)
     {
         const uint64_t Out = How == Convert::Luminance ? Level * 4 : Level;   // a written level's bytes
         auto Result = std::make_unique<XImageDDS>();
         auto Buffer = new int8_t[Image::GetMaximumDDSHeaderSize() + Out * Faces];
         uint32_t Header = 0;
-        Image::WriteDDSHeaderToStream(Buffer, W, H, 1, Fmt, Header, Faces == 6);
+        Image::WriteDDSHeaderToStream(Buffer, W, H, std::max(1u, Mips), Fmt, Header, Faces == 6);
         auto* To = reinterpret_cast<uint8_t*>(Buffer + Header);
         for (uint64_t F = 0; F < Faces; F++)
         {

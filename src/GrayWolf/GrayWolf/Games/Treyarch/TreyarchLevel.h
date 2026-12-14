@@ -30,7 +30,8 @@ public:
         Records44,
         // Black Ops II: a packed block (vd0) of vertexDataSize0 / vertexCount bytes each, xyz 0,
         // binormal sign 12, colour 16, uv 20 (two halves), normal 24, tangent 28 (10:10:10, the
-        // game's "third based" decode), lightmap uv 32; a surface's first vertex is a byte offset
+        // game's "third based" decode), lightmap uv 32 (two UNORM16, u16 / 65535: one page of the
+        // surface's lightmap, 0..1 on mp_nuketown_2020); a surface's first vertex is a byte offset
         // into the block. mp_hijacked: a deck's floor has 0x1ff00000 (+z) at 24, its x running
         // tangent 0x201 (-x) at 28; a wall at x = 177, 0x1ff (+x) at 24
         Packed
@@ -60,6 +61,15 @@ public:
         int64_t SurfaceSize = 0x50, SurfaceFirstVertex = 0, SurfaceTris = 0, SurfaceBaseIndex = 0, SurfaceMaterial = 0;
         // ComWorld: the primary light count and array, a light's size
         int64_t LightCount = 8, Lights = 0xc, LightSize = 0;
+        // Baked lighting (-1: the title's is not read): GfxSurface's lightmap index (u8, NoLightmap:
+        // none), a packed vertex's lightmap UV (two UNORM16), GfxWorldDraw's lightmap count and
+        // GfxLightmapArray array (8 bytes: primary, secondary image) in GfxWorld, the secondary
+        // image's pixels (LightmapPixels: W x H RGBA8 as stored, false when not read); the
+        // reflection probes' count and array, a probe's size and its cube image (its origin at 0)
+        int64_t SurfaceLightmap = -1, VertexLightmapUv = -1, LightmapCount = -1, Lightmaps = -1;
+        uint8_t NoLightmap = 0xff;
+        std::function<bool(int64_t Image, uint32_t& W, uint32_t& H, std::vector<uint8_t>& Rgba)> LightmapPixels;
+        int64_t ProbeCount = -1, Probes = -1, ProbeSize = 0, ProbeImage = 0;
         // clipMap_t (col_map_mp, col_map_sp): its brushes (MapCollision.h), none when BrushSize is 0
         Maps::ClipLayout Clip;
     };

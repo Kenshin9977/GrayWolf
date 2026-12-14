@@ -29,7 +29,9 @@ namespace IwMaterialAlpha
     // Drobot 2017 slides 109-111: v <= 0.1 a non-metal's F0, above it the metal fraction (v - 0.1)
     // / 0.9; measured on weapons to Black Ops 7: dielectric 8-12/255, metal ~250): the metalness
     // read from the colour's alpha, MetalEncoding::ReflectanceLinear. Not with layers, a cutout or
-    // a blend (their alpha may be an opacity), nor a placeholder colour ($white)
+    // a blend (their alpha may be an opacity), nor a placeholder colour ($white). A colour map whose
+    // format holds no alpha (BC1 cloth and lenses: alpha 255, full metal) loses it when the sidecar
+    // is written, its image's format known then (Materials::WithColourAlpha)
     inline void ColourReflectance(Materials::Description& D)
     {
         if (D.Albedo.Empty() || D.Albedo.Path.find('$') != std::string::npos || !D.Metalness.Empty() || !D.Specular.Empty() ||

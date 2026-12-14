@@ -5,6 +5,7 @@
 #include "CoDAssets.h"
 #include "ExportWriters.h"
 #include "FileSystems.h"
+#include "GameReaders.h"
 
 #include <algorithm>
 
@@ -160,6 +161,8 @@ namespace Iw4Family
             const std::string Name = CoDAssets::GameInstance->ReadNullTerminatedString(Ptr(Image + L.ImageName, L));
             Result.Images.emplace_back(UsageOf(Hash), Hash, Image, Name);
         }
+        // its constants (envMapParms...): the table after the texture table, the count after theirs
+        if (Table) GameReaders::AddIwMaterialConstants(Result, Ptr(MaterialPointer + L.MaterialTextureTable + L.PointerSize, L), Get<uint8_t>(MaterialPointer + L.MaterialTextureCount + 1));
         // a material another zone defines: its images by name, that zone's
         std::vector<std::pair<uint32_t, std::string>> Elsewhere;
         if (Header && L.MaterialImagesByName && L.MaterialImagesByName(RawName.substr(1), Elsewhere))

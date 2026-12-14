@@ -89,7 +89,7 @@ std::unique_ptr<XImageDDS> GameBlackOps2::LoadXImage(const XImage_t& Image)
     auto Result = CoDIWITranslator::TranslateIWI(ImageData, ResultSize);
     if (Result != nullptr && Image.ImageUsage == ImageUsageType::NormalMap && (SettingsManager::GetSetting("patchnormals", "true") == "true"))
     {
-        Result->ImagePatchType = ImagePatch::Normal_Expand;
+        Result->ImagePatchType = ImagePatch::Normal_Slope_Bo2;
     }
     return Result;
 }

@@ -18,6 +18,7 @@
 #include "Games/IW/IwEffects.h"
 #include "Games/IW/IwWeaponDefs.h"
 #include "Games/IW/IwZoneAnimOwners.h"
+#include "MapLive.h"
 #include "PAKCache.h"
 #include "Strings.h"
 #include "XPTOCCache.h"
@@ -837,40 +838,36 @@ namespace
     }
 
     // A blended surface's other layers' UVs: its material is named "*<a>_<b>_..." (a layer per
-    // name, the first drawn by the vertex's own uv). gfx_map_trzone's layer data (size u64 0x80,
-    // bytes 0x88) holds from the surface's offset (u32 at 0) a record per vertex of its range: the
-    // other layers' uvs (two floats each), then a u32 per other layer (not read): 12 bytes a layer.
-    // Checked on mp_egypt_02_dogfight: its six ranges (2 to 4 layers) fill the 221 520 bytes exactly.
+    // id, the first drawn by the vertex's own uv). gfx_map_trzone's layer data (size u64 0x80,
+    // bytes 0x88) holds from the surface's offset (u32 at 0) a record per vertex of its range
+    // (u16 vertex count at 8), laid out as the other IW games' (Maps::NamedLayerUvs): the other
+    // layers' uvs (two floats each), 4 bytes per normal-mapped layer after a normal-mapped one,
+    // 4 per "d"/"z" mark, 4 more past four layers. Checked: the ranges fill the block exactly on
+    // mp_zombie_island (393 ranges, 5 339 052 bytes) and mp_egypt_02_dogfight (6, 221 520). A
+    // fixed 12 bytes a layer (read before) drifted on the marked and normal-mapped records
+    // (mp_zombie_island: 17 894 of 293 998 TEXCOORD_1 values past 1e5, issue #11).
     std::function<uint32_t(int64_t, uint32_t, float*, uint32_t)> WW2Zone::BlendLayers()
     {
         const int64_t Tr = Root("gfx_map_trzone");
         if (Tr < 0) return {};
         const auto& Img = Image();
-        const int64_t Data = Off(At<uint64_t>(Img, Tr + 0x88));
-        const uint64_t Size = At<uint64_t>(Img, Tr + 0x80);
-        if (Data < 0 || Size == 0 || (uint64_t)Data + Size > Img.size()) return {};
-        auto Layers = std::make_shared<std::unordered_map<uint64_t, uint32_t>>();   // by material
-        return [this, Img, Data, Size, Layers](int64_t Surface, uint32_t Local, float* Out, uint32_t Max) -> uint32_t {
+        const auto NameOf = [this, &Img](uint64_t A) { return Off(A) < 0 ? std::string() : StringAt(At<uint64_t>(Img, Off(A))); };
+        auto Read = Maps::NamedLayerUvs(Img, Off(At<uint64_t>(Img, Tr + 0x88)), At<uint64_t>(Img, Tr + 0x80), 0x20, 8, NameOf);
+        if (!Read) return {};
+        auto Blended = std::make_shared<std::unordered_map<uint64_t, bool>>();   // by material
+        return [this, &Img, NameOf, Read = std::move(Read), Blended](int64_t Surface, uint32_t Local, float* Out, uint32_t Max) -> uint32_t {
             const uint64_t Material = At<uint64_t>(Img, Surface + 0x20);
-            auto It = Layers->find(Material);
-            if (It == Layers->end())
+            auto It = Blended->find(Material);
+            if (It == Blended->end())
             {
-                const std::string Name = Off(Material) >= 0 ? StringAt(At<uint64_t>(Img, Off(Material))) : std::string();
-                const uint32_t N = !Name.empty() && Name[0] == '*' ? (uint32_t)std::count(Name.begin(), Name.end(), '_') : 0;
-                It = Layers->emplace(Material, N).first;
-                if (N) Counter("map_materials_blended")++;
+                const std::string Name = NameOf(Material);
+                It = Blended->emplace(Material, !Name.empty() && Name[0] == '*').first;
+                if (It->second) Counter("map_materials_blended")++;
             }
-            const uint32_t N = It->second;
-            if (N == 0) return 0;
-            const uint64_t At0 = At<uint32_t>(Img, Surface) + (uint64_t)Local * N * 12;
-            if (Local >= At<uint16_t>(Img, Surface + 8) || At0 + N * 12 > Size)
-            {
-                Counter("map_uv_layers_outside")++;
-                return 0;
-            }
-            const uint32_t Read = std::min(N, Max);
-            std::memcpy(Out, Img.data() + Data + At0, (size_t)Read * 8);
-            return Read;
+            if (!It->second) return 0;
+            const uint32_t N = Local < At<uint16_t>(Img, Surface + 8) ? Read(Surface, Local, Out, Max) : 0;
+            if (N == 0) Counter("map_uv_layers_outside")++;
+            return N;
         };
     }
 

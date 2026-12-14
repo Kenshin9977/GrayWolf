@@ -77,7 +77,11 @@ namespace Updater
     // which) while another GrayWolf.exe runs from AppDir, e.g. an `mcp` server.
     bool LaunchApply(const Config& C, const std::string& StageDir, bool Relaunch, std::string& Message);
 
-    // The `apply-update` subcommand: the helper's side of LaunchApply. Returns a process exit code.
+    // The `apply-update` subcommand: the helper's side of LaunchApply. Returns a process exit code:
+    // 0 applied, 2 not a verified (or a gone) update folder, 3 nothing changed (another GrayWolf
+    // runs from the folder, another apply holds the lock, the backup does not empty), 4 failed and
+    // rolled back (the previous version whole), 5 failed and not rolled back whole (the backup and
+    // the journal kept: the next start or apply finishes the rollback).
     int ApplyStaged(const std::string& StageDir, const std::string& TargetDir, uint32_t WaitPid, bool Relaunch,
                     std::string& Report);
 
@@ -88,7 +92,9 @@ namespace Updater
     // Dotted numeric compare ("v" prefix ignored): <0, 0, >0.
     int CompareVersions(const std::string& A, const std::string& B);
 
-    // Removes what a finished update leaves in <AppDir>\.update (the helper copy, backups).
+    // Removes what a finished update leaves in <AppDir>\.update (the helper copy, backups). Leaves
+    // it alone while an apply runs (its helper's lock); an apply whose helper stopped (its journal
+    // left) is finished (marked done) or rolled back from the backup instead.
     void CleanupLeftovers(const std::string& AppDir);
 
     // The GUI's side: one check at startup on a worker thread, polled by the frame.

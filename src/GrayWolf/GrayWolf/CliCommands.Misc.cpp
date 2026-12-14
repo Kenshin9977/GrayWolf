@@ -42,6 +42,7 @@
 #include "FBXWriter.h"
 #include "WraithModel.h"
 #include "Games/Common/MeshDecode.h"
+#include "DiskGame.h"
 
 // Assertions that need neither game files nor a window, so they can run anywhere.
 // Returns the number of failures and appends each one to Failures.
@@ -573,6 +574,13 @@ static int SelfTest(std::string& Failures)
     {
         Failures += Cdn;
         Failed++;
+    }
+
+    // a map's files by its settings, the targets' labels, the settings search (the Load Game panel's)
+    if (const std::string Discover = DiskGame::DiscoverySelfTest(); !Discover.empty())
+    {
+        Failures += Discover;
+        Failed += (int)std::count(Discover.begin(), Discover.end(), '\n');
     }
 
     return Failed;

@@ -43,6 +43,88 @@ namespace
         return O;
     }
 
+    // A surface whose triangles sample several baked lightmaps (Surface::Lightmaps, a triangle's
+    // its first vertex's) as one surface per lightmap, in the order they first appear, each with
+    // its vertices only; empty when it samples one (or none): the surface is drawn as it is
+    std::vector<Surface> ByLightmap(const Surface& Sf)
+    {
+        const size_t Nv = Sf.Vertices.size();
+        if (Sf.Lightmaps.size() != Nv || Sf.LightmapUvs.size() != Nv * 2) return {};
+        std::vector<int16_t> Order;
+        for (size_t T = 0; T + 2 < Sf.Indices.size(); T += 3)
+            if (Sf.Indices[T] < Nv && std::find(Order.begin(), Order.end(), Sf.Lightmaps[Sf.Indices[T]]) == Order.end())
+                Order.push_back(Sf.Lightmaps[Sf.Indices[T]]);
+        if (Order.size() < 2) return {};
+        const uint32_t More = Sf.UvSets > 1 && Sf.MoreUvs.size() == Nv * (Sf.UvSets - 1) * 2 ? Sf.UvSets - 1 : 0;
+        std::vector<Surface> Out;
+        for (const int16_t L : Order)
+        {
+            Surface S;
+            S.Material = Sf.Material;
+            S.UvSets = More ? Sf.UvSets : 1;
+            std::vector<uint32_t> Local(Nv, UINT32_MAX);
+            for (size_t T = 0; T + 2 < Sf.Indices.size(); T += 3)
+            {
+                if (Sf.Indices[T] >= Nv || Sf.Indices[T + 1] >= Nv || Sf.Indices[T + 2] >= Nv || Sf.Lightmaps[Sf.Indices[T]] != L) continue;
+                for (int K = 0; K < 3; K++)
+                {
+                    const uint32_t I = Sf.Indices[T + K];
+                    if (Local[I] == UINT32_MAX)
+                    {
+                        Local[I] = (uint32_t)S.Vertices.size();
+                        S.Vertices.push_back(Sf.Vertices[I]);
+                        S.Lightmaps.push_back(L);
+                        S.LightmapUvs.insert(S.LightmapUvs.end(), Sf.LightmapUvs.begin() + I * 2, Sf.LightmapUvs.begin() + I * 2 + 2);
+                        if (More) S.MoreUvs.insert(S.MoreUvs.end(), Sf.MoreUvs.begin() + I * More * 2, Sf.MoreUvs.begin() + (I + 1) * More * 2);
+                        if (Sf.Light.size() == Nv * 3) S.Light.insert(S.Light.end(), Sf.Light.begin() + I * 3, Sf.Light.begin() + I * 3 + 3);
+                    }
+                    S.Indices.push_back(Local[I]);
+                }
+            }
+            Out.push_back(std::move(S));
+        }
+        return Out;
+    }
+
+    // The scene's extras: the baked lightmaps (MapScene's Lightmap: the pages written, how the
+    // game decodes them; a primitive's extras.lightmap and _LIGHTMAP_UV name one) and the
+    // reflection probes (their origin, game space, and cube file); "" when the scene has neither
+    std::string BakedLighting(const MapScene& Scene, const fs::path& Dir)
+    {
+        const auto FileOf = [&](const std::string& Image) {
+            const auto It = Scene.Images.find(Image);
+            return It == Scene.Images.end() || It->second.File.empty() ? std::string() : RelativeTo(It->second.File, Dir);
+        };
+        nlohmann::json Extras = nlohmann::json::object();
+        if (!Scene.Lightmaps.empty())
+        {
+            nlohmann::json Maps = nlohmann::json::array();
+            for (const Lightmap& L : Scene.Lightmaps)
+            {
+                nlohmann::json J = { { "index", L.Index }, { "source", L.Source }, { "width", L.Width }, { "height", L.Height } };
+                for (const auto& [Page, File] : L.Files) J[Page] = RelativeTo(File, Dir);
+                Maps.push_back(J);
+            }
+            Extras["lightmaps"] = {
+                { "uv", "_LIGHTMAP_UV" },
+                { "primitive", "extras.lightmap" },
+                { "pages", { { "ambient", "HDR colour, linear (the game's rgb / a)" },
+                             { "highlight", "HDR colour, linear (the game's rgb / a)" },
+                             { "direction", "the dominant light's direction, world space (Z up): rgb * 2 - 1" } } },
+                { "diffuse", "ambient + highlight * saturate(dot(direction, normal))" },
+                { "shading", "colour = albedo (linear) * diffuse * exposure (the game's hdrControl0.x, not stored in the map)" },
+                { "maps", Maps } };
+        }
+        if (!Scene.Probes.empty())
+        {
+            nlohmann::json Probes = nlohmann::json::array();
+            for (const ReflectionProbe& P : Scene.Probes)
+                Probes.push_back({ { "origin", { P.Origin[0], P.Origin[1], P.Origin[2] } }, { "image", P.Image }, { "file", FileOf(P.Image) } });
+            Extras["reflection_probes"] = Probes;
+        }
+        return Extras.empty() ? std::string() : Extras.dump();
+    }
+
     // File as the .glb (in Dir) names it: relative, forward slashes
     // Text: newlines as the platform writes them (the import script); else the bytes as they are
     bool WriteFile(const fs::path& Path, const std::string& Text, bool AsText = false)
@@ -173,15 +255,40 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
         P.Material = MaterialOf(Sf.Material, Textured);
         return P;
     };
+    // a world surface: one primitive, or one per baked lightmap its triangles sample (each with
+    // its _LIGHTMAP_UV and extras.lightmap; a triangle's lightmap its first vertex's)
     const auto AddSurface = [&](const std::string& MeshName, const Surface& Sf) -> int {
-        const Part P = Convert(Sf);
-        const bool More = Sf.UvSets > 1 && Sf.MoreUvs.size() == Sf.Vertices.size() * (Sf.UvSets - 1) * 2;
-        return W.AddMesh(MeshName, { { &P.V, &P.I, P.Material, More ? &Sf.MoreUvs : nullptr, More ? Sf.UvSets - 1 : 0,
-                                       P.Weights.empty() ? nullptr : &P.Weights } });
+        const std::vector<Surface> Pieces = ByLightmap(Sf);
+        const auto Piece = [&](size_t K) -> const Surface& { return Pieces.empty() ? Sf : Pieces[K]; };
+        const size_t N = Pieces.empty() ? 1 : Pieces.size();
+        std::vector<Part> Parts;
+        size_t All = 0;
+        for (size_t K = 0; K < N; K++)
+        {
+            Parts.push_back(Convert(Piece(K)));
+            All += Triangles;
+        }
+        Triangles = All;
+        if (N > 1 && Scene.LayerWeights(Sf.Material)) Stats.LayerWeightSurfaces -= N - 1;   // one surface
+        std::vector<GltfSceneWriter::Part> Refs;
+        for (size_t K = 0; K < N; K++)
+        {
+            const Surface& S = Piece(K);
+            const Part& P = Parts[K];
+            const bool More = S.UvSets > 1 && S.MoreUvs.size() == S.Vertices.size() * (S.UvSets - 1) * 2;
+            const int Lightmap = S.Lightmaps.empty() ? -1 : S.Lightmaps.front();
+            const bool Lit = Lightmap >= 0 && S.LightmapUvs.size() == S.Vertices.size() * 2;
+            Stats.LightmappedSurfaces += Lit;
+            Refs.push_back({ &P.V, &P.I, P.Material, More ? &S.MoreUvs : nullptr, More ? S.UvSets - 1 : 0,
+                             P.Weights.empty() ? nullptr : &P.Weights, Lit ? &S.LightmapUvs : nullptr, Lit ? Lightmap : -1,
+                             S.Light.empty() ? nullptr : &S.Light });
+        }
+        return W.AddMesh(MeshName, Refs);
     };
 
     const auto Kind = [&](const char* K) { return Scene.NodeKinds ? std::string(K) : std::string(); };
     for (const Mesh& M : Scene.Objects)
+    {
         for (const Surface& Sf : M.Surfaces)
         {
             const std::string Name = M.Surfaces.size() == 1 ? M.Name : M.Name + "/" + Sf.Material;
@@ -193,6 +300,7 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
             Stats.WorldTriangles += Triangles;
             if (Textured) Stats.WorldSurfacesTextured++;
         }
+    }
 
     // Models, each converted once as one glTF mesh (a primitive per surface), then placed by
     // one node per placement: the import script turns a mesh several nodes share into one Blender
@@ -249,7 +357,9 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
                 Stats.InstancesWithoutModel++;
                 continue;
             }
-            W.AddNode(In.Name, Mesh, Matrix, Kind("model"), Parent);
+            const int Node = W.AddNode(In.Name, Mesh, Matrix, Kind("model"), Parent);
+            // map_lighting: its ambient cube (+X, -X, +Y, -Y, +Z, -Z, game axes, linear RGB)
+            if (!In.LightCube.empty()) W.SetNodeFloats(Node, "baked_light_cube", In.LightCube);
             Stats.InstanceNodes++;
             Stats.Instances++;
         }
@@ -275,7 +385,7 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
     WriteFile(Dir / (Stem + "_import.py"),
               ImportScript({ Stem + ".glb", Sidecar ? Stem + ".materials.json" : std::string(), SkyPath,
                              Scene.Sky.Sun[0] || Scene.Sky.Sun[1] || Scene.Sky.Sun[2] ? Scene.Sky.Sun : nullptr,
-                             Scene.Sky.Atmosphere }), true);
+                             Scene.Sky.Atmosphere, Scene.Sky.SunColor }), true);
 
     // Lights: the colour's brightness as the intensity, its hue as the colour (CoD's light
     // model is not physical: rough values, tuned in Blender)
@@ -304,6 +414,9 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
         Stats.Lights++;
     }
     Stats.MissingTextures = Missing.size();
+    // map_lighting: what the baked light is (the scene's extras.baked_light)
+    if (Scene.Lighting) W.SetSceneExtra("baked_light", Scene.Lighting->Describe());
+    W.SetSceneExtras(BakedLighting(Scene, Dir));
 
     if (!W.WriteGlb(GlbPath))
     {
@@ -392,6 +505,7 @@ std::string Describe(const WriteStats& S)
        << "\nmissing_textures=" << S.MissingTextures << "\nalpha_masked=" << S.AlphaMasked
        << "\nalpha_blended=" << S.AlphaBlended << "\nlayer_weight_surfaces=" << S.LayerWeightSurfaces << "\n";
     if (S.Groups) Os << "groups=" << S.Groups << "\n";
+    if (S.LightmappedSurfaces) Os << "lightmapped_surfaces=" << S.LightmappedSurfaces << "\n";
     return Os.str();
 }
 
@@ -413,6 +527,7 @@ namespace
                                 { "map_lights", Stats.Lights }, { "map_materials", Stats.Materials },
                                 { "map_images", Stats.Images }, { "map_missing_textures", Stats.MissingTextures },
                                 { "map_layer_weight_surfaces", Stats.LayerWeightSurfaces } };
+            if (Stats.LightmappedSurfaces) Result.Counters.push_back({ "map_lightmapped_surfaces", Stats.LightmappedSurfaces });
             // Auto alpha on colour maps a dependency writes: judged once they are
             if (!Stats.AlphaLater.empty())
             {

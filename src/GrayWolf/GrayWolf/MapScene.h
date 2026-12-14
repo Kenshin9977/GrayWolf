@@ -33,6 +33,13 @@ namespace Maps
         // pairs per vertex in a row; empty when the surface has one set
         uint32_t UvSets = 1;
         std::vector<float> MoreUvs;
+        // the level's baked light at each vertex (map_lighting: BakeLight), three linear floats a
+        // vertex; empty when none
+        std::vector<float> Light;
+        // the baked lightmap each vertex's triangles sample (a MapScene::Lightmaps entry's Index, -1:
+        // none) and its UV in it (two floats per vertex, in one page); both empty when the game has none
+        std::vector<int16_t> Lightmaps;
+        std::vector<float> LightmapUvs;
         size_t Triangles() const { return Indices.size() / 3; }
     };
 
@@ -53,6 +60,10 @@ namespace Maps
         float Scale = 1.0f;
         std::string Destroyed;   // a destructible's other model, when it has one
         int Group = -1;          // the MapScene::Groups node it sits under, -1 at the scene's root
+        // the level's baked light around it (map_lighting: BakeLight) as an ambient cube: the light
+        // reaching a surface facing +X, -X, +Y, -Y, +Z, -Z (world axes), three linear floats each;
+        // empty when none
+        std::vector<float> LightCube;
     };
 
     // A node grouping instances (a scriptable, one of its states): placed in world space like an
@@ -191,6 +202,7 @@ namespace Maps
         std::string Model;   // a sky drawn as a model (a key of Models), placed at the origin
         std::string Image;   // a sky drawn as a texture (a key of Images): written beside the .glb
         float Sun[3] = { 0, 0, 0 };   // unit vector toward the sun, game space (zero: unknown)
+        float SunColor[3] = { 1, 1, 1 };   // the sun's hue, linear (its brightest channel 1)
         bool Atmosphere = false;      // the game draws the sky by scattering (no texture): a physical sky
     };
 
@@ -256,8 +268,52 @@ namespace Maps
         std::vector<uint8_t> Bytes;
     };
 
+    // A level's baked lighting as its game stores it (Black Ops III's probe volumes), read only when
+    // the map_lighting setting asks for it (BakeLight, MapSceneExport.cpp)
+    class BakedLight
+    {
+    public:
+        virtual ~BakedLight() = default;
+        // reads the data (the packages' volumes, decoded): false and Why when it cannot
+        virtual bool Load(std::string& Why) = 0;
+        // the light (irradiance, linear, the game's HDR scale) reaching a surface at P (world space)
+        // whose unit normal is N
+        virtual void Irradiance(const float P[3], const float N[3], float Rgb[3]) const = 0;
+        // what the .glb's scene extras say of it (JSON object text)
+        virtual std::string Describe() const = 0;
+        // the raw data as files under Dir (map_lighting raw); how many were written
+        virtual size_t WriteRaw(const std::string& Dir, std::map<std::string, size_t>& Counters) const = 0;
+        // counters of what was read
+        std::map<std::string, size_t> Counters;
+    };
+
+    // A baked lightmap as Black Ops II keeps it (its "*lightmap<N>_secondary" image): Width x 3 *
+    // Height RGBA8 texels, three pages stacked, each Width x Height, addressed by a surface's
+    // lightmap UV (Surface::LightmapUvs: one page, the shader reading page k at v / 3 + k / 3):
+    // 0 the ambient colour, 1 the highlight colour (both HDR: rgb / a), 2 the dominant light's
+    // direction in world space (rgb * 2 - 1). The game's diffuse light: ambient + highlight *
+    // saturate(dot(direction, N)). WriteMapFiles writes the pages as images (Files: "ambient",
+    // "highlight", "direction" to the absolute paths written).
+    struct Lightmap
+    {
+        int Index = 0;
+        std::string Source;                      // the game's image
+        uint32_t Width = 0, Height = 0;          // a page
+        std::vector<uint8_t> Rgba;               // the three pages, as stored
+        std::map<std::string, std::string> Files;
+    };
+
+    // A reflection probe: where it was captured (world space) and its cube image (a key of
+    // MapScene::Images: written by the image kind)
+    struct ReflectionProbe
+    {
+        float Origin[3] = { 0, 0, 0 };
+        std::string Image;
+    };
+
     struct MapScene
     {
+        std::shared_ptr<BakedLight> Lighting;       // the level's baked lighting, when its game reads it
         std::string Name;
         std::string Game;                           // the game id ("bo4"): the materials sidecar's
         bool NodeKinds = false;                     // the .glb's nodes carry extras.kind (map_textures none)
@@ -275,6 +331,8 @@ namespace Maps
         Maps::Collision Collision;                  // the clip map's brushes, when the game reads them
         std::vector<NavBuffer> Navigation;          // the navigation assets' buffers, when the game reads them
         float NavigationScale = 1;                  // world units per navigation unit (Black Ops 4: inches per metre)
+        std::vector<Lightmap> Lightmaps;            // the baked lightmaps, when the game's reader reads them
+        std::vector<ReflectionProbe> Probes;        // the reflection probes, when the game's reader reads them
 
         // whether group G (Instance::Group) or one it sits under is hidden
         bool Hidden(int G) const

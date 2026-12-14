@@ -233,13 +233,13 @@ namespace Iw64
     }
 
     // An image's pixels and the key of its file (an identical image links to it), a normal map's
-    // as XYZ when "patchnormals" is on (Games/IW3/StoredNormals.h; its key then another)
+    // as the unit normal when "patchnormals" is on (Games/IW3/StoredNormals.h; its key then another)
     std::unique_ptr<XImageDDS> IwDiskZone::Decode(int64_t Pos, uint64_t& Key)
     {
         auto Dds = Pixels(Pos, Key);
-        if (StoredNormals::Patch(Dds.get(), At<uint8_t>(Image(), Pos + Game.Readers->Image.Semantic)))
+        if (StoredNormals::Patch(Dds.get(), At<uint8_t>(Image(), Pos + Game.Readers->Image.Semantic), StringAt(PointerAt(Pos + Game.Readers->Image.Name))))
         {
-            Key = Mix(Key, 0x4e4f524d414c4147ull);   // "NORMALAG"
+            Key = Mix(Key, 0x4e4f524d534c4f50ull);   // "NORMSLOP"
             Counter("images_normal_expanded")++;
         }
         return Dds;

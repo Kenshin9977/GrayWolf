@@ -36,7 +36,7 @@ namespace GameReaders
 
         auto Result = CoDIWITranslator::TranslateIWI(ImageData, ResultSize);
         if (Result != nullptr && Image.ImageUsage == ImageUsageType::NormalMap && SettingsManager::GetSetting("patchnormals", "true") == "true")
-            Result->ImagePatchType = ImagePatch::Normal_Bumpmap;
+            Result->ImagePatchType = ImagePatch::Normal_Slope_Iw;
         return Result;
     }
 

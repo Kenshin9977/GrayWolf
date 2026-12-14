@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <sstream>
 
 namespace Materials
@@ -100,6 +101,21 @@ namespace
         return true;
     }
 
+    // An IW engine material constant (GameReaders::AddIwMaterialConstants: block 0, MaterialConstantDef
+    // of 0x20, its name at +4 (char[12]), its float4 at +0x10) by name: false when it has none
+    bool IwConstant(const Source& M, const char* Name, float Out[4])
+    {
+        if (M.Constants.empty()) return false;
+        const std::vector<uint8_t>& B = M.Constants[0];
+        for (size_t At = 0; At + 0x20 <= B.size(); At += 0x20)
+            if (std::strncmp((const char*)B.data() + At + 4, Name, 12) == 0)
+            {
+                std::memcpy(Out, B.data() + At + 0x10, 16);
+                return true;
+            }
+        return false;
+    }
+
     // colorMap, normalMap, specularMap (rgb the reflection colour, alpha the gloss). A white map
     // ("$white-rgb") is common: read as F0 it would be a mirror and take all the colour, so the
     // reflection is scaled to a dielectric-like strength and the colour kept.
@@ -108,7 +124,7 @@ namespace
     public:
         LegacySpecularAdapterImpl(bool AlphaIsRoughness, bool ColourGamma2, LegacyGloss Gloss)
             : SemanticAdapter("legacy-specular", SpecularGlossTable(), Unmatched::Names), RoughAlpha(AlphaIsRoughness), Gamma2(ColourGamma2),
-              GlossMax(Gloss == LegacyGloss::Treyarch ? 13.0f : 9.3775f) {}
+              Treyarch(Gloss == LegacyGloss::Treyarch) {}
     protected:
         // an exporter without semantics gives no colour map: the readers' hints and the names
         bool Matched(const Description& D) const override { return !D.Albedo.Empty(); }
@@ -124,17 +140,32 @@ namespace
             else if (DecalKey && D.Alpha != AlphaMode::Cutout) D.Decal = true;
             if (D.Specular.Empty() || !D.Metalness.Empty()) return;
             D.LegacySpecular = true;
-            D.SpecularScale = 0.2f;
+            // the strength: the IW games' a reflection colour (a white "$white-rgb" read as F0 would
+            // be a mirror), Treyarch's the F0 itself, map^2 (Lazarov's model, BO1's layered shaders)
+            D.SpecularScale = Treyarch ? 1.0f : 0.2f;
+            // MW2, MW3, CoD Online: their lit shaders' reflectance is spec^2 * lerp(envMapParms.x,
+            // .y, (1 - |N.V|)^.z), so F0 = spec^2 * envMapParms.x, the material's constant (MW2's
+            // world mostly 0.07, its weapons 0.6..1.3: capped at 1). CoD4 and WaW read the same
+            // lerp on the unsquared sample, but their x (0.8..2.0 over mp_shipment, a white map
+            // read as F0 a mirror) is on their probes' scale, not a reflectance: left at 0.2
+            if (float E[4]; !Treyarch && Gamma2 && IwConstant(M, "envMapParms", E) && E[0] > 0.0f) D.SpecularScale = std::min(E[0], 1.0f);
+            // MW2, MW3, CoD Online, Black Ops, BO2: the shaders square the specular sample as the colour's
+            if (Gamma2) D.SpecularGamma = 2.0f;
             if (D.Roughness.Empty()) D.Roughness = { D.Specular.Path, 3, !RoughAlpha };
             // the table reads the specular map's alpha as a gloss: a roughness in this game's
+            // (Black Ops: its gloss is 1 - alpha, RoughnessFromSample)
             else if (RoughAlpha && D.Roughness.Path == D.Specular.Path && D.Roughness.Channel == 3) D.Roughness.Invert = false;
-            // the gloss's specular power, exp2(GlossMax * gloss): Black Ops III's gloss scale (its
-            // gbuffer stores log2 of the power / 17), so its glossRange is 0..GlossMax
-            if (!D.Roughness.Empty()) D.GlossRange[0] = 0.0f, D.GlossRange[1] = GlossMax;
+            if (D.Roughness.Empty()) return;
+            // the gloss's specular power on Black Ops III's gloss scale (its gbuffer stores log2 of
+            // the power / 17). Treyarch: Blinn exp2(13 g), glossRange 0..13. Iw: the sun-lit
+            // shaders' Phong lobe (R.L)^p, p = exp2(9.3775 g) + 7 (`mul r, gloss, 9.3775; exp; add
+            // r, 7`, CoD4 to CoD Online), as a Blinn lobe of 4 p (the usual Phong to Blinn factor,
+            // an approximation): 4 p + 2 = exp2(2 + 9.3775 g) + 30 (RoughnessFromGloss)
+            if (Treyarch) D.GlossRange[0] = 0.0f, D.GlossRange[1] = 13.0f;
+            else D.GlossRange[0] = 2.0f, D.GlossRange[1] = 2.0f + 9.3775f, D.GlossBias = 30.0f;
         }
     private:
-        bool RoughAlpha, Gamma2;
-        float GlossMax;
+        bool RoughAlpha, Gamma2, Treyarch;
     };
 
     const char* AlphaName(AlphaMode A)
@@ -187,6 +218,27 @@ namespace
         const char* At = std::strchr(ChannelNames, C.empty() ? 'r' : C[0]);
         M.Channel = At ? (int)(At - ChannelNames) : 0;
         M.Invert = O.value("invert", false);
+    }
+
+    // a slope-encoded normal's channels, scale and bias (NormalSlope.h): "slope": {"x": "a", "y":
+    // "g", "scale": [sx, sy], "bias": [bx, by]}, to 6 decimals (the games' constants have 6)
+    nlohmann::json SlopeJson(const NormalSlope::Params& P)
+    {
+        const auto Six = [](float V) { return std::round((double)V * 1e6) / 1e6; };
+        return { { "x", std::string(1, ChannelNames[P.Channel[0] & 3]) }, { "y", std::string(1, ChannelNames[P.Channel[1] & 3]) },
+                 { "scale", { Six(P.Scale[0]), Six(P.Scale[1]) } }, { "bias", { Six(P.Bias[0]), Six(P.Bias[1]) } } };
+    }
+    void SlopeFromJson(const nlohmann::json& J, NormalSlope::Params& P)
+    {
+        for (int K = 0; K < 2; K++)
+        {
+            const std::string C = J.value(K ? "y" : "x", std::string(K ? "g" : "a"));
+            const char* At = std::strchr(ChannelNames, C.empty() ? 'r' : C[0]);
+            P.Channel[K] = At ? (int)(At - ChannelNames) : K;
+            for (const char* Key : { "scale", "bias" })
+                if (J.contains(Key) && J[Key].is_array() && J[Key].size() == 2 && J[Key][K].is_number())
+                    (Key[0] == 's' ? P.Scale : P.Bias)[K] = J[Key][K].get<float>();
+        }
     }
 
     nlohmann::json Floats(const float* V, int N)
@@ -447,14 +499,105 @@ namespace
     }
 }
 
+namespace
+{
+    // the alpha of the colour map a metalness reads as a reflectance (ExportWriters::ImageAlpha), 1
+    // for any other metalness: MetalPath / MetalChannel / AlbedoPath as the sidecar names them
+    int ReflectanceAlpha(bool ReflectanceLinear, const std::string& MetalPath, int MetalChannel, const std::string& AlbedoPath,
+                         const std::filesystem::path& Dir)
+    {
+        if (!ReflectanceLinear || MetalPath.empty() || MetalChannel != 3 || MetalPath != AlbedoPath) return 1;
+        return ExportWriters::ImageAlpha((Dir / std::filesystem::path(MetalPath)).lexically_normal().string());
+    }
+
+    // the sidecars written with an image not known yet (SettleSidecars)
+    std::mutex UnsettledLock;
+    std::set<std::string> Unsettled;
+}
+
+const Sidecar& WithColourAlpha(const Sidecar& S, const std::string& Path, Sidecar& Out, bool* Unknown)
+{
+    const std::filesystem::path Dir = std::filesystem::path(Path).parent_path();
+    bool Copied = false;
+    for (size_t I = 0; I < S.Materials.size(); I++)
+    {
+        const Description& D = S.Materials[I];
+        const int Alpha = ReflectanceAlpha(D.MetalEnc == Description::MetalEncoding::ReflectanceLinear, D.Metalness.Path, D.Metalness.Channel,
+                                           D.Albedo.Path, Dir);
+        if (Alpha < 0 && Unknown) *Unknown = true;
+        if (Alpha != 0) continue;
+        if (!Copied) Out = S, Copied = true;
+        Description& C = Out.Materials[I];
+        C.Metalness = {};
+        C.MetalEnc = Description::MetalEncoding::Linear;
+        C.MetalnessValue = 0.0f;
+    }
+    return Copied ? Out : S;
+}
+
 bool SidecarHolds(const std::string& Path, const Sidecar& S)
 {
     // a file this run knows absent (ExportWriters::MayExist): neither its text made nor the disk asked
-    return ExportWriters::MayExist(Path) && FileHolds(Path, SidecarText(S));
+    if (!ExportWriters::MayExist(Path)) return false;
+    Sidecar Settled;
+    return FileHolds(Path, SidecarText(WithColourAlpha(S, Path, Settled)));
 }
 
-bool WriteSidecar(const std::string& Path, const Sidecar& S)
+size_t SettleSidecars()
 {
+    std::set<std::string> Files;
+    {
+        std::lock_guard<std::mutex> G(UnsettledLock);
+        Files.swap(Unsettled);
+    }
+    size_t Changed = 0;
+    for (const std::string& File : Files)
+    {
+        // the file patched as WithColourAlpha changes a description, so it is SidecarText's of the
+        // settled sidecar (its keys sorted, its numbers as written): a later run's SidecarHolds agrees
+        nlohmann::json Root;
+        try
+        {
+            std::ifstream In(File, std::ios::binary);
+            if (!In) continue;
+            Root = nlohmann::json::parse(In);
+        }
+        catch (const std::exception&)
+        {
+            continue;
+        }
+        if (Root.value("format", std::string()) != "greyhound-materials" || !Root.contains("materials") || !Root["materials"].is_array()) continue;
+        const std::filesystem::path Dir = std::filesystem::path(File).parent_path();
+        size_t Here = 0;
+        for (auto& J : Root["materials"])
+        {
+            if (!J.is_object() || !J.contains("metalness") || !J["metalness"].is_object()) continue;
+            const auto& M = J["metalness"];
+            const std::string Albedo = J.contains("albedo") && J["albedo"].is_object() ? J["albedo"].value("path", std::string()) : std::string();
+            if (ReflectanceAlpha(M.value("encoding", std::string()) == "reflectance_linear", M.value("path", std::string()),
+                                 M.value("channel", std::string()) == "a" ? 3 : 0, Albedo, Dir) != 0)
+                continue;
+            J.erase("metalness");
+            if (!J.contains("specular")) J["metalness_value"] = Rounded(0.0f);
+            Here++;
+        }
+        if (Here == 0) continue;
+        std::ofstream Out(File, std::ios::binary | std::ios::trunc);
+        if (Out << Root.dump(1, '\t', false, nlohmann::json::error_handler_t::replace)) Changed += Here;
+    }
+    return Changed;
+}
+
+bool WriteSidecar(const std::string& Path, const Sidecar& Described)
+{
+    Sidecar Copy;
+    bool Unknown = false;
+    const Sidecar& S = WithColourAlpha(Described, Path, Copy, &Unknown);
+    if (Unknown)
+    {
+        std::lock_guard<std::mutex> G(UnsettledLock);
+        Unsettled.insert(Path);
+    }
     const std::string Text = SidecarText(S);
     // claimed before it exists; read first only when it may be there: already those bytes, not rewritten
     if (ExportWriters::Claim(Path) && FileHolds(Path, Text)) return true;
@@ -482,6 +625,7 @@ std::string SidecarText(const Sidecar& S)
         if (!D.Normal.Empty())
         {
             J["normal"]["encoding"] = NormalEncodingName(D.NormalEnc);
+            if (D.NormalEnc == NormalEncoding::Slope) J["normal"]["slope"] = SlopeJson(D.Slope);
             if (D.NormalFlipY) J["normal"]["flip_y"] = true;
         }
         PutMap(J, "roughness", D.Roughness, true);
@@ -494,6 +638,7 @@ std::string SidecarText(const Sidecar& S)
             J["specular"]["legacy"] = true;
             J["specular"]["scale"] = Rounded(D.SpecularScale);
         }
+        if (!D.Specular.Empty() && D.SpecularGamma > 0.0f) J["specular"]["gamma"] = Rounded(D.SpecularGamma);
         if (!D.Specular.Empty() && D.SpecularMask)
         {
             J["specular"]["mask"] = true;
@@ -612,7 +757,9 @@ bool ReadSidecar(const std::string& Path, Sidecar& S)
             if (J.contains("normal"))
             {
                 const std::string E = J["normal"].value("encoding", std::string("xy"));
-                D.NormalEnc = E == "ag" ? NormalEncoding::AG : E == "xyz" ? NormalEncoding::XYZ : E == "oct" ? NormalEncoding::Oct : NormalEncoding::XY;
+                D.NormalEnc = E == "ag" ? NormalEncoding::AG : E == "xyz" ? NormalEncoding::XYZ : E == "oct" ? NormalEncoding::Oct
+                            : E == "slope" ? NormalEncoding::Slope : NormalEncoding::XY;
+                if (J["normal"].contains("slope") && J["normal"]["slope"].is_object()) SlopeFromJson(J["normal"]["slope"], D.Slope);
                 D.NormalFlipY = J["normal"].value("flip_y", false);
             }
             GetMap(J, "roughness", D.Roughness);
@@ -628,6 +775,7 @@ bool ReadSidecar(const std::string& Path, Sidecar& S)
             {
                 D.LegacySpecular = J["specular"].value("legacy", false);
                 D.SpecularScale = J["specular"].value("scale", 1.0f);
+                D.SpecularGamma = J["specular"].value("gamma", 0.0f);
                 D.SpecularMask = J["specular"].value("mask", false);
                 GetFloats(J["specular"], "tint", D.SpecularTint, 3);
             }

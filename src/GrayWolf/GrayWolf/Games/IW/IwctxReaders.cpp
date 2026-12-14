@@ -598,7 +598,9 @@ std::unique_ptr<XAnim_t> IwctxReaders::ReadXAnim(const CoDAnim_t* Animation, con
         // a record: {u16 name, u16 parameter offset, f32 time 0..1, u32, u16, u8 flags, u8 parameter size}. A
         // one-shot sound (flags & 4, "AudioOneShot") names its alias by parameter: the k-th (offset / size) of
         // the names no record points at, in the list's order (Black Ops 7, 2026-12-13: all 24 reloads of the
-        // hawk, 13 one-shots for 13 such names in its reload_empty). Written AudioOneShot@<alias>
+        // hawk, 13 one-shots for 13 such names in its reload_empty). Written AudioOneShot@<alias>. Other
+        // events with flags & 4 (AttachLightAtBone, Exposure, WorldEventActivate: Modern Warfare 4's
+        // tumen exfil) carry several parameters whose offset / size is a slot of no list known: unsuffixed
         struct Head { uint16_t Index; float Time; int32_t Param; };
         std::vector<Head> Heads[2];
         for (size_t K = 0; K < 2 && K < Parts.size(); K++)
@@ -646,7 +648,7 @@ std::unique_ptr<XAnim_t> IwctxReaders::ReadXAnim(const CoDAnim_t* Animation, con
             // yields it last, at no time the animation reaches; it is left out
             if (!(R.Time >= 0.0f && R.Time <= 1.0f)) continue;
             std::string Note = Name(R.Index);
-            if (R.Param >= 0 && (size_t)R.Param < Unnamed.size()) Note += "@" + Name(Unnamed[R.Param]);
+            if (R.Param >= 0 && (size_t)R.Param < Unnamed.size() && Note == "AudioOneShot") Note += "@" + Name(Unnamed[R.Param]);
             Anim->Reader->Notetracks.emplace_back(std::move(Note), (size_t)std::lround(R.Time * (float)Anim->FrameCount));
         }
     }

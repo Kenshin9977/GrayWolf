@@ -1,0 +1,27 @@
+name: Feature request
+description: A game, asset kind, format or option GrayWolf doesn't have yet
+labels: ["enhancement"]
+body:
+  - type: input
+    id: game
+    attributes:
+      label: Game(s)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you'd like
+      description: What should be exported or added, and in which format.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What it's for
+      description: Your use case (Blender, Mod Tools port, a game engine...). It helps choose how the data is written.
+  - type: textarea
+    id: found
+    attributes:
+      label: Anything you found already
+      description: Offsets, file names, shader code, other tools that read it.

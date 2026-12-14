@@ -1396,6 +1396,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
 
     // the files the image kind wrote, then the scene in every enabled format (MapSceneExport.h)
     if (!Scene.Sky.Image.empty()) Scene.Sky.Image = Renamed[Scene.Sky.Image];
+    for (auto& Probe : Scene.Probes) Probe.Image = Renamed[Probe.Image];
     const std::string Ext = Textures(C).Extension;
     const std::filesystem::path ImageDir = C.KindDir(Kind::Image);
     const auto FileOf = [&](const std::string& Name) { return (ImageDir / (ExportNaming::SafeFileName(Name) + Ext)).string(); };

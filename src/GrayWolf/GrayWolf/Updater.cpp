@@ -13,6 +13,7 @@
 #include <winhttp.h>
 #include <tlhelp32.h>
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <format>
@@ -461,6 +462,185 @@ namespace
         return MoveReplace(Tmp, Path, 4);
     }
 
+    // ---- the app's apply (ApplyStaged), and what a start does with one left unfinished
+    // In <AppDir>\.update: the helper's lock (an exclusive handle it holds from its start to its
+    // end; the system closes it when the helper is killed), its journal (written before the first
+    // entry moves, marked done once every entry is compared with the stage, removed last), the
+    // entries it set aside (backup) and the ones a rollback could not delete (discard: a running
+    // GrayWolf.exe can be renamed, not deleted).
+    constexpr const wchar_t* ApplyLockName = L"apply.lock";
+    constexpr const wchar_t* JournalName = L"apply.journal";
+    constexpr const char* JournalHead = "graywolf-apply 1";
+
+    // the lock had (waited for up to WaitMs while another holds it); closed when it goes
+    struct ApplyLock
+    {
+        HANDLE H = nullptr;
+        ApplyLock(const fs::path& Root, DWORD WaitMs)
+        {
+            std::error_code Ec;
+            fs::create_directories(Root, Ec);
+            for (DWORD Waited = 0;; Waited += 250)
+            {
+                const HANDLE Got = CreateFileW((Root / ApplyLockName).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                               FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (Got != INVALID_HANDLE_VALUE)
+                {
+                    H = Got;
+                    return;
+                }
+                if (Waited >= WaitMs) return;
+                Sleep(250);
+            }
+        }
+        ~ApplyLock() { Release(); }
+        void Release()
+        {
+            if (H) CloseHandle(H);
+            H = nullptr;
+        }
+        ApplyLock(const ApplyLock&) = delete;
+        ApplyLock& operator=(const ApplyLock&) = delete;
+    };
+
+    // an entry of the apply: its name, and whether the folder had one before (set aside first)
+    struct ApplyEntry
+    {
+        fs::path Name;
+        bool Existed = false;
+    };
+
+    std::string JournalText(const fs::path& Stage, const std::vector<ApplyEntry>& Entries, bool Done)
+    {
+        std::string Text = std::string(JournalHead) + "\nstage " + U8(Stage) + "\n";
+        for (const auto& E : Entries) Text += "entry " + U8(E.Name) + "\t" + (E.Existed ? "old" : "new") + "\n";
+        return Text + (Done ? "done\n" : "");
+    }
+
+    bool ReadJournal(const fs::path& File, fs::path& Stage, std::vector<ApplyEntry>& Entries, bool& Done)
+    {
+        std::ifstream In(File, std::ios::binary);
+        std::string Line;
+        if (!In || !std::getline(In, Line) || Line != JournalHead) return false;
+        Done = false;
+        while (std::getline(In, Line))
+        {
+            if (Line.starts_with("stage ")) Stage = P(Line.substr(6));
+            else if (Line == "done") Done = true;
+            else if (Line.starts_with("entry "))
+            {
+                const size_t Tab = Line.rfind('\t');
+                if (Tab == std::string::npos || Tab < 6) return false;
+                Entries.push_back({ P(Line.substr(6, Tab - 6)), Line.substr(Tab + 1) == "old" });
+            }
+        }
+        return !Stage.empty() && !Entries.empty();
+    }
+
+    // whether Dst holds what Src holds: a file of the same size; a folder with the same files,
+    // each of the same size
+    bool SameAs(const fs::path& Src, const fs::path& Dst)
+    {
+        std::error_code Ec;
+        if (!fs::is_directory(Src, Ec))
+        {
+            const auto A = fs::file_size(Src, Ec);
+            if (Ec || !fs::is_regular_file(Dst, Ec)) return false;
+            const auto B = fs::file_size(Dst, Ec);
+            return !Ec && A == B;
+        }
+        if (!fs::is_directory(Dst, Ec)) return false;
+        auto A = ListFiles(Src), B = ListFiles(Dst);
+        std::sort(A.begin(), A.end());
+        std::sort(B.begin(), B.end());
+        if (A != B) return false;
+        for (const auto& Rel : A)
+        {
+            const auto X = fs::file_size(Src / P(Rel), Ec);
+            if (Ec) return false;
+            const auto Y = fs::file_size(Dst / P(Rel), Ec);
+            if (Ec || X != Y) return false;
+        }
+        return true;
+    }
+
+    // The folder put back as it was before the apply, every step checked: each entry set aside
+    // moved back (what was placed in its stead removed first, or moved to discard when it does not
+    // go: a running GrayWolf.exe), each entry the folder did not have removed. The backup removed
+    // only when every entry is back; false (Error says what) leaves it, for the next start.
+    bool RollBack(const fs::path& Target, const std::vector<ApplyEntry>& Entries, std::string& Error)
+    {
+        const fs::path Root = Target / ".update", Backup = Root / "backup", Discard = Root / "discard";
+        bool Ok = true;
+        const auto Fail = [&](const std::string& Why) {
+            Error += (Error.empty() ? "" : "; ") + Why;
+            Ok = false;
+        };
+        for (const auto& E : Entries)
+        {
+            const fs::path Dst = Target / E.Name, Kept = Backup / E.Name;
+            std::error_code Ec;
+            const bool HaveKept = fs::exists(Kept, Ec) || IsLink(Kept);
+            if (E.Existed && !HaveKept) continue;   // never set aside: the folder's is the one of before
+            if (IsLink(Dst)) continue;              // (a dev folder's link: never placed by an apply)
+            if (fs::exists(Dst, Ec))
+            {
+                fs::remove_all(Dst, Ec);
+                if (fs::exists(Dst, Ec))
+                {
+                    fs::create_directories(Discard, Ec);
+                    const fs::path Away = Discard / fs::path(E.Name).concat(L"." + std::to_wstring(GetTickCount64()));
+                    if (!MoveReplace(Dst, Away, 20)) Fail(std::format("cannot remove the new {} ({})", U8(E.Name), GetLastError()));
+                }
+            }
+            if (HaveKept && !fs::exists(Dst, Ec) && !MoveReplace(Kept, Dst, 20))
+                Fail(std::format("cannot put {} back ({})", U8(E.Name), GetLastError()));
+        }
+        // looked at again: each entry of before in place and out of the backup, each new one gone
+        for (const auto& E : Entries)
+        {
+            std::error_code Ec;
+            const bool Here = fs::exists(Target / E.Name, Ec) || IsLink(Target / E.Name);
+            const bool StillKept = fs::exists(Backup / E.Name, Ec);
+            if (E.Existed && (!Here || StillKept)) Fail(U8(E.Name) + " is not back");
+            if (!E.Existed && Here) Fail(U8(E.Name) + " (new) is still there");
+        }
+        if (Ok) RemoveOwnDir(Backup);
+        return Ok;
+    }
+
+    // An apply whose helper stopped (its journal left, its lock free: the caller holds it): one
+    // marked done has its backup and stage removed; another is rolled back. False (Why) when it
+    // could not be: everything kept for the next try. What was done in Did.
+    bool RecoverApply(const fs::path& Target, std::string& Did, std::string& Why)
+    {
+        const fs::path Root = Target / ".update", File = Root / JournalName;
+        std::error_code Ec;
+        if (!fs::exists(File, Ec)) return true;
+        fs::path Stage;
+        std::vector<ApplyEntry> Entries;
+        bool Done = false;
+        if (!ReadJournal(File, Stage, Entries, Done))
+        {
+            Why = "its journal " + U8(File) + " cannot be read";
+            return false;
+        }
+        if (Done)
+        {
+            RemoveOwnDir(Root / "backup");
+            // (only a stage of this folder's)
+            if (Stage.parent_path().lexically_normal() == Root.lexically_normal()) RemoveOwnDir(Stage);
+            Did = "finished (the new version was in place)";
+        }
+        else
+        {
+            if (!RollBack(Target, Entries, Why)) return false;
+            Did = "rolled back (the previous version put back)";
+        }
+        fs::remove(File, Ec);
+        return !fs::exists(File, Ec);
+    }
+
     // A per-user install (tools/installer/GrayWolf.iss, AppId GrayWolf) shows its version in Windows'
     // installed apps: once the updater has replaced that install's files, that line follows.
     bool UpdateUninstallEntry(const fs::path& Target, const std::string& Version)
@@ -826,12 +1006,22 @@ bool LaunchApply(const Config& C, const std::string& StageDir, bool Relaunch, st
 
 int ApplyStaged(const std::string& StageDir, const std::string& TargetDir, uint32_t WaitPid, bool Relaunch, std::string& Report)
 {
-    const fs::path Stage = P(StageDir), Target = P(TargetDir);
+    fs::path Stage = P(StageDir).lexically_normal();
+    if (!Stage.has_filename()) Stage = Stage.parent_path();
+    const fs::path Target = P(TargetDir), Root = Target / ".update", Journal = Root / JournalName;
     std::error_code Ec;
     if (!fs::exists(Stage / "GrayWolf.exe", Ec) || !fs::exists(Stage / ".verified", Ec))
     {
         Report += "result=error\nreason=not a verified update folder\n";
         return 2;
+    }
+    // held to the end (a GrayWolf starting meanwhile leaves .update alone); a start recovering an
+    // earlier apply holds it a moment
+    ApplyLock Lock(Root, 60000);
+    if (!Lock.H)
+    {
+        Report += "result=error\nreason=another update is being applied (" + U8(Root / ApplyLockName) + " is held)\n";
+        return 3;
     }
     if (WaitPid)
     {
@@ -860,57 +1050,98 @@ int ApplyStaged(const std::string& StageDir, const std::string& TargetDir, uint3
         Sleep(1000);
     }
 
+    // an earlier apply left unfinished (its helper stopped, no start since): finished or undone first
+    {
+        std::string Did, Why;
+        if (!RecoverApply(Target, Did, Why))
+        {
+            Report += "result=error\nreason=an earlier update left unfinished cannot be undone: " + Why + "\nrolled_back=no\n";
+            return 5;
+        }
+        if (!Did.empty()) Report += "earlier_apply=" + Did + "\n";
+        if (!fs::exists(Stage / "GrayWolf.exe", Ec))
+        {
+            Report += "result=error\nreason=the update folder is gone (applied already)\n";
+            return 2;
+        }
+    }
+
     // Top-level folders (zonekit\) are replaced whole, top-level files one by one; the user's data
     // (package_index\, settings, logs) is never in the archive's set and is never touched.
-    const fs::path Backup = Target / ".update" / "backup";
+    const fs::path Backup = Root / "backup";
     RemoveOwnDir(Backup);
+    if (fs::exists(Backup, Ec))
+    {
+        Report += "result=error\nreason=" + U8(Backup) + " cannot be emptied (a GrayWolf running from it?): nothing changed\n";
+        return 3;
+    }
     fs::create_directories(Backup, Ec);
-    std::vector<fs::path> Entries;
+    std::vector<ApplyEntry> Entries;
     for (auto It = fs::directory_iterator(Stage, Ec); !Ec && It != fs::directory_iterator(); It.increment(Ec))
     {
         const std::wstring Name = It->path().filename().wstring();
         if (Name == L".verified" || _wcsicmp(Name.c_str(), L"package_index") == 0 || _wcsicmp(Name.c_str(), L"graywolf.json") == 0 ||
             _wcsicmp(Name.c_str(), L".update") == 0)
             continue;
-        Entries.push_back(It->path().filename());
+        std::error_code E2;
+        Entries.push_back({ It->path().filename(), fs::exists(Target / It->path().filename(), E2) || IsLink(Target / It->path().filename()) });
     }
-    std::vector<fs::path> Aside, Placed;
+    // the journal before the first entry moves: a start after a stop finds what to undo
+    if (!WriteFileAtomic(Journal, JournalText(Stage, Entries, false)))
+    {
+        RemoveOwnDir(Backup);
+        Report += "result=error\nreason=cannot write " + U8(Journal) + ": nothing changed\n";
+        return 4;
+    }
     bool Ok = true;
     std::string Error;
-    for (const auto& Name : Entries)
+    for (const auto& E : Entries)
     {
+        const fs::path& Name = E.Name;
         const fs::path Dst = Target / Name;
-        if (fs::exists(Dst, Ec))
+        if (fs::exists(Dst, Ec) || IsLink(Dst))
         {
             if (!MoveReplace(Dst, Backup / Name, 20)) { Error = std::format("cannot set aside {} ({})", U8(Name), GetLastError()); Ok = false; break; }
-            Aside.push_back(Name);
         }
-        Placed.push_back(Name);
         if (fs::is_directory(Stage / Name, Ec))
             fs::copy(Stage / Name, Dst, fs::copy_options::recursive | fs::copy_options::overwrite_existing, Ec);
         else
             fs::copy_file(Stage / Name, Dst, fs::copy_options::overwrite_existing, Ec);
         if (Ec) { Error = std::format("cannot copy {}: {}", U8(Name), Ec.message()); Ok = false; break; }
     }
+    // every entry as the stage has it, then the journal marked done (from here a stop finishes)
+    for (size_t I = 0; Ok && I < Entries.size(); I++)
+        if (!SameAs(Stage / Entries[I].Name, Target / Entries[I].Name))
+        {
+            Error = U8(Entries[I].Name) + " differs from the update after its copy";
+            Ok = false;
+        }
+    if (Ok && !WriteFileAtomic(Journal, JournalText(Stage, Entries, true)))
+    {
+        Error = "cannot write " + U8(Journal);
+        Ok = false;
+    }
     if (!Ok)
     {
-        for (const auto& Name : Placed)
+        std::string Why;
+        if (!RollBack(Target, Entries, Why))
         {
-            std::error_code E2;
-            if (IsLink(Target / Name)) continue;
-            fs::remove_all(Target / Name, E2);
+            // the backup and the journal kept: the next start (or apply) finishes the rollback
+            Report += std::format("result=error\nreason={}\nrolled_back=no\nrollback_error={}\n", Error, Why);
+            return 5;
         }
-        for (const auto& Name : Aside) MoveReplace(Backup / Name, Target / Name, 20);
-        RemoveOwnDir(Backup);
+        fs::remove(Journal, Ec);
         Report += std::format("result=error\nreason={}\nrolled_back=yes\n", Error);
         return 4;
     }
     RemoveOwnDir(Backup);
     RemoveOwnDir(Stage);
+    fs::remove(Journal, Ec);
     Report += std::format("result=ok\nreplaced={}\n", Entries.size());
     // the stage folder is stage-<version>
     const std::string StageName = U8((Stage.has_filename() ? Stage : Stage.parent_path()).filename());
     if (StageName.starts_with("stage-") && UpdateUninstallEntry(Target, StageName.substr(6))) Report += "uninstall_entry=updated\n";
+    Lock.Release();   // (done: the GrayWolf started below may clean up)
     if (Relaunch)
     {
         const std::wstring Exe = (Target / "GrayWolf.exe").wstring();
@@ -935,8 +1166,24 @@ void CleanupLeftovers(const std::string& AppDir)
     const fs::path Root = P(AppDir) / ".update";
     std::error_code Ec;
     if (!fs::exists(Root, Ec) || IsLink(Root)) return;
+    // an apply running (its helper holds the lock to its end): nothing touched
+    const ApplyLock Lock(Root, 0);
+    if (!Lock.H)
+    {
+        AppLog::Log().info("updates: an update is being applied, .update left as it is");
+        return;
+    }
+    // one whose helper stopped: finished or undone, the stages kept (the update can be tried again)
+    if (fs::exists(Root / JournalName, Ec))
+    {
+        std::string Did, Why;
+        if (RecoverApply(P(AppDir), Did, Why)) AppLog::Log().warn("updates: an update left unfinished (its helper stopped) was {}", Did);
+        else AppLog::Log().error("updates: an update left unfinished cannot be undone, kept for the next start: {}", Why);
+        return;
+    }
     RemoveOwnDir(Root / "apply");
     RemoveOwnDir(Root / "backup");
+    RemoveOwnDir(Root / "discard");
     // stages of a version this exe already is (or is past)
     const std::string Mine = AppVersion();
     for (auto It = fs::directory_iterator(Root, Ec); !Ec && It != fs::directory_iterator(); It.increment(Ec))
@@ -996,6 +1243,8 @@ void Start(bool Startup)
     if (Startup && (SettingsManager::GetSetting("auto_update", "true") != "true" || !Env("GRAYWOLF_NO_UPDATE").empty()))
     {
         AppLog::Log().info("updates: startup check off");
+        // (an apply whose helper stopped is still finished or undone: local, no network)
+        Launch([] { CleanupLeftovers(FromSettings().AppDir); });
         return;
     }
     Launch([] {

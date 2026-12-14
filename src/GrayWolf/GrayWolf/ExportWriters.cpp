@@ -201,6 +201,7 @@ namespace
         if (Format == "DDS" && Dds.DataBuffer && Dds.DataSize &&
             Holds(Path, reinterpret_cast<const uint8_t*>(Dds.DataBuffer), Dds.DataSize))
         {
+            NoteImageAlpha(Path, Dds);
             Times().Unchanged++;
             return true;
         }
@@ -237,9 +238,80 @@ std::string ImageExtension(const std::string& Format)
     return ".png";
 }
 
+int DdsAlpha(const uint8_t* D, size_t Size)
+{
+    // "DDS ", DDS_HEADER (124 bytes: its pixel format at 76: flags 80, FourCC 84, alpha mask 104),
+    // DDS_HEADER_DXT10 (DXGI format at 128) when the FourCC is "DX10"
+    if (D == nullptr || Size < 128 || std::memcmp(D, "DDS ", 4) != 0) return -1;
+    uint32_t Flags = 0, AlphaMask = 0;
+    std::memcpy(&Flags, D + 80, 4);
+    std::memcpy(&AlphaMask, D + 104, 4);
+    const auto FourCC = [&](const char* C) { return std::memcmp(D + 84, C, 4) == 0; };
+    if ((Flags & 0x4) == 0) return (Flags & 0x1) != 0 || AlphaMask != 0 ? 1 : 0;   // DDPF_ALPHAPIXELS
+    if (FourCC("DX10"))
+    {
+        if (Size < 148) return -1;
+        uint32_t F = 0;
+        std::memcpy(&F, D + 128, 4);
+        // R32G32B32A32, R16G16B16A16, R10G10B10A2, R8G8B8A8, A8, BC2, BC3, B5G5R5A1, B8G8R8A8,
+        // R10G10B10_XR_BIAS_A2, BC7, B4G4R4A4 (BC1's one-bit alpha the games' colour maps do not use)
+        return (F >= 1 && F <= 4) || (F >= 9 && F <= 14) || (F >= 23 && F <= 25) || (F >= 27 && F <= 32) || F == 65 ||
+               (F >= 73 && F <= 78) || (F >= 86 && F <= 87) || (F >= 89 && F <= 91) || (F >= 97 && F <= 99) || F == 115 ? 1 : 0;
+    }
+    if (FourCC("DXT2") || FourCC("DXT3") || FourCC("DXT4") || FourCC("DXT5")) return 1;
+    if (FourCC("DXT1") || FourCC("ATI1") || FourCC("ATI2") || FourCC("BC4U") || FourCC("BC4S") || FourCC("BC5U") || FourCC("BC5S")) return 0;
+    uint32_t Code = 0;
+    std::memcpy(&Code, D + 84, 4);
+    // D3DFMT codes: A16B16G16R16 36, Q16W16V16U16 110, A16B16G16R16F 113, A32B32G32R32F 116; R16F
+    // 111, G16R16F 112, R32F 114, G32R32F 115 without
+    return Code == 36 || Code == 110 || Code == 113 || Code == 116 ? 1 : Code >= 111 && Code <= 115 ? 0 : -1;
+}
+
+namespace
+{
+    std::mutex ImageAlphaLock;
+    std::unordered_map<std::string, int>& ImageAlphas()
+    {
+        static std::unordered_map<std::string, int> All;
+        return All;
+    }
+    std::string AlphaKey(const std::string& Path)
+    {
+        return ExportNaming::Lower(std::filesystem::path(Path).stem().string());
+    }
+}
+
+void NoteImageAlpha(const std::string& Path, int Alpha)
+{
+    if (Alpha < 0) return;
+    std::lock_guard<std::mutex> G(ImageAlphaLock);
+    ImageAlphas()[AlphaKey(Path)] = Alpha;
+}
+
+void NoteImageAlpha(const std::string& Path, const XImageDDS& Dds)
+{
+    NoteImageAlpha(Path, DdsAlpha(reinterpret_cast<const uint8_t*>(Dds.DataBuffer), Dds.DataSize));
+}
+
+int ImageAlpha(const std::string& Path)
+{
+    {
+        std::lock_guard<std::mutex> G(ImageAlphaLock);
+        const auto It = ImageAlphas().find(AlphaKey(Path));
+        if (It != ImageAlphas().end()) return It->second;
+    }
+    // an image an earlier run wrote (kept, or found up to date): a DDS says it in its header
+    if (ExportNaming::Lower(std::filesystem::path(Path).extension().string()) != ".dds") return -1;
+    std::ifstream In(std::filesystem::path(Path), std::ios::binary);
+    uint8_t Head[148] = {};
+    In.read(reinterpret_cast<char*>(Head), sizeof(Head));
+    return DdsAlpha(Head, (size_t)In.gcount());
+}
+
 bool WriteImage(const XImageDDS& Dds, const std::string& Path, const std::string& Format)
 {
     if (!Dds.DataBuffer || !Dds.DataSize) return false;
+    NoteImageAlpha(Path, Dds);
     if (Format == "DDS")
     {
         std::ofstream F(Path, std::ios::binary);
@@ -252,6 +324,24 @@ bool WriteImage(const XImageDDS& Dds, const std::string& Path, const std::string
     return Image::ConvertImageMemory(Dds.DataBuffer, Dds.DataSize, ImageFormat::DDS_WithHeader, Path,
                                      Format == "TGA" ? ImageFormat::Standard_TGA : ImageFormat::Standard_PNG,
                                      Dds.ImagePatchType, BuiltIn ? 4 : 0);
+}
+
+bool WritePixels(const void* Pixels, uint32_t W, uint32_t H, bool Float, const std::string& Path, const std::string& Format)
+{
+    if (!Pixels || W == 0 || H == 0) return false;
+    const size_t Row = (size_t)W * (Float ? 16 : 4);
+    if (Float)
+    {
+        DirectX::Image I{ W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, Row, Row * H, static_cast<uint8_t*>(const_cast<void*>(Pixels)) };
+        return SUCCEEDED(DirectX::SaveToHDRFile(I, Strings::ToUnicodeString(Path).c_str()));
+    }
+    XImageDDS Dds;
+    uint32_t Header = 0;
+    Dds.DataBuffer = new int8_t[Image::GetMaximumDDSHeaderSize() + Row * H];
+    Image::WriteDDSHeaderToStream(Dds.DataBuffer, W, H, 1, ImageFormat::DDS_Standard_R8G8B8A8, Header);
+    std::memcpy(Dds.DataBuffer + Header, Pixels, Row * H);
+    Dds.DataSize = (uint32_t)(Header + Row * H);
+    return WriteImage(Dds, Path, Format);
 }
 
 struct WorkerPool::State
@@ -448,6 +538,7 @@ ImageSinkStats ImageSink::Finish(const std::function<std::unique_ptr<XImageDDS>(
         DeleteFileW(W.c_str());
         if (CreateHardLinkW(W.c_str(), Strings::ToUnicodeString(Target).c_str(), nullptr))
         {
+            NoteImageAlpha(LinkPath, ImageAlpha(Target));
             St->Stats.Written++;
             St->Stats.Linked++;
             continue;

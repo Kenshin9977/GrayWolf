@@ -24,6 +24,21 @@ if PROPS not in ("fast", "objects", "collection"):
     print("GrayWolf: PROPS = %r unknown, \"fast\" used" % PROPS)
     PROPS = "fast"
 INSTANCES = {"fast": "geometry_nodes"}.get(PROPS, PROPS)
+# the map's baked light shown as each material's emission (the material's colour times the light),
+# the sun lamp (SUN) adding its direct light and shadows on top:
+# - Black Ops III (map_lighting): the world's BakedLight colour attribute and the models' baked_*
+#   properties, scaled by BAKED_LIGHT_SCALE (by default 1 / the world's median light);
+# - Black Ops II (lightmaps): every world surface's lightmap UV ("Lightmap" UV map) and lightmap
+#   (the attribute graywolf_lightmap, its index + 1, 0 none), lit as the game decodes it (ambient +
+#   highlight * max(dot(direction, N), 0)) times LIGHTMAP_EXPOSURE.
+# False (or -- ... --baked-light off): the data is kept but not wired.
+BAKED_LIGHT = globals().get("BAKED_LIGHT", True)
+if "--baked-light" in _ARGS[:-1]:
+    BAKED_LIGHT = _ARGS[_ARGS.index("--baked-light") + 1] not in ("off", "0", "false")
+LIGHTMAP_EXPOSURE = float(globals().get("LIGHTMAP_EXPOSURE", 1.0))
+# the sun lamp's strength (W/m2) and colour (SUN_COLOR, linear RGB, written when not white), when the
+# map gives its sun (SUN): its direct light and shadows, which the baked light leaves out. 0: no sun lamp
+SUN_STRENGTH = float(globals().get("SUN_STRENGTH", 3.0))
 from urllib.parse import unquote
 from mathutils import Matrix, Vector
 
@@ -69,6 +84,9 @@ def gl_matrix(m):
 # glTF is Y up in metres, the game Z up in inches: the scene root converts. Blender is Z up, so
 # the whole conversion is a uniform scale (baked into the vertices and placements).
 nodes = DOC.get("nodes", [])
+# map_lighting: what the scene's extras say of its baked light (none: the map has none)
+BAKED = (DOC.get("scenes") or [{}])[DOC.get("scene", 0)].get("extras", {}).get("baked_light")
+BAKED_FACES = ("baked_px", "baked_nx", "baked_py", "baked_ny", "baked_pz", "baked_nz")
 root = next((n for n in nodes if "children" in n and n.get("name") == "cod_to_gltf"), None)
 Y_UP_TO_Z_UP = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
 TO_BLENDER = Y_UP_TO_Z_UP @ (gl_matrix(root["matrix"]) if root and "matrix" in root else Matrix.Identity(4))
@@ -173,12 +191,12 @@ def is_decal(index):
 
 # ---- meshes: a glTF mesh read as arrays (every primitive, its triangles numbering their glTF
 # material), then one Blender mesh with a material slot per material used
-ARRAYS = ("pos", "nrm", "uv", "col", "wts")
+ARRAYS = ("pos", "nrm", "uv", "col", "wts", "lgt", "lmuv", "lm")
 
 
 def gather(index):
     src = DOC["meshes"][index]
-    pos, nrm, uv, col, wts, idx, tmat, lift = [], [], [], [], [], [], [], []
+    pos, nrm, uv, col, wts, lgt, lmuv, lm, idx, tmat, lift = [], [], [], [], [], [], [], [], [], [], []
     base = 0
     for p in src["primitives"]:
         a = p["attributes"]
@@ -189,6 +207,12 @@ def gather(index):
         col.append(accessor(a["COLOR_0"]) if "COLOR_0" in a else np.full((len(P), 4), 255, np.uint8))
         # a layered material's blend weights (G the second layer's, B the third's, A the fourth's)
         wts.append(accessor(a["_LAYER_WEIGHTS"]) if "_LAYER_WEIGHTS" in a else np.full((len(P), 4), 255, np.uint8))
+        # the level's baked light (map_lighting), linear RGB
+        lgt.append(accessor(a["_BAKED_LIGHT"]) if "_BAKED_LIGHT" in a else np.zeros((len(P), 3), np.float32))
+        # a baked lightmap's UV and its number + 1 (0: none)
+        lit = "_LIGHTMAP_UV" in a and "lightmap" in p.get("extras", {})
+        lmuv.append(accessor(a["_LIGHTMAP_UV"]) if lit else np.zeros((len(P), 2), np.float32))
+        lm.append(np.full(len(P), p["extras"]["lightmap"] + 1 if lit else 0, np.int32))
         I = accessor(p["indices"]).astype(np.int32) + base
         idx.append(I)
         m = p.get("material", -1)
@@ -197,7 +221,8 @@ def gather(index):
         base += len(P)
     g = {"pos": np.concatenate(pos).astype(np.float32) * np.float32(SCALE),
          "nrm": np.concatenate(nrm).astype(np.float32), "uv": np.concatenate(uv),
-         "col": np.concatenate(col), "wts": np.concatenate(wts)}
+         "col": np.concatenate(col), "wts": np.concatenate(wts), "lgt": np.concatenate(lgt).astype(np.float32),
+         "lmuv": np.concatenate(lmuv), "lm": np.concatenate(lm)}
     lift = np.concatenate(lift)
     if lift.any():
         g["pos"] = g["pos"] + g["nrm"] * lift[:, None]
@@ -242,6 +267,12 @@ def make_mesh(name, g, origin=None):
     uvs = g["uv"][idx]
     uvs[:, 1] = 1.0 - uvs[:, 1]
     me.uv_layers.new(name="UVMap").uv.foreach_set("vector", uvs.astype(np.float32).ravel())
+    if (g["lm"] > 0).any():
+        lmuvs = g["lmuv"][idx]
+        lmuvs[:, 1] = 1.0 - lmuvs[:, 1]
+        me.uv_layers.new(name="Lightmap").uv.foreach_set("vector", lmuvs.astype(np.float32).ravel())
+        me.uv_layers.active_index = 0
+        me.attributes.new("graywolf_lightmap", "INT", "POINT").data.foreach_set("value", g["lm"].astype(np.int32))
     c = g["col"]
     if (c != 255).any():
         me.color_attributes.new("Col", "BYTE_COLOR", "POINT").data.foreach_set(
@@ -250,6 +281,10 @@ def make_mesh(name, g, origin=None):
     if (w != 255).any():
         me.color_attributes.new("LayerWeights", "BYTE_COLOR", "POINT").data.foreach_set(
             "color_srgb", (w.astype(np.float32) / 255.0).ravel())   # the bytes as they are
+    L = g["lgt"]
+    if L.any():
+        me.color_attributes.new("BakedLight", "FLOAT_COLOR", "POINT").data.foreach_set(
+            "color", np.concatenate([L, np.ones((len(L), 1), np.float32)], axis=1).ravel())
     for m in mats:
         me.materials.append(material(int(m)))
     me.validate(clean_customdata=False)   # duplicate faces and the like
@@ -318,6 +353,20 @@ def sky_surface(index):
 LIGHTS = DOC.get("extensions", {}).get("KHR_lights_punctual", {}).get("lights", [])
 counts = {"objects": 0, "instances": 0, "empties": 0, "lights": 0, "cells": 0, "world": 0}
 GN_POINTS = {}   # the props' placements by mesh ("fast" and "objects")
+GN_CUBES = {}    # their baked light (map_lighting), 18 floats each (zeros: none)
+
+
+def cube_of(n):
+    c = n.get("extras", {}).get("baked_light_cube")
+    return c if c and len(c) == 18 else None
+
+
+def set_cube(ob, n):
+    """a placed model's baked light (an ambient cube: +X, -X, +Y, -Y, +Z, -Z) as its properties"""
+    c = cube_of(n)
+    if c:
+        for k, f in enumerate(BAKED_FACES):
+            ob[f] = c[k * 3:k * 3 + 3]
 OBJ_NAMES = {}   # their node names ("objects")
 WORLD = []   # the world surfaces (models placed once, at the origin), split by map cell below
 GROUP_COLS, HIDDEN_COLS = [], []   # a collection per group node (a scriptable, its states); those drawn hidden
@@ -373,6 +422,7 @@ for i in content:
     m = placement(n)
     if "mesh" in n and INSTANCES in ("geometry_nodes", "objects") and users[n["mesh"]] > 1:
         GN_POINTS.setdefault(n["mesh"], []).append(m)
+        GN_CUBES.setdefault(n["mesh"], []).append(cube_of(n) or [0.0] * 18)
         if INSTANCES == "objects":
             OBJ_NAMES.setdefault(n["mesh"], []).append(name)
         continue
@@ -381,6 +431,7 @@ for i in content:
         ob.instance_type = "COLLECTION"
         ob.instance_collection = proto(n["mesh"])
         ob.empty_display_size = 0.25
+        set_cube(ob, n)
         placed_col.objects.link(ob)
         counts["instances"] += 1
     elif "mesh" in n:
@@ -392,6 +443,7 @@ for i in content:
         ob = bpy.data.objects.new(name if world else mesh(n["mesh"]).name, mesh(n["mesh"]))
         if not world:
             ob["placement"] = name
+            set_cube(ob, n)
         elif sky_surface(n["mesh"]):
             ob.hide_select = True   # a sky dome over the map: any box selection would take it
         (world_col if world else placed_col).objects.link(ob)
@@ -399,6 +451,10 @@ for i in content:
     elif "KHR_lights_punctual" in n.get("extensions", {}):
         L = LIGHTS[n["extensions"]["KHR_lights_punctual"]["light"]]
         kind = {"directional": "SUN", "point": "POINT", "spot": "SPOT"}[L["type"]]
+        # the map's sun is the sun lamp (sun_and_atmosphere, SUN_STRENGTH): not a second one here
+        # (either way along SUN: the games do not all point their light the same way)
+        if kind == "SUN" and SUN and abs((m.to_3x3() @ Vector((0, 0, 1))).normalized().dot(Vector(SUN).normalized())) > 0.99:
+            continue
         ld = bpy.data.lights.new(L.get("name", name), kind)
         ld.color = L.get("color", (1, 1, 1))
         power = L.get("intensity", 1.0) / 683.0   # the glTF importer's photometric conversion
@@ -517,24 +573,30 @@ if GN_POINTS and INSTANCES == "objects":
     _by_cell = {}
     for mi in sorted(GN_POINTS):
         xy = np.floor(np.array([tuple(m.translation)[:2] for m in GN_POINTS[mi]], np.float64) / CELL).astype(np.int64)
-        for m, nm, key in zip(GN_POINTS[mi], OBJ_NAMES[mi], map(tuple, xy)):
-            _by_cell.setdefault(key, []).append((mi, nm, m))
+        for m, nm, cb, key in zip(GN_POINTS[mi], OBJ_NAMES[mi], GN_CUBES[mi], map(tuple, xy)):
+            _by_cell.setdefault(key, []).append((mi, nm, m, cb))
     for (cx, cy), cp in sorted(_by_cell.items()):
         cc = collection("props_%d_%d" % (cx, cy), props_col)   # a collection per map cell
-        for mi, nm, m in cp:
+        for mi, nm, m, cb in cp:
             me = mesh(mi)
             ob = bpy.data.objects.new(me.name, me)   # linked duplicates: one mesh per model
             ob["placement"] = nm
+            if any(cb):
+                set_cube(ob, {"extras": {"baked_light_cube": cb}})
             ob.matrix_world = m
             cc.objects.link(ob)
         counts["instances"] += len(cp)
         counts["cells"] += 1
     GN_POINTS = {}   # done: no Geometry Nodes cells
 elif GN_POINTS:
-    pts_all = []
+    pts_all, cubes_all = [], []
     for mi in sorted(GN_POINTS):
         k = proto(mi)["greyhoundx_index"]
         pts_all += [(k, m) for m in GN_POINTS[mi]]
+        cubes_all += GN_CUBES[mi]
+    CUBE_AT = {}   # a placement's cube by its point (its model and matrix), for the cells
+    for (k, m), cb in zip(pts_all, cubes_all):
+        CUBE_AT[(k, tuple(map(tuple, m)))] = cb
     group = gn_group(models_col)
     cell_size = CELL
     by_cell = cells(pts_all, cell_size)
@@ -545,6 +607,10 @@ elif GN_POINTS:
         me.vertices.add(len(cp))
         me.vertices.foreach_set("co", np.array([tuple(x.translation) for x in local], np.float32).ravel())
         me.attributes.new("model", "INT", "POINT").data.foreach_set("value", np.array([k for k, _ in cp], np.int32))
+        if BAKED:   # each placement's ambient cube: the instances carry it to the shader (Attribute, Instancer)
+            cb = np.array([CUBE_AT.get((k, tuple(map(tuple, m))), [0.0] * 18) for k, m in cp], np.float32)
+            for f, name in enumerate(BAKED_FACES):
+                me.attributes.new(name, "FLOAT_VECTOR", "POINT").data.foreach_set("vector", cb[:, f * 3:f * 3 + 3].ravel())
         if MATRIX_ATTR:
             me.attributes.new("placement", "FLOAT4X4", "POINT").data.foreach_set(
                 "value", np.array([[x[r][c] for c in range(4) for r in range(4)] for x in local], np.float32).ravel())
@@ -619,7 +685,203 @@ def world_cells(arrays, size):
 
 
 world_cells(WORLD_ARRAYS, CELL)
+
+
+def baked_light_group(scale):
+    """A shader group giving the level's baked light at a point: the world's BakedLight colour plus
+    a placed model's ambient cube (its baked_* attributes, from the instancer) for the world normal
+    (each axis' face by the normal's sign, weighted by its square), times scale."""
+    g = bpy.data.node_groups.new("GrayWolf baked light", "ShaderNodeTree")
+    g.interface.new_socket("Light", in_out="OUTPUT", socket_type="NodeSocketColor")
+    N, L = g.nodes, g.links
+    out = N.new("NodeGroupOutput")
+    geo = N.new("ShaderNodeNewGeometry")
+    sep = N.new("ShaderNodeSeparateXYZ")
+    L.new(geo.outputs["Normal"], sep.inputs[0])
+    va = N.new("ShaderNodeAttribute")
+    va.attribute_type, va.attribute_name = "GEOMETRY", "BakedLight"
+    total = va.outputs["Color"]
+    for axis in range(3):
+        comp = sep.outputs[axis]
+        faces = []
+        for f in (BAKED_FACES[axis * 2], BAKED_FACES[axis * 2 + 1]):
+            a = N.new("ShaderNodeAttribute")
+            a.attribute_type, a.attribute_name = "INSTANCER", f
+            faces.append(a.outputs["Vector"])
+        neg = N.new("ShaderNodeMath")
+        neg.operation = "LESS_THAN"
+        L.new(comp, neg.inputs[0])
+        neg.inputs[1].default_value = 0.0
+        mix = N.new("ShaderNodeMix")
+        mix.data_type = "VECTOR"
+        sock = lambda socks, ident: next(x for x in socks if x.identifier == ident)
+        L.new(neg.outputs[0], sock(mix.inputs, "Factor_Float"))
+        L.new(faces[0], sock(mix.inputs, "A_Vector"))
+        L.new(faces[1], sock(mix.inputs, "B_Vector"))
+        sq = N.new("ShaderNodeMath")
+        sq.operation = "MULTIPLY"
+        L.new(comp, sq.inputs[0])
+        L.new(comp, sq.inputs[1])
+        w = N.new("ShaderNodeVectorMath")
+        w.operation = "SCALE"
+        L.new(sock(mix.outputs, "Result_Vector"), w.inputs[0])
+        L.new(sq.outputs[0], w.inputs["Scale"])
+        add = N.new("ShaderNodeVectorMath")
+        add.operation = "ADD"
+        L.new(total, add.inputs[0])
+        L.new(w.outputs[0], add.inputs[1])
+        total = add.outputs[0]
+    s = N.new("ShaderNodeVectorMath")
+    s.operation = "SCALE"
+    L.new(total, s.inputs[0])
+    s.inputs["Scale"].default_value = scale
+    L.new(s.outputs[0], out.inputs[0])
+    return g
+
+
+def wire_baked_light():
+    """Each material's emission: its base colour times the baked light (BAKED_LIGHT_SCALE: 1 / the
+    world's median light, by default), so the map shows the game's lighting without Blender's lights"""
+    lum = [g["lgt"] @ np.array([0.2126, 0.7152, 0.0722], np.float32) for g in WORLD_ARRAYS if len(g["lgt"])]
+    lum = np.concatenate(lum) if lum else np.zeros(0)
+    lum = lum[lum > 0]
+    scale = globals().get("BAKED_LIGHT_SCALE") or (1.0 / float(np.median(lum)) if len(lum) else 1.0)
+    group = baked_light_group(scale)
+    wired = 0
+    for mat in MATERIALS_BY_INDEX.values():
+        if mat is None or not mat.use_nodes:
+            continue
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        emit = bsdf and (bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission"))
+        if emit is None or emit.is_linked:
+            continue
+        gn = nt.nodes.new("ShaderNodeGroup")
+        gn.node_tree = group
+        gn.location = (bsdf.location.x - 400, bsdf.location.y - 400)
+        mul = nt.nodes.new("ShaderNodeVectorMath")
+        mul.operation = "MULTIPLY"
+        mul.location = (bsdf.location.x - 200, bsdf.location.y - 400)
+        base = bsdf.inputs["Base Color"]
+        if base.is_linked:
+            nt.links.new(base.links[0].from_socket, mul.inputs[0])
+        else:
+            mul.inputs[0].default_value = base.default_value[:3]
+        nt.links.new(gn.outputs[0], mul.inputs[1])
+        nt.links.new(mul.outputs[0], emit)
+        if "Emission Strength" in bsdf.inputs:
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+        wired += 1
+    print("GrayWolf: baked light (%s) shown as the emission of %d materials, scale %.4g (BAKED_LIGHT_SCALE)" % (
+        BAKED.get("source", "map_lighting"), wired, scale))
+
+
+if BAKED and BAKED_LIGHT:
+    wire_baked_light()
 del WORLD_ARRAYS
+
+
+def lightmap_group(lm):
+    """the node group 'GrayWolf Lightmap': the baked diffuse light at the shading point, as the
+    game's shader decodes it (scene extras.lightmaps): ambient + highlight * max(dot(direction, N), 0)
+    of the lightmap the point's graywolf_lightmap names (0: black)"""
+    ng = bpy.data.node_groups.new("GrayWolf Lightmap", "ShaderNodeTree")
+    if hasattr(ng, "interface"):   # 4.0+
+        ng.interface.new_socket("Light", in_out="OUTPUT", socket_type="NodeSocketColor")
+    else:
+        ng.outputs.new("NodeSocketColor", "Light")
+    N, L = ng.nodes, ng.links
+    out = N.new("NodeGroupOutput")
+    out.location = (1400, 0)
+    uv = N.new("ShaderNodeUVMap")
+    uv.uv_map = "Lightmap"
+    which = N.new("ShaderNodeAttribute")
+    which.attribute_name = "graywolf_lightmap"
+    geo = N.new("ShaderNodeNewGeometry")
+
+    def node(kind, op, *ins, at=(0, 0)):
+        n = N.new(kind)
+        n.operation = op
+        n.location = at
+        for k, v in enumerate(ins):
+            if v is None:
+                continue
+            if isinstance(v, bpy.types.NodeSocket):
+                L.new(v, n.inputs[k])
+            else:
+                n.inputs[k].default_value = v
+        return n
+
+    total = None
+    for j, m in enumerate(lm.get("maps", [])):
+        y = -j * 700
+
+        def tex(page, data, dy):
+            t = N.new("ShaderNodeTexImage")
+            t.location = (200, y + dy)
+            try:
+                t.image = bpy.data.images.load(os.path.join(DIR, unquote(m[page])), check_existing=True)
+                if data:
+                    t.image.colorspace_settings.name = "Non-Color"
+            except Exception as e:
+                print("GrayWolf: lightmap %s: %s" % (m.get(page), e))
+            L.new(uv.outputs["UV"], t.inputs["Vector"])
+            return t
+        amb, hi, d = tex("ambient", False, 0), tex("highlight", False, -250), tex("direction", True, -500)
+        dirv = node("ShaderNodeVectorMath", "MULTIPLY_ADD", d.outputs["Color"], (2, 2, 2), (-1, -1, -1), at=(500, y - 500))
+        ndl = node("ShaderNodeVectorMath", "DOT_PRODUCT", dirv.outputs[0], geo.outputs["Normal"], at=(700, y - 500))
+        lit = node("ShaderNodeMath", "MAXIMUM", ndl.outputs["Value"], 0.0, at=(900, y - 500))
+        spec = node("ShaderNodeVectorMath", "SCALE", hi.outputs["Color"], at=(900, y - 250))
+        L.new(lit.outputs[0], spec.inputs["Scale"])
+        light = node("ShaderNodeVectorMath", "ADD", amb.outputs["Color"], spec.outputs[0], at=(1050, y))
+        mask = node("ShaderNodeMath", "COMPARE", which.outputs["Fac"], float(m["index"] + 1), 0.5, at=(1050, y + 200))
+        masked = node("ShaderNodeVectorMath", "SCALE", light.outputs[0], at=(1200, y))
+        L.new(mask.outputs[0], masked.inputs["Scale"])
+        total = masked if total is None else node("ShaderNodeVectorMath", "ADD", total.outputs[0], masked.outputs[0], at=(1300, y))
+    if total is not None:
+        L.new(total.outputs[0], out.inputs[0])
+    return ng
+
+
+def apply_lightmaps():
+    """BAKED_LIGHT: the materials of the lightmapped world surfaces emit their base colour times the
+    baked light (GrayWolf Lightmap) times LIGHTMAP_EXPOSURE; a surface without a lightmap (a prop
+    sharing the material) emits nothing more"""
+    lm = DOC.get("scenes", [{}])[0].get("extras", {}).get("lightmaps")
+    if not lm:
+        return 0
+    group, done = lightmap_group(lm), 0
+    mats = {s.material for ob in world_col.objects if ob.type == "MESH" and "graywolf_lightmap" in ob.data.attributes
+            for s in ob.material_slots if s.material is not None and s.material.use_nodes}
+    for mat in mats:
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            continue
+        emit = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
+        base = bsdf.inputs["Base Color"]
+        if emit is None or emit.is_linked:
+            continue
+        gn = nt.nodes.new("ShaderNodeGroup")
+        gn.node_tree = group
+        gn.location = (bsdf.location.x - 500, bsdf.location.y - 500)
+        mul = nt.nodes.new("ShaderNodeVectorMath")
+        mul.operation = "MULTIPLY"
+        mul.location = (bsdf.location.x - 250, bsdf.location.y - 500)
+        if base.is_linked:
+            nt.links.new(base.links[0].from_socket, mul.inputs[0])
+        else:
+            mul.inputs[0].default_value = base.default_value[:3]
+        nt.links.new(gn.outputs[0], mul.inputs[1])
+        nt.links.new(mul.outputs[0], emit)
+        if "Emission Strength" in bsdf.inputs:
+            bsdf.inputs["Emission Strength"].default_value = LIGHTMAP_EXPOSURE
+        done += 1
+    return done
+
+
+if BAKED_LIGHT and DOC.get("scenes", [{}])[0].get("extras", {}).get("lightmaps"):
+    print("GrayWolf: baked lightmaps on %d materials" % apply_lightmaps())
 # the model collections are only what the instances show; the lights (thousands on a big map) are
 # hidden in the viewport and not selectable: their overlays (cones, lines to the ground) covered
 # the map, a box selection took them too, and a viewport lit by them crawls. A render uses them.
@@ -699,12 +961,14 @@ def sun_and_atmosphere():
     if not SUN:
         return
     d = Vector(SUN).normalized()
-    ld = bpy.data.lights.new("sun", "SUN")
-    ld.energy = 3.0
-    ld.angle = math.radians(0.5)
-    ob = bpy.data.objects.new("sun", ld)
-    ob.rotation_euler = (-d).to_track_quat("-Z", "Y").to_euler()
-    top.objects.link(ob)   # the sun stays in view (the other lights are hidden)
+    if SUN_STRENGTH > 0:
+        ld = bpy.data.lights.new("sun", "SUN")
+        ld.color = globals().get("SUN_COLOR") or (1.0, 1.0, 1.0)
+        ld.energy = SUN_STRENGTH
+        ld.angle = math.radians(0.5)
+        ob = bpy.data.objects.new("sun", ld)
+        ob.rotation_euler = (-d).to_track_quat("-Z", "Y").to_euler()
+        top.objects.link(ob)   # the sun stays in view (the other lights are hidden)
     if not ATMOSPHERE:
         return
     w = scene.world or bpy.data.worlds.new("World")

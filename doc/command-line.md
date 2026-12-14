@@ -21,6 +21,10 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
 - A map's geometry alone, fast (no image read or written), for top-down and navigation tools:
   `disk-export --game <id> <map .ff> --type map --map-textures none [--map-collision on] [--map-navmesh on]`
   ([Maps](maps.md#geometry-only); `--map-navmesh`, Black Ops III and 4: [AI navigation mesh](maps.md#ai-navigation-mesh)).
+- Black Ops III's baked lighting is in every map's `.glb` (`--map-lighting on`, the default);
+  `--map-lighting off` leaves it out, `raw` also writes the game's volumes as DDS (command line only,
+  the GUI always bakes: [Baked lighting](maps.md#baked-lighting-black-ops-iii)). In Blender,
+  `-- --baked-light off` keeps Black Ops II's and III's baked light unwired.
 
 ## Other commands
 

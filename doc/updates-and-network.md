@@ -19,7 +19,10 @@ in the background:
 - **A newer GrayWolf** is only announced, in a bar under the menu: *Download*, then
   *Restart now*, replaces the program files (not your settings or `package_index`) once
   GrayWolf has closed. Or click *Later*. An installed GrayWolf updates the same way, and Windows'
-  installed apps list shows the new version.
+  installed apps list shows the new version. If the replacement stops halfway (the machine shut
+  down, the helper ended), the next start of GrayWolf (or `GrayWolf.exe update`) puts the previous
+  version back whole, even with the startup check off; a GrayWolf started while the replacement
+  runs leaves it alone.
 - From the command line: `GrayWolf.exe update` updates the packages and reports a newer
   GrayWolf; `--check` only reports; `--app` also installs the newer GrayWolf.
   Exports never check for updates. The program is not replaced while another

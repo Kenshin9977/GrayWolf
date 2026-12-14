@@ -483,6 +483,8 @@ namespace
                         // Convert it, this method is a nothrow
                         Image::ConvertImageMemory(ImageData->DataBuffer, ImageData->DataSize, ImageFormat::DDS_WithHeader, FullImagePath, ImageFormatType, ImageData->ImagePatchType);
                     }
+                    // its alpha channel or none, for the materials' sidecar (Materials::WriteSidecar)
+                    ExportWriters::NoteImageAlpha(FullImagePath, *ImageData);
 
                     // Remember it so the next model that wants it can copy rather than redo
                     if (std::filesystem::is_regular_file(FullImagePath, Ec))

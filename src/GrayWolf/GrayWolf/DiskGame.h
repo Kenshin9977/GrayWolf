@@ -255,6 +255,12 @@ namespace DiskGame
     // map_navmesh: also the map's AI navigation mesh as JSON (MapNavmeshWriter.h): <map>_navmesh.json,
     // its faces, edges, adjacency and per-face data, when the game's reader keeps its navigation assets
     extern const Setting MapNavmesh;
+    // map_lighting: the level's baked lighting (MapScene::Lighting, the games that read it: Black
+    // Ops III's probe volumes) baked into the .glb: each world vertex's light (_BAKED_LIGHT), each
+    // placed model's ambient cube (extras.baked_light_cube); raw also writes the game's volumes.
+    // On by default and Hidden: the GUI always bakes (a value an older graywolf.json saved is not
+    // applied), off and raw are the command line's (--map-lighting)
+    extern const Setting MapLighting;
     // map_content: everything, or the terrain alone (its meshes "terrain*" and their materials: a
     // quick look at a terrain, and the regress's terrain witnesses)
     extern const Setting MapContent;
@@ -269,9 +275,10 @@ namespace DiskGame
     extern const Setting ModelImagesFolder;
     const std::vector<Setting>& CommonSettings();
 
-    // What a map is exported for (the GUI's "Export for", the CLI's --target): a few settings a
+    // What a map is exported for (the GUI's "Map format", the CLI's --target): a few settings a
     // destination needs set together, written at once. Nothing of its own is kept: the choice shown
-    // is the target the settings match (TargetOf), "Custom" when none does.
+    // is the target the settings match (TargetOf), "Custom" when none does. Its Label names its
+    // files; the CLI takes its Name (or its Label, or the Label's words before " (").
     //   blender       map_radiant off, material_gdt off, mod_tools off, bo3_usermap off
     //   radiant       map_radiant on,  material_gdt on,  mod_tools off, bo3_usermap off
     //   bo3-modtools  map_radiant on,  material_gdt on,  mod_tools on,  bo3_usermap off (+ sound_aliases on)
@@ -279,7 +286,7 @@ namespace DiskGame
     struct Target
     {
         const char* Name;    // "bo3-usermap" (--target)
-        const char* Label;   // "Black Ops III usermap (build)"
+        const char* Label;   // "Black Ops III usermap (zm_<map>, built)"
         const char* Tip;
         std::vector<std::pair<const Setting*, std::string>> Values;
         bool SoundAliases = false;   // also sound_aliases on, for a game that exports sounds
@@ -304,6 +311,51 @@ namespace DiskGame
     // material_gdt on (models into the Mod Tools or a GDT beside them): the GDT's xmodel entries name
     // each model's XMODEL_BIN or XMODEL_EXPORT, so one of them stays on (the GUI keeps it ticked)
     bool ModelsNeedXmodel(const std::map<std::string, std::string>& Values);
+
+    // What a map export writes, by the setting that writes it (DiskGame.Discover.cpp): the GUI's
+    // "Writes:" line under Map format, the "Also available" line after a run, the settings search's
+    // file names, as doc/maps.md ("Where a map goes") says them. Files under maps/, "<map>" the
+    // map's name.
+    struct MapOutput
+    {
+        const char* What;      // "Radiant .map"
+        const char* Files;     // "<map>.map, <map>_radiant/ (XMODEL_EXPORT, GDT)"
+        const Setting* By;     // the setting that turns it on (a game that does not take it never writes it); null: always
+        bool (*Written)(const std::map<std::string, std::string>& Values);
+        const char* Row;       // the settings search's row it belongs to (SearchText)
+        const char* Pick;      // where to ask for it ("Map format: Radiant"); empty: By's label and the value Offer names
+        const char* Offer;     // By's value that writes it, for "Also available" (empty: not offered there)
+    };
+    const std::vector<MapOutput>& MapOutputs();
+    // the outputs a run with Values writes (Written true) or does not, those Game takes when given
+    std::vector<const MapOutput*> MapOutputsOf(const std::map<std::string, std::string>& Values, const IDiskGame* Game, bool Written);
+    // "<map>.glb, <map>_import.py, <map>.map_ents...": the files a map export with Values writes
+    std::string MapFiles(const std::map<std::string, std::string>& Values, const IDiskGame* Game);
+    // "Radiant .map (Map format: Radiant), Cast scene (Map scene: + Cast...)...": the offered outputs
+    // Values does not write, each with the setting that does; empty when all are written
+    std::string MapAlsoAvailable(const std::map<std::string, std::string>& Values, const IDiskGame* Game);
+
+    // The settings search (the Load Game panel's): a row is found by its label, its key, its values'
+    // labels, the map files it writes (MapOutputs) and the synonyms naming it. A row is a setting's
+    // key, "kind:<kind name>", or one of the panel's own rows: "map_format" (the targets),
+    // "model_format", "anim_format", "image_format", "sound_format", "languages", "name_filter".
+    struct SearchSynonym
+    {
+        const char* Words;                 // space-separated: "d3dbsp bsp compiled"
+        std::vector<const char*> Rows;     // the rows they find
+        const char* Note;                  // said under the box when the query names them; may be empty
+    };
+    const std::vector<SearchSynonym>& SearchSynonyms();
+    // each word of Query (case-insensitive) in Text; true for an empty Query
+    bool SearchMatches(const std::string& Query, const std::string& Text);
+    // what Row is found by: Label, Extra, Row itself, its synonyms' words, its map outputs' files
+    std::string SearchText(const std::string& Row, const std::string& Label, const std::string& Extra = std::string());
+    std::string SearchText(const Setting& S);
+    // the notes of the synonyms whose words hold every word of Query (d3dbsp: none is written...)
+    std::vector<std::string> SearchNotes(const std::string& Query);
+    // MapOutputs, the targets' labels and the search on its synonyms checked: failures, one per line
+    std::string DiscoverySelfTest();
+
     // A setting an export needs for what else is on: set for that run only (a run setting, never
     // saved), said once in the log and the report (Totals::Forced, Report), shown on and locked by
     // the GUI (Why its tooltip).

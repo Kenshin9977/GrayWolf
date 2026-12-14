@@ -6,6 +6,8 @@
 #include "Games/Common/MeshDecode.h"
 #include "Games/IW/IwctxReaders.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -69,6 +71,24 @@ void Lights(ByteView Img, int64_t List, uint32_t Count, const LightFields& F, Ma
         Out.CosHalfFovOuter = At<float>(Img, L + F.CosHalfFov);
         Out.Radius = At<float>(Img, L + F.Radius);
         Scene.Lights.push_back(Out);
+    }
+}
+
+void SunFromLights(Maps::MapScene& Scene)
+{
+    if (Scene.Sky.Sun[0] || Scene.Sky.Sun[1] || Scene.Sky.Sun[2]) return;
+    for (const Maps::Light& L : Scene.Lights)
+    {
+        if (L.Kind != Maps::Light::Type::Sun) continue;
+        const float Len = std::sqrt(L.Dir[0] * L.Dir[0] + L.Dir[1] * L.Dir[1] + L.Dir[2] * L.Dir[2]);
+        const float Bright = std::max(L.Color[0], std::max(L.Color[1], L.Color[2]));
+        if (!(Len > 1e-4f)) continue;
+        for (int J = 0; J < 3; J++)
+        {
+            Scene.Sky.Sun[J] = L.Dir[J] / Len;
+            Scene.Sky.SunColor[J] = Bright > 1e-4f ? L.Color[J] / Bright : 1.0f;
+        }
+        return;
     }
 }
 

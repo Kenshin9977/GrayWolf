@@ -66,11 +66,15 @@ namespace Maps
         using Fetch = std::function<bool(uint32_t Index, Vertex& Out)>;
         // a vertex's UV sets after its Uv: up to Max pairs written to Out, how many returned
         using FetchUvs = std::function<uint32_t(uint32_t Index, float* Out, uint32_t Max)>;
+        // a vertex's lightmap UV (two floats to Out; false: none, 0, 0 kept)
+        using FetchLightmapUv = std::function<bool(uint32_t Index, float* Out)>;
         static constexpr uint32_t MaxMoreUvs = 7;
-        WorldBuilder(std::string Name, Fetch Read, FetchUvs MoreUvs = {})
-            : Out{ std::move(Name), {} }, Read(std::move(Read)), MoreUvs(std::move(MoreUvs)) {}
-        // false when a vertex could not be read (the triangle is left out)
-        bool Triangle(const std::string& Material, uint32_t A, uint32_t B, uint32_t C);
+        WorldBuilder(std::string Name, Fetch Read, FetchUvs MoreUvs = {}, FetchLightmapUv LightmapUv = {})
+            : Out{ std::move(Name), {} }, Read(std::move(Read)), MoreUvs(std::move(MoreUvs)), LightmapUv(std::move(LightmapUv)) {}
+        // false when a vertex could not be read (the triangle is left out). Lightmap: the baked
+        // lightmap the triangle samples (-1: none), kept with LightmapUv set: each vertex's in
+        // Surface::Lightmaps, its UV in LightmapUvs (triangles stay grouped by material)
+        bool Triangle(const std::string& Material, uint32_t A, uint32_t B, uint32_t C, int Lightmap = -1);
         size_t Triangles() const { return Count; }
         Mesh Take() { return std::move(Out); }
 
@@ -78,6 +82,7 @@ namespace Maps
         Mesh Out;
         Fetch Read;
         FetchUvs MoreUvs;
+        FetchLightmapUv LightmapUv;
         std::unordered_map<std::string, size_t> Group;                  // material -> surface
         std::vector<std::unordered_map<uint32_t, uint32_t>> Remap;      // per surface
         size_t Count = 0;
@@ -88,7 +93,8 @@ namespace Maps
     // adding one surface's triangles to the model's builder; a model without a triangle left out
     void BuildWorld(MapScene& Scene, uint32_t BrushCount, uint32_t SurfaceCount,
                     const std::function<std::pair<uint32_t, uint32_t>(uint32_t Brush)>& Range, const WorldBuilder::Fetch& Read,
-                    const std::function<void(uint32_t Surface, WorldBuilder& Mesh)>& Surface, const WorldBuilder::FetchUvs& MoreUvs = {});
+                    const std::function<void(uint32_t Surface, WorldBuilder& Mesh)>& Surface, const WorldBuilder::FetchUvs& MoreUvs = {},
+                    const WorldBuilder::FetchLightmapUv& LightmapUv = {});
 
     // A GfxWorld's surfaces as every game lays them out (C2M's readers, BO4 and Ghosts): brush
     // models own ranges of surfaces (model 0 is the level), a surface a range of triangles in the
@@ -114,6 +120,11 @@ namespace Maps
         // a surface's vertex's UV sets after its Uv (by the surface's position and the vertex's
         // number in it: up to Max pairs written to Out, how many returned); unset: one set
         std::function<uint32_t(int64_t Surface, uint32_t Local, float* Out, uint32_t Max)> MoreUvs;
+        // the baked lightmap a surface samples: a u8 at this offset in it (-1: not read), NoLightmap
+        // when none (Black Ops II: 31); a vertex's UV in it by LightmapUv (by the key Read reads)
+        int64_t Lightmap = -1;
+        uint8_t NoLightmap = 0xff;
+        WorldBuilder::FetchLightmapUv LightmapUv;
     };
     // Adds one world mesh per brush model with triangles; the triangles left out (a vertex not read).
     size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch& Read,

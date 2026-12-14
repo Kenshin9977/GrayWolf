@@ -69,15 +69,17 @@ enum class ImagePatch
 {
     NoPatch,
 
-    // Convert a gray-scale bumpmap to a regular normalmap
-    Normal_Bumpmap,
     // Convert a yellow-scale, compressed normalmap to a regular normalmap
     Normal_Expand,
     // Convert a normal, gloss, and occlusion map to a regular normalmap (Call of Duty: Infinite Warfare)
     Normal_COD_NOG,
-    // Convert a normal map stored with X in alpha and Y in green (DXT5nm) to a regular one: X, Y and
-    // the rebuilt Z in RGB, alpha 1.0
-    Normal_AG,
+    // A normal map its game's shaders read as two slopes (NormalSlope.h) as a regular one: the unit
+    // normalize(sx, sy, 1) in RGB, alpha 1.0. Iw: CoD4, World at War, MW2, Black Ops, MW3, CoD
+    // Online (DXT5nm); Bo2: Black Ops II; Ghosts; Cod2: Call of Duty 2 (DXT5nm)
+    Normal_Slope_Iw,
+    Normal_Slope_Bo2,
+    Normal_Slope_Ghosts,
+    Normal_Slope_Cod2,
 
     // Removes the alpha channel from the colormap
     Color_StripAlpha
@@ -92,11 +94,11 @@ public:
 
     static bool ConvertToFormat(std::unique_ptr<DirectX::ScratchImage>& Image, DirectX::TexMetadata ImageMetadata, const std::string& OutputFile, ImageFormat OutFormat, ImagePatch Patch = ImagePatch::NoPatch, uint32_t MinSide = 0);
 
-    static void PatchNormalFromBumpmap(std::unique_ptr<DirectX::ScratchImage>& Image);
     static void PatchNormalFromCompressed(std::unique_ptr<DirectX::ScratchImage>& Image);
     // Convert a (COD) NOG (Normal, ambientocc, gloss) map to a normalmap)
     static void PatchNormalCODFromNOG(std::unique_ptr<DirectX::ScratchImage>& Image);
-    static void PatchNormalFromAG(std::unique_ptr<DirectX::ScratchImage>& Image);
+    // A slope-encoded normal map (ImagePatch::Normal_Slope_*) as unit X, Y, Z
+    static void PatchNormalFromSlope(std::unique_ptr<DirectX::ScratchImage>& Image, ImagePatch Patch);
 
     static void PatchAlphaChannel(std::unique_ptr<DirectX::ScratchImage>& Image);
 

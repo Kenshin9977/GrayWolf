@@ -204,8 +204,11 @@ int RunUpdate(const CliOptions& Options)
     if (!Options.UpdateRepo.empty()) C.Repo = Options.UpdateRepo;
     if (!Options.UpdatePackageDir.empty()) C.PackageDir = Options.UpdatePackageDir;
     C.Force = Options.UpdateForce;
+    // as a GUI start does: an app update left unfinished (its helper stopped) finished or undone
+    // first, what an earlier one left removed (nothing while one is being applied)
+    Updater::CleanupLeftovers(C.AppDir);
 
-    auto Code = [](Updater::Status S) {
+    auto Code =[](Updater::Status S) {
         switch (S)
         {
         case Updater::Status::UpToDate: case Updater::Status::Available: case Updater::Status::Updated: return 0;

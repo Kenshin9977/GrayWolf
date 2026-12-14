@@ -186,6 +186,7 @@
     <ClCompile Include="AnimOwners.cpp" />
     <ClCompile Include="DiskGame.cpp" />
     <ClCompile Include="DiskGame.Cli.cpp" />
+    <ClCompile Include="DiskGame.Discover.cpp" />
     <ClCompile Include="DiskGame.Index.cpp" />
     <ClCompile Include="DiskGame.Cipher.cpp" />
     <ClCompile Include="DiskGame.Materials.cpp" />

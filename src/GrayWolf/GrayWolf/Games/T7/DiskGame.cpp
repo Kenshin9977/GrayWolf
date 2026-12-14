@@ -9,6 +9,7 @@
 // snd/<locale> banks (Bo3ExportZoneSounds, zm_genesis' Salsa20 bank included).
 
 #include "Bo3AnimOwners.h"
+#include "Bo3BakedLight.h"
 #include "Bo3SlotStrings.h"
 #include "Bo3SoundAliases.h"
 #include "Bo3SoundNames.h"
@@ -994,6 +995,13 @@ namespace
                     break;
                 }
 
+        // ---- the baked lighting (probe volumes and reflection probes), read when map_lighting asks
+        Packages();
+        Scene.Lighting = Bo3BakedLight::Read(Img, World, [this](uint64_t Address) { return Off(Address); }, HeldPackages,
+                                             fs::path(FastFilePath()).stem().string());
+        // ---- the sun (its direct light, which the probes leave out): the import script's sun lamp
+        Bo3BakedLight::Sun(Img, World, [this](uint64_t Address) { return Off(Address); }, Scene.Sky);
+
         // ---- the models the entities name and no placement holds (a script_model: Nacht's help room
         // door, its debris couches, the radio), this zone's: exported with the placed ones, for the
         // entities that name them (a Radiant .map keeps such an entity only with its model)
@@ -1103,10 +1111,11 @@ namespace
 
         // the anims' AI types, scenes, barriers, weapons and player bodies (Bo3AnimOwners.h)
         std::vector<std::string> AnimOwnerDocuments() const override { return Bo3AnimOwners::Documents(); }
-        // the char_heads setting (its zones' CharacterHeads)
+        // the char_heads setting (its zones' CharacterHeads), map_lighting (the maps' probe volumes, Bo3BakedLight;
+        // Hidden: the GUI always bakes, the command line's --map-lighting chooses)
         const std::vector<DiskGame::Setting>& Settings() const override
         {
-            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads };
+            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::MapLighting };
             return Own;
         }
         void AnimOwners(const DiskGame::ExportOptions& Options, const std::vector<AnimZone>& Zones, ::AnimOwners::Book& Out) const override

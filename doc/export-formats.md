@@ -10,12 +10,27 @@
 - **Materials**: the packed maps are read as each game stores them, in the Blender import scripts,
   the preview and `--split-maps on` (one standard file per map: `_normal`, `_roughness`,
   `_metalness`, `_ao`...). The normal of Infinite Warfare to Black Ops 7 is octahedral (green and
-  alpha). A gloss becomes a roughness through the game's own curve where it is known (Black Ops,
+  alpha). The normal maps of Call of Duty 2 to Ghosts are two slopes, not a unit vector's x and y:
+  their shaders light `normalize(x, y, 1)` (CoD4, World at War, MW2, Black Ops, MW3 and CoD Online:
+  x = alpha × 4.08 − 2.08, y = green × 4.06452 − 2.06452; BO2 red and green × 4.015748 − 2.015748;
+  Ghosts twice its signed red and green; CoD2 alpha and green × 2 − 1). With `patchnormals` on
+  (the default) the image is written as that normal, a plain XYZ normal map (green as the game
+  stores it, DirectX); off, as stored, the sidecar giving the slopes' channels, scale and bias,
+  which the preview, the Blender scripts and `--split-maps` decode the same way.
+  A gloss becomes a roughness through the game's own curve where it is known (Black Ops,
   BO2, BO3, BO4, Advanced Warfare, MWR, WWII, Infinite Warfare, MW2019 and the older IW games, read
-  off their shaders); MWIII and later store `1 - roughness` (their shaders: roughness = 1 - gloss). The metalness comes from the colour map's alpha on Infinite Warfare, MW2019, MWIII,
-  Black Ops 6 and 7 (a reflectance: up to 0.1 a non-metal's F0, above it the metal), and from
-  WWII's specular map.
-- **Anims**: Cast, SEAnim or xanim_export (`--anim-format`), with their notetracks. An XANIM_BIN
+  off their shaders: CoD4 to CoD Online light a Phong lobe of power 2^(9.3775 g) + 7, read as a
+  Blinn power four times it; Black Ops' specular alpha is a roughness, its gloss 1 − alpha);
+  MWIII and later store `1 - roughness` (their shaders: roughness = 1 - gloss). The specular map
+  of MW2, MW3, CoD Online, Black Ops, BO2 and Ghosts is gamma 2.0 (their shaders square it); Black
+  Ops' and BO2's is the reflectance itself (F0 = map²), the other pre-PBR games' a reflection
+  colour scaled to 0.2 (MW2, MW3 and CoD Online: by the material's envMapParms.x instead, up to 1,
+  where the material holds one). The metalness comes from the colour map's alpha on Infinite Warfare, MW2019, MWIII,
+  Black Ops 6 and 7 and Modern Warfare 4 (a reflectance: up to 0.1 a non-metal's F0, above it the
+  metal; a colour map stored without alpha, such as BC1, gives no metalness), and from WWII's
+  specular map.
+- **Anims**: Cast, SEAnim or xanim_export (`--anim-format`), with their notetracks (on Black Ops 6,
+  7 and Modern Warfare 4 a one-shot sound note is `AudioOneShot@<sound alias>`). An XANIM_BIN
   without its skeleton is written with a warning.
 - **Images**: PNG, TGA or DDS (`--image-format`).
 - **Sounds**: WAV (the default), FLAC or Opus (`--audio-format`, or **Settings > Sounds**). Opus

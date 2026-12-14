@@ -424,6 +424,13 @@ namespace
             for (const auto& Block : M.Constants) C.push_back(Block);
             V["constants"] = std::move(C);
         }
+        // the IW engine's named constants, by name
+        if (!M.Named.empty())
+        {
+            Json C = Json::object();
+            for (const auto& [Name, F] : M.Named) C[Name] = Json::array({ F[0], F[1], F[2], F[3] });
+            V["constants"] = std::move(C);
+        }
         return V;
     }
 
@@ -1014,6 +1021,20 @@ decltype(EffectZone::Material) MaterialReader(std::function<XMaterial_t(uint64_t
                 Out.BlendSrc = (int)S.Data[0];
                 Out.BlendDst = (int)S.Data[1];
             }
+        if (M.IwNamedConstants && !M.Constants.empty())
+        {
+            // MaterialConstantDef: name hash u32, name char[12] (not always terminated), float4
+            const std::vector<uint8_t>& B = M.Constants[0];
+            for (size_t At = 0; At + 0x20 <= B.size(); At += 0x20)
+            {
+                size_t N = 0;
+                while (N < 12 && B[At + 4 + N]) N++;
+                std::array<float, 4> V{};
+                std::memcpy(V.data(), B.data() + At + 0x10, 16);
+                Out.Named.emplace_back(std::string(reinterpret_cast<const char*>(B.data() + At + 4), N), V);
+            }
+            return true;
+        }
         for (const auto& Block : M.Constants)
         {
             std::vector<float> F(Block.size() / 4);

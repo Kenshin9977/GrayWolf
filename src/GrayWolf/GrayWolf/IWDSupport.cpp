@@ -64,7 +64,7 @@ std::unique_ptr<XImageDDS> IWDSupport::ReadImageFile(const CoDImage_t* Image)
         {
             if (Image->AssetName.ends_with("_n") || Image->AssetName.ends_with("_nml") || Image->AssetName.ends_with("_n2") || Image->AssetName.ends_with("_n3"))
             {
-                Result->ImagePatchType = ImagePatch::Normal_Bumpmap;
+                Result->ImagePatchType = ImagePatch::Normal_Slope_Iw;
             }
         }
 

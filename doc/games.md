@@ -97,7 +97,12 @@ an earlier GrayWolf release for it.
   (printer, communication, store, character tent, gun benches), each level a composite model
   assembled from its parts ([Maps](maps.md#scriptables-and-their-states)). MWIII terrain is its
   coarsest level only. WWII's blended surfaces carry each layer's UV set (glTF `TEXCOORD_1`.., Cast
-  `u1`..). Where a map goes (Blender, Radiant, the Black Ops III Mod Tools): see [Maps](maps.md).
+  `u1`..). Black Ops II also writes its baked lightmaps (UVs, the three pages as HDR/PNG images)
+  and its reflection probes ([Maps](maps.md#baked-lighting-black-ops-ii)). Black Ops III bakes its
+  probe lighting into every map ([Baked lighting](maps.md#baked-lighting-black-ops-iii); off or raw
+  with `--map-lighting`). Both give their sun, a sun lamp in Blender over the baked light
+  ([The sun](maps.md#the-sun)). Where a map goes (Blender, Radiant, the
+  Black Ops III Mod Tools): see [Maps](maps.md).
 - **Scripts**: GSC/CSC, as compiled files or decompiled (`--decompile`) through
   [acts](https://github.com/ate47/atian-cod-tools) and [gsc-tool](https://github.com/xensik/gsc-tool)
   (both on `PATH`, or set in `graywolf.json`). The oldest games ship their scripts as source.
@@ -159,5 +164,6 @@ Black Ops and Black Ops II).
 | MWIII, Black Ops 6, Black Ops 7, Modern Warfare 4 | a `.ff` with `--install <game>` for the streamed packages (Black Ops 7, Modern Warfare 4: Steam's `Call of Duty HQ` or Battle.net's `Call of Duty`, whose titles are in `_retail_`) |
 
 `--cache <dir>` keeps what a run builds once (the install index that resolves an asset another
-zone defines, material books) for the next runs. `--languages all|auto|<lang>,...` picks the
+zone defines, material books) for the next runs. One GrayWolf at a time builds an install's index
+(the GUI, a command line run, an MCP server's tools): another one waits, then reads it. `--languages all|auto|<lang>,...` picks the
 languages exported (default all; `auto`: the install's, as Battle.net or Steam says).

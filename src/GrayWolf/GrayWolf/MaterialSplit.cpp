@@ -64,20 +64,23 @@ namespace
             N.Suffix = "_normal";
             N.What = Output::Op::Normal;
             N.Enc = D.NormalEnc;
-            Put(D.NormalEnc == Materials::NormalEncoding::AG || D.NormalEnc == Materials::NormalEncoding::Oct ? "normal_ag" : "normal", D.Normal, N);
+            N.Slope = D.Slope;
+            const bool Packed = D.NormalEnc == Materials::NormalEncoding::AG || D.NormalEnc == Materials::NormalEncoding::Oct
+                             || D.NormalEnc == Materials::NormalEncoding::Slope;
+            Put(Packed ? "normal_ag" : "normal", D.Normal, N);
         }
-        // a gloss read inverted is the roughness the file is named for (through the game's gloss curve)
+        // the roughness the file is named for: a gloss inverted, either through the game's gloss
+        // curve when its range is known (Materials::RoughnessFromSample)
         Output Rough = Grey("_roughness", D.Roughness);
-        if (D.Roughness.Invert)
-        {
-            Rough.GlossRange[0] = D.GlossRange[0], Rough.GlossRange[1] = D.GlossRange[1];
-            Rough.GlossBias = D.GlossBias, Rough.GlossSqrt = D.GlossSqrt;
-        }
+        Rough.GlossRange[0] = D.GlossRange[0], Rough.GlossRange[1] = D.GlossRange[1];
+        Rough.GlossBias = D.GlossBias, Rough.GlossSqrt = D.GlossSqrt;
         Put("roughness", D.Roughness, Rough);
         Output Metal = Grey("_metalness", D.Metalness);
         Metal.Metal = D.MetalEnc;
         Put("metalness", D.Metalness, Metal);
-        Put("specular", D.Specular, Rgb("_specular"));
+        Output Spec = Rgb("_specular");
+        Spec.Gamma = D.SpecularGamma;
+        Put("specular", D.Specular, Spec);
         Put("occlusion", D.Occlusion, Grey("_ao", D.Occlusion));
         Put("emissive", D.Emissive, Rgb("_emissive"));
         // a transmission read inverted is a thickness map: written as it is stored
@@ -131,11 +134,21 @@ namespace
                                                                       : stbi_write_png(S.c_str(), W, H, Channels, Px.data(), W * Channels) != 0;
     }
 
+    // A gamma-encoded byte (value (v / 255)^Gamma) as sRGB
+    uint8_t SrgbOf(uint8_t V, float Gamma)
+    {
+        const double L = std::pow(V / 255.0, (double)Gamma);
+        const double S = L <= 0.0031308 ? L * 12.92 : 1.055 * std::pow(L, 1.0 / 2.4) - 0.055;
+        return (uint8_t)std::clamp(std::lround(S * 255.0), 0L, 255L);
+    }
+
     // One output of an RGBA source
     std::vector<uint8_t> Make(const Output& O, const std::vector<uint8_t>& Src, size_t Count, int& Channels)
     {
         Channels = O.What == Output::Op::Grey ? 1 : 3;
         std::vector<uint8_t> Out(Count * Channels);
+        uint8_t Srgb[256];
+        for (int V = 0; V < 256; V++) Srgb[V] = O.Gamma > 0.0f ? SrgbOf((uint8_t)V, O.Gamma) : (uint8_t)V;
         for (size_t I = 0; I < Count; I++)
         {
             const uint8_t* P = Src.data() + I * 4;
@@ -143,8 +156,8 @@ namespace
             switch (O.What)
             {
             case Output::Op::Grey:
-                if (O.Invert && O.GlossRange[0] >= 0.0f)
-                    Q[0] = (uint8_t)std::lround(std::clamp(Materials::RoughnessFromGloss(P[O.Channel] / 255.0f, O.GlossRange, O.GlossBias, O.GlossSqrt), 0.0f, 1.0f) * 255.0f);
+                if (O.GlossRange[0] >= 0.0f)
+                    Q[0] = (uint8_t)std::lround(std::clamp(Materials::RoughnessFromSample(P[O.Channel] / 255.0f, O.Invert, O.GlossRange, O.GlossBias, O.GlossSqrt), 0.0f, 1.0f) * 255.0f);
                 else if (O.Metal != Materials::Description::MetalEncoding::Linear)
                 {
                     float M = 0, F0 = 0;
@@ -154,15 +167,17 @@ namespace
                 else Q[0] = O.Invert ? (uint8_t)(255 - P[O.Channel]) : P[O.Channel];
                 break;
             case Output::Op::Rgb:
-                Q[0] = P[0], Q[1] = P[1], Q[2] = P[2];
+                Q[0] = Srgb[P[0]], Q[1] = Srgb[P[1]], Q[2] = Srgb[P[2]];
                 break;
             case Output::Op::Normal:
             {
-                // x, y as stored (the game's convention: no y flip), z rebuilt, as "patchnormals" writes them
+                // the unit normal as "patchnormals" writes it (y as the game stores it: no flip); a
+                // stored channel kept as it is where the decode only rebuilds z
                 float X, Y, Z;
-                Materials::DecodeNormal(O.Enc, P, X, Y, Z);
-                Q[0] = O.Enc == Materials::NormalEncoding::Oct ? Materials::NormalByte(X) : O.Enc == Materials::NormalEncoding::AG ? P[3] : P[0];
-                Q[1] = O.Enc == Materials::NormalEncoding::Oct ? Materials::NormalByte(Y) : P[1];
+                Materials::DecodeNormal(O.Enc, O.Slope, P, X, Y, Z);
+                const bool Decoded = O.Enc == Materials::NormalEncoding::Oct || O.Enc == Materials::NormalEncoding::Slope;
+                Q[0] = Decoded ? Materials::NormalByte(X) : O.Enc == Materials::NormalEncoding::AG ? P[3] : P[0];
+                Q[1] = Decoded ? Materials::NormalByte(Y) : P[1];
                 Q[2] = O.Enc == Materials::NormalEncoding::XYZ ? P[2] : Materials::NormalByte(Z);
                 break;
             }

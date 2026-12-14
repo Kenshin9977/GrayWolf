@@ -3,8 +3,9 @@
 // The packed maps of an export split into standard files beside them (the split_maps setting):
 // for every image a <model>.materials.json reads in more than one role (a "nog": gloss, normal,
 // occlusion; a specular map with its gloss in alpha; a colour with its metalness in alpha), or as
-// an "ag" normal, one file per role in the layout other tools read: <stem>_normal (x, y, z),
-// <stem>_roughness (a gloss inverted), <stem>_ao, <stem>_metalness, <stem>_specular (rgb),
+// an "ag", "oct" or "slope" normal, one file per role in the layout other tools read: <stem>_normal
+// (the unit x, y, z), <stem>_roughness (a gloss inverted, through the game's curve when known),
+// <stem>_ao, <stem>_metalness, <stem>_specular (rgb, sRGB),
 // <stem>_albedo (rgb), <stem>_thickness, <stem>_opacity. Only the descriptions are read, so a
 // game supports it through its material adapter; the sidecars keep describing the files as stored.
 
@@ -26,7 +27,9 @@ namespace MaterialSplit
         int Channel = 0;               // Grey: the source's channel
         bool Invert = false;           // Grey: 255 - value (a gloss as a roughness)
         Materials::NormalEncoding Enc = Materials::NormalEncoding::XY;   // Normal: where x is
-        float GlossRange[2] = { -1.0f, -1.0f };   // Grey inverted: a gloss through Materials::RoughnessFromGloss
+        NormalSlope::Params Slope = NormalSlope::IwDxt5nm;                 // Normal, Enc Slope: its channels, scale, bias
+        float Gamma = 0.0f;            // Rgb: a gamma 2.0 map (> 0) written as sRGB, srgb(v^2)
+        float GlossRange[2] = { -1.0f, -1.0f };   // Grey roughness: through Materials::RoughnessFromSample
         float GlossBias = 2.0f;
         bool GlossSqrt = false;
         Materials::Description::MetalEncoding Metal = Materials::Description::MetalEncoding::Linear;   // Grey: a metalness decoded

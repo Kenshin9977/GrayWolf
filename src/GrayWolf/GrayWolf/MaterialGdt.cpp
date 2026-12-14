@@ -210,13 +210,13 @@ namespace
         return Once.Files.Get(To.string(), [&] { return GrownAs(From, To) ? 1 : 0; }) != 0;
     }
 
-    // A normal map packed with two channels (AG: x in alpha, y in green, DXT5nm, CoD4's; XY: x in
-    // red, y in green) as BO3's normalMap reads one, x, y, z in r, g, b: written to To, kept when
-    // newer than From. Read as it is, the packed file tilts every normal (z about 0.5), which
-    // lights a surface in dark speckles. Y stays as the source game has it (both CoD). The file
-    // has the last word over the description: grey in r, g, b with the alpha varying is AG
-    // whatever Enc says (CoD4's adapter leaves its normals at the XY default).
-    bool UnpackNormalAs(const fs::path& From, const fs::path& To, Materials::NormalEncoding Enc, bool& AsAg)
+    // A normal map packed with two channels (AG: x in alpha, y in green, DXT5nm; XY: x in red, y in
+    // green; Slope: the two slopes of CoD2 to Ghosts, NormalSlope.h) as BO3's normalMap reads one,
+    // the unit x, y, z in r, g, b: written to To, kept when newer than From. Read as it is, the
+    // packed file tilts every normal (z about 0.5), which lights a surface in dark speckles. Y stays
+    // as the source game has it (both CoD). For an XY description the file has the last word:
+    // grey in r, g, b with the alpha varying is AG (an older adapter left such normals at XY).
+    bool UnpackNormalAs(const fs::path& From, const fs::path& To, Materials::NormalEncoding Enc, const NormalSlope::Params& Slope, bool& AsAg)
     {
         std::error_code Ec, Ec2;
         int W = 0, H = 0, N = 0;
@@ -232,7 +232,7 @@ namespace
             Low = std::min<int>(Low, P[3]);
             High = std::max<int>(High, P[3]);
         }
-        if (Enc != Materials::NormalEncoding::Oct && Count > 0 && Grey < Count * 4 && High - Low > 8) Enc = Materials::NormalEncoding::AG;
+        if (Enc == Materials::NormalEncoding::XY && Count > 0 && Grey < Count * 4 && High - Low > 8) Enc = Materials::NormalEncoding::AG;
         AsAg = Enc == Materials::NormalEncoding::AG;
         if (fs::is_regular_file(To, Ec) && fs::last_write_time(To, Ec) >= fs::last_write_time(From, Ec2) && !Ec && !Ec2)
         {
@@ -244,20 +244,21 @@ namespace
         {
             const stbi_uc* P = Px + I * 4;
             float X, Y, Z;
-            Materials::DecodeNormal(Enc, P, X, Y, Z);
-            Rgb[I * 3] = Enc == Materials::NormalEncoding::Oct ? Materials::NormalByte(X) : Enc == Materials::NormalEncoding::AG ? P[3] : P[0];
-            Rgb[I * 3 + 1] = Enc == Materials::NormalEncoding::Oct ? Materials::NormalByte(Y) : P[1];
+            Materials::DecodeNormal(Enc, Slope, P, X, Y, Z);
+            const bool Decoded = Enc == Materials::NormalEncoding::Oct || Enc == Materials::NormalEncoding::Slope;
+            Rgb[I * 3] = Decoded ? Materials::NormalByte(X) : Enc == Materials::NormalEncoding::AG ? P[3] : P[0];
+            Rgb[I * 3 + 1] = Decoded ? Materials::NormalByte(Y) : P[1];
             Rgb[I * 3 + 2] = Materials::NormalByte(Z);
         }
         stbi_image_free(Px);
         return stbi_write_png(To.string().c_str(), W, H, 3, Rgb.data(), W * 3) != 0;
     }
     // once per file written (1: unpacked, 2: as AG whatever Enc said, the file grey with an alpha)
-    bool UnpackNormal(Builder::Work& Once, const fs::path& From, const fs::path& To, Materials::NormalEncoding Enc, bool& AsAg)
+    bool UnpackNormal(Builder::Work& Once, const fs::path& From, const fs::path& To, Materials::NormalEncoding Enc, const NormalSlope::Params& Slope, bool& AsAg)
     {
         const int Done = Once.Files.Get(To.string(), [&] {
             bool Ag = false;
-            if (!UnpackNormalAs(From, To, Enc, Ag)) return 0;
+            if (!UnpackNormalAs(From, To, Enc, Slope, Ag)) return 0;
             return Ag && Enc != Materials::NormalEncoding::AG ? 2 : 1;
         });
         AsAg = Done == 2 || Enc == Materials::NormalEncoding::AG;
@@ -820,10 +821,11 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
         const fs::path From = (Dir / fs::path(Normal.Path)).lexically_normal();
         const fs::path To = fs::path(From).replace_filename(From.stem().string() + "_xyz.png");
         bool AsAg = false;
-        if (UnpackNormal(*Done, From, To, D.NormalEnc, AsAg))
+        if (UnpackNormal(*Done, From, To, D.NormalEnc, D.Slope, AsAg))
         {
             Normal.Path = (fs::path(Normal.Path).parent_path() / To.filename()).generic_string();
-            Counter(D.NormalEnc == Materials::NormalEncoding::Oct ? "normals_unpacked_oct" : AsAg ? "normals_unpacked_ag" : "normals_unpacked_xy")++;
+            Counter(D.NormalEnc == Materials::NormalEncoding::Oct ? "normals_unpacked_oct" : D.NormalEnc == Materials::NormalEncoding::Slope ? "normals_unpacked_slope"
+                    : AsAg ? "normals_unpacked_ag" : "normals_unpacked_xy")++;
         }
         else
             Counter("normals_not_unpacked")++;

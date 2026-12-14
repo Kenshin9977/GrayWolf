@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/Kenshin9977/GrayWolf/tree/master/doc
+    about: What each game exports, the export formats and command line options

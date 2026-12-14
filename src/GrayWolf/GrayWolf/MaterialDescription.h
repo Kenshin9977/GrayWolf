@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ByteView.h"
+#include "NormalSlope.h"
 
 // One material description for every game: which file is the colour, normal, roughness or gloss,
 // occlusion, specular or metalness, emission, transmission, which channel holds each value, and the
@@ -31,11 +32,19 @@ namespace Materials
     // x = (u + v) / 2, y = (u - v) / 2, z = 1 - |x| - |y|. Measured 2026-12-13 (C:\tmp\nog-test): the
     // texels fill the square up to r 1.41 on the diagonals (a plain pair stops at 1), and this
     // decoding leaves the least curl in the normals of IW, MW2019, MWIII, Vanguard, BO6 and BO7.
-    enum class NormalEncoding { XY, AG, XYZ, Oct };
+    // Slope: two slopes, the normal normalize(sx, sy, 1) (NormalSlope.h, Description::Slope: CoD2
+    // to Ghosts as stored, "patchnormals" off; on, their files are written XYZ).
+    enum class NormalEncoding { XY, AG, XYZ, Oct, Slope };
 
-    // A texel's normal (x, y, z unit, z >= 0, y as the game stores it) from its rgba bytes
-    inline void DecodeNormal(NormalEncoding Enc, const uint8_t* P, float& X, float& Y, float& Z)
+    // A texel's normal (x, y, z unit, z >= 0, y as the game stores it) from its rgba bytes; S: a
+    // Slope encoding's channels, scale and bias
+    inline void DecodeNormal(NormalEncoding Enc, const NormalSlope::Params& S, const uint8_t* P, float& X, float& Y, float& Z)
     {
+        if (Enc == NormalEncoding::Slope)
+        {
+            NormalSlope::Unit(S, P[S.Channel[0] & 3] / 255.0f, P[S.Channel[1] & 3] / 255.0f, X, Y, Z);
+            return;
+        }
         if (Enc == NormalEncoding::Oct)
         {
             const float U = P[1] / 127.5f - 1.0f, V = P[3] / 127.5f - 1.0f;
@@ -54,7 +63,7 @@ namespace Materials
     // its name in a sidecar ("normal": {"encoding": ...})
     inline const char* NormalEncodingName(NormalEncoding E)
     {
-        return E == NormalEncoding::AG ? "ag" : E == NormalEncoding::XYZ ? "xyz" : E == NormalEncoding::Oct ? "oct" : "xy";
+        return E == NormalEncoding::AG ? "ag" : E == NormalEncoding::XYZ ? "xyz" : E == NormalEncoding::Oct ? "oct" : E == NormalEncoding::Slope ? "slope" : "xy";
     }
 
     // A texture file (relative to the model file) and the channel holding the value (0..3 = rgba;
@@ -141,6 +150,7 @@ namespace Materials
         bool Multiply = false;
         Map Normal;
         NormalEncoding NormalEnc = NormalEncoding::XY;
+        NormalSlope::Params Slope = NormalSlope::IwDxt5nm;   // NormalEnc Slope: x and y's channels, scale and bias
         bool NormalFlipY = false;
         Map Roughness;
         Map Metalness;                  // metal workflow
@@ -153,6 +163,9 @@ namespace Materials
         enum class MetalEncoding { Linear, Reflectance, ReflectanceLinear };
         MetalEncoding MetalEnc = MetalEncoding::Linear;
         Map Specular;                   // sRGB F0 colour, used when Metalness is empty
+        // the specular map's encoding when it is not sRGB: 2.0 where the game's shaders square its
+        // sample (MW2, MW3, CoD Online, Black Ops, BO2, Ghosts), the value map^2
+        float SpecularGamma = 0.0f;
         // A pre-PBR specular map (reflection colour, not F0): F0 = map * SpecularScale, the colour
         // kept whole instead of what the reflection takes from it.
         bool LegacySpecular = false;
@@ -165,12 +178,14 @@ namespace Materials
         // The gloss (a roughness map read inverted) the map's 0..1 spans, on Black Ops III's 0..17
         // scale (its glossRange: min, max; log2 of the specular power, as its gbuffer shader reads
         // it): the material's constants (BO3, BO4), else the power the game's lit shaders take of
-        // the gloss (pre-PBR exp2(9.3775 g) IW, exp2(13 g) Black Ops; AW, MWR exp2(16 g); WWII 17 for
-        // its exp2(18 g)); GlossRange[0] < 0: not known (the full range)
+        // the gloss (pre-PBR exp2(13 g) Black Ops; the IW games' Phong exp2(9.3775 g) + 7 as the Blinn
+        // power 4 (exp2(9.3775 g) + 7): 2..11.3775, bias 30; AW, MWR exp2(16 g); WWII 17 for its
+        // exp2(18 g)). A roughness map not inverted with a range: its gloss is 1 - the sample (Black
+        // Ops' specular alpha, RoughnessFromSample). GlossRange[0] < 0: not known (the full range)
         float GlossRange[2] = { -1.0f, -1.0f };
         // The rest of the game's curve, read in its lit shaders (RoughnessFromGloss): GGX alpha^2 =
-        // 2 / (p + GlossBias) (WWII 1, the others 2); GlossSqrt: the map stores 1 - (1 - g)^2, the
-        // shader takes g = 1 - sqrt(1 - stored) (Infinite Warfare, Modern Warfare 2019)
+        // 2 / (p + GlossBias) (WWII 1, the IW games 30, the others 2); GlossSqrt: the map stores
+        // 1 - (1 - g)^2, the shader takes g = 1 - sqrt(1 - stored) (Infinite Warfare, Modern Warfare 2019)
         float GlossBias = 2.0f;
         bool GlossSqrt = false;
         Map Occlusion;
@@ -204,8 +219,11 @@ namespace Materials
     // Advances in Call of Duty: WWII", 2018, slide 6; AW 2015 eq. 4-5): roughness (2 / (p + 2))^(1/4).
     // The bias and the sqrt decode (Description::GlossBias, GlossSqrt) as each game's lit pixel
     // shaders do it: WWII 2 / (1 + exp2(18 g)); Infinite Warfare and Modern Warfare 2019
-    // g' = 1 - sqrt(1 - g), 2 / (exp2(20 g') + 2) (their DXBC, 2026-12).
-    // A range not known (lo < 0): 1 - g. At g 0.5: WWII 0.25, AW 0.30, Black Ops 0.38, IW7 0.43.
+    // g' = 1 - sqrt(1 - g), 2 / (exp2(20 g') + 2) (their DXBC, 2026-12). The IW games' (CoD4 to
+    // CoD Online) light a Phong lobe of power exp2(9.3775 g) + 7 (R.L, their sun-lit ps_3_0): as a
+    // Blinn power, the usual factor 4 (an approximation), p = exp2(2 + 9.3775 g) + 28, so range
+    // 2..11.3775 and bias 2 + 28 = 30: roughness 0.49 / 0.35 / 0.17 at g 0 / 0.5 / 1.
+    // A range not known (lo < 0): 1 - g. At g 0.5: WWII 0.25, AW 0.30, IW 0.35, Black Ops 0.38, IW7 0.43.
     inline float RoughnessFromGloss(float G, const float Range[2], float Bias = 2.0f, bool Sqrt = false)
     {
         if (Range[0] < 0.0f) return 1.0f - G;
@@ -217,8 +235,18 @@ namespace Materials
     {
         return RoughnessFromGloss(G, D.GlossRange, D.GlossBias, D.GlossSqrt);
     }
+    // A roughness map's sample (0..1) as the roughness: Invert, the sample is a gloss g, else a
+    // roughness-like value whose gloss is 1 - it (Black Ops' specular alpha); through the gloss curve
+    // when the range is known, else 1 - g
+    inline float RoughnessFromSample(float V, bool Invert, const float Range[2], float Bias = 2.0f, bool Sqrt = false)
+    {
+        if (Range[0] < 0.0f) return Invert ? 1.0f - V : V;
+        return RoughnessFromGloss(Invert ? V : 1.0f - V, Range, Bias, Sqrt);
+    }
     // The curve as Black Ops III's linear one (alpha^2 = 2 / (exp2(lo + g (hi - lo)) + 2), its
-    // glossRange): the least-squares line through log2(2 / alpha^2 - 2) over g, within 0..17. The
+    // glossRange): the least-squares line through log2(2 / alpha^2 - 2) over g, within 0..17 (a
+    // line whose lo falls below 0 fitted again through lo = 0, the best line the range can hold:
+    // Infinite Warfare's sqrt curve [0, 14.33], not the free fit's hi with its lo cut off). The
     // range itself when it already has that form.
     inline void GlossRangeAsBo3(const Description& D, float Out[2])
     {
@@ -233,7 +261,8 @@ namespace Materials
             const double Y = std::log2(std::max(2.0 / A2 - 2.0, 1.0));
             Sx += G, Sy += Y, Sxx += double(G) * G, Sxy += G * Y;
         }
-        const double Slope = (N * Sxy - Sx * Sy) / (N * Sxx - Sx * Sx), Lo = (Sy - Slope * Sx) / N;
+        double Slope = (N * Sxy - Sx * Sy) / (N * Sxx - Sx * Sx), Lo = (Sy - Slope * Sx) / N;
+        if (Lo < 0.0) Lo = 0.0, Slope = Sxy / Sxx;
         Out[0] = (float)std::clamp(Lo, 0.0, 17.0), Out[1] = (float)std::clamp(Lo + Slope, 0.0, 17.0);
     }
 
@@ -276,12 +305,27 @@ namespace Materials
     const IAdapter& DefaultAdapter();                  // texture name suffixes
     // The pre-PBR games' (colorMap, normalMap, specularMap, its alpha a gloss or, AlphaIsRoughness,
     // a roughness (Black Ops: the BO3 gloss of the same textures is 255 - alpha); ColourGamma2: the
-    // colour maps are gamma 2.0), the alpha mode from the technique set's name (r0 opaque, t0 cut
-    // out, b0 blended, *_multiply multiplied): a game registers it as its own adapter. Gloss: the
-    // specular power its lit pixel shaders take of the gloss, the description's GlossRange (0..max):
-    // Iw exp2(9.3775 g) (CoD4, WaW, MW2, MW3, CoD Online), Treyarch exp2(13 g) (Black Ops, BO2).
+    // colour and specular maps are gamma 2.0, their shaders square both samples), the alpha mode
+    // from the technique set's name (r0 opaque, t0 cut out, b0 blended, *_multiply multiplied): a
+    // game registers it as its own adapter. Gloss: the specular power its lit pixel shaders take of
+    // the gloss, the description's GlossRange and GlossBias: Iw a Phong exp2(9.3775 g) + 7 (CoD4,
+    // WaW, MW2, MW3, CoD Online; RoughnessFromGloss), Treyarch a Blinn exp2(13 g) (Black Ops, BO2).
+    // The specular map's strength: Iw a reflection colour, F0 = map * 0.2 (a dielectric-like
+    // strength for their common white "$white-rgb"), MW2, MW3 and CoD Online's the material's
+    // envMapParms.x (their constant table, GameReaders::AddIwMaterialConstants) on map^2;
+    // Treyarch F0 = map^2 itself (Lazarov's model,
+    // BO1's layered shaders: F = s^2 + (1 - s^2) ...).
     enum class LegacyGloss { Iw, Treyarch };
     const IAdapter& LegacySpecularAdapter(bool AlphaIsRoughness, bool ColourGamma2, LegacyGloss Gloss);
+    // A game whose shaders read its normal maps as slopes (NormalSlope.h): the description's normal
+    // as the file is written, "xyz" when the image was patched (unit X, Y, Z, "patchnormals" on),
+    // else "slope" with the game's channels, scale and bias
+    inline void SlopeNormals(Description& D, const NormalSlope::Params& S, bool Patched)
+    {
+        if (D.Normal.Empty()) return;
+        D.NormalEnc = Patched ? NormalEncoding::XYZ : NormalEncoding::Slope;
+        D.Slope = S;
+    }
 
     // The role a file name's suffix gives (_c colour, _n normal, _g gloss, _s specular, _o
     // occlusion, _e emissive and their long forms), a "-<hash>" tail ignored.
@@ -341,8 +385,19 @@ namespace Materials
         std::vector<Source> Sources;    // the raw inputs, parallel to Materials
     };
     std::string SidecarPath(const std::string& ModelPath);  // <dir>/<stem>.materials.json
+    // A sidecar as WriteSidecar writes it at Path: a metalness read from the colour map's alpha
+    // (MetalEncoding::ReflectanceLinear, IwMaterialAlpha::ColourReflectance) left out where that
+    // image's format holds no alpha (ExportWriters::ImageAlpha: BC1, BC4, BC5... decode to alpha 255,
+    // which read as full metal: cloth and lenses as chrome), the material a dielectric. Unknown: an
+    // image whose format is not known yet (a model's textures the run writes after its sidecar).
+    // Out: S's copy, when it changed; the sidecar to write, S or Out.
+    const Sidecar& WithColourAlpha(const Sidecar& S, const std::string& Path, Sidecar& Out, bool* Unknown = nullptr);
     bool WriteSidecar(const std::string& Path, const Sidecar& S);   // a file already holding it is left alone
     bool SidecarHolds(const std::string& Path, const Sidecar& S);   // the file holds exactly what WriteSidecar writes
+    // The sidecars WriteSidecar wrote while an image of theirs was not written yet, done again now
+    // (WithColourAlpha in the file, the rest as written): once the run's images are all written,
+    // before a pass reads them (MaterialGdt, MaterialSplit, ModelImages). The materials changed.
+    size_t SettleSidecars();
     bool ReadSidecar(const std::string& Path, Sidecar& S);
     // Every file path a sidecar holds (its descriptions' maps, its sources' images), to read or change
     void ForEachPath(Sidecar& S, const std::function<void(std::string& Path)>& F);

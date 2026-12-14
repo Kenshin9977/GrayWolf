@@ -468,6 +468,7 @@ void LoadGamePanel::Script(const std::string& StepJson)
     if (St.contains("tab")) WantTab = St["tab"].get<std::string>() == "zone" ? 1 : 0;
     if (St.contains("query")) SetBuf(AssetQueryBuf, sizeof(AssetQueryBuf), St["query"].get<std::string>());
     if (St.contains("zonefilter")) SetBuf(DiskZoneFilterBuf, sizeof(DiskZoneFilterBuf), St["zonefilter"].get<std::string>());
+    if (St.contains("search")) SetBuf(SettingsSearchBuf, sizeof(SettingsSearchBuf), St["search"].get<std::string>());
     if (St.contains("dismiss"))
     {
         std::lock_guard<std::mutex> Lock(Mutex);

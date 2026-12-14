@@ -56,6 +56,7 @@ namespace
         { "bo3_usermap_debug", "--bo3-usermap-debug", &CliOptions::Bo3UsermapDebug },
         { "map_collision", "--map-collision", &CliOptions::MapCollision },
         { "map_navmesh", "--map-navmesh", &CliOptions::MapNavmesh },
+        { "map_lighting", "--map-lighting", &CliOptions::MapLighting },
         { "map_content", "--map-content", &CliOptions::MapContent },
         { "language", "--language", &CliOptions::Language },
         { "decompile", "--decompile", &CliOptions::Decompile },

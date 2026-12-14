@@ -135,6 +135,11 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    "on|off: also write the map's AI navigation mesh as <map>_navmesh.json (faces, edges, adjacency, "
                    "per-face data; Black Ops 4's Havok navmesh)")
         ->group("Shared options");
+    App.add_option("--map-lighting", Options.MapLighting,
+                   "off|on|raw (on): the map's baked lighting (Black Ops III's probe volumes) in the .glb: each world "
+                   "vertex's light as _BAKED_LIGHT, each placed model's ambient cube in its extras; raw also writes the "
+                   "volumes and reflection probes as DDS with probes.json")
+        ->group("Shared options");
     App.add_option("--map-content", Options.MapContent,
                    "all|terrain: the whole map, or its terrain alone (meshes and their materials; no models, "
                    "lights or entities)")

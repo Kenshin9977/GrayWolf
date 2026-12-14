@@ -188,6 +188,7 @@ private:
     std::string DiskZonesFor;
     char DiskZoneFilterBuf[128]{};
     char DiskNameFilterBuf[256]{};               // Context::NameFilter, saved
+    char SettingsSearchBuf[128]{};               // the settings search (DiskGame::SearchText), not saved
     std::vector<std::string> DiskZonesToExport;  // snapshotted for the worker
     std::string DiskExportedTo;                  // <out>/<game id> of the last export
     std::atomic<bool> DiskCancel{false};
@@ -267,6 +268,9 @@ private:
         // written into a Black Ops III Mod Tools tree: its root, the files to open there, the steps left
         std::string ModToolsRoot;
         std::vector<std::string> ModToolsFiles, ModToolsNext;
+        // maps written: their files by the run's settings, and the outputs not asked for
+        // (DiskGame::MapFiles, MapAlsoAvailable)
+        std::string MapFiles, MapAlso;
     } LastRun;
     float DiskFraction = 0.0f;                   // the running export's progress, under Mutex
     std::string DiskStep;

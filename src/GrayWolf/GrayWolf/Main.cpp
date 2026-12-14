@@ -446,7 +446,8 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
 
         CleanupFilesystem();
         // GUI only (never a CLI run, so never an export or a regress); off with auto_update=false
-        // or GRAYWOLF_NO_UPDATE. Runs on a worker thread.
+        // or GRAYWOLF_NO_UPDATE, except its local part (an app update left unfinished finished or
+        // undone, Updater::CleanupLeftovers). Runs on a worker thread.
         Updater::Background::Start(true);
 
         // A plain double-click (no CLI args) opens the Dear ImGui + D3D11 shell, same as `ui ""`

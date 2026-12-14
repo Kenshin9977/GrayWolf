@@ -308,37 +308,53 @@ def layer_uv(nt, uv, scale, rotation, y):
 
 
 def normal_xy(nt, m, y, vec=None):
-    """A normal map's (x, y, 0) in -1..1 as the game reads it (x in r, or in a for ag), or None."""
+    """A normal map's slopes (x / z, y / z, 0) as the game reads it, or None: normal_out makes them
+    normalize(x / z, y / z, 1), the normal itself. xy, ag: a unit vector's x, y (x in r, or in a),
+    z rebuilt; xyz: all three; oct: IW to BO7's nog; slope: the two slopes CoD2 to Ghosts store
+    (GrayWolf's NormalSlope.h: channel * scale + bias, z 1)."""
     n = tex_node(nt, m, False, y, vec)
     if n is None:
         return None
-    xy = n.outputs["Color"]
-    if m.get("encoding") == "oct":
-        # IW to BO7's nog: u in g, v in a turned 45 degrees (x = g + a - 1, y = g - a), z = 1 - |x| - |y|;
-        # (x / z, y / z) gives normal_out's (x, y, 1) that direction
-        sep = nt.nodes.new("ShaderNodeSeparateColor")
-        nt.links.new(n.outputs["Color"], sep.inputs[0])
-        x = fmath(nt, "SUBTRACT", fmath(nt, "ADD", sep.outputs[1], n.outputs["Alpha"], y=y), 1.0, y=y)
-        yy = fmath(nt, "SUBTRACT", sep.outputs[1], n.outputs["Alpha"], y=y)
+    enc = m.get("encoding", "xy")
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    sep.location = (-450, y)
+    nt.links.new(n.outputs["Color"], sep.inputs[0])
+
+    def ch(c):
+        return n.outputs["Alpha"] if c == 3 else sep.outputs[c]
+
+    def signed(c):
+        return fmath(nt, "MULTIPLY_ADD", ch(c), 2.0, -1.0, y=y)
+
+    z = None
+    if enc == "slope":
+        s = m.get("slope") or {}
+        sc, b = s.get("scale", [2.0, 2.0]), s.get("bias", [-1.0, -1.0])
+        x = fmath(nt, "MULTIPLY_ADD", ch(CHANNEL.get(s.get("x", "a"), 3)), sc[0], b[0], y=y)
+        yy = fmath(nt, "MULTIPLY_ADD", ch(CHANNEL.get(s.get("y", "g"), 1)), sc[1], b[1], y=y)
+    elif enc == "oct":
+        # u in g, v in a turned 45 degrees: x = g + a - 1, y = g - a, z = 1 - |x| - |y|
+        x = fmath(nt, "SUBTRACT", fmath(nt, "ADD", ch(1), ch(3), y=y), 1.0, y=y)
+        yy = fmath(nt, "SUBTRACT", ch(1), ch(3), y=y)
         z = fmath(nt, "SUBTRACT", fmath(nt, "SUBTRACT", 1.0, fmath(nt, "ABSOLUTE", x, y=y), y=y), fmath(nt, "ABSOLUTE", yy, y=y), y=y)
         z = fmath(nt, "MAXIMUM", z, 0.05, y=y)
-        comb = nt.nodes.new("ShaderNodeCombineXYZ")
-        nt.links.new(fmath(nt, "DIVIDE", x, z, y=y), comb.inputs[0])
-        nt.links.new(fmath(nt, "DIVIDE", yy, z, y=y), comb.inputs[1])
-        return comb.outputs[0]
-    if m.get("encoding") == "ag":
-        sep = nt.nodes.new("ShaderNodeSeparateColor")
-        comb = nt.nodes.new("ShaderNodeCombineXYZ")
-        nt.links.new(n.outputs["Color"], sep.inputs[0])
-        nt.links.new(n.outputs["Alpha"], comb.inputs[0])
-        nt.links.new(sep.outputs[1], comb.inputs[1])
-        xy = comb.outputs[0]
-    return vmath(nt, "MULTIPLY_ADD", xy, (2.0, 2.0, 0.0), (-1.0, -1.0, 0.0), y)
+    else:
+        x, yy = signed(3 if enc == "ag" else 0), signed(1)
+        if enc == "xyz":
+            z = fmath(nt, "MAXIMUM", signed(2), 0.05, y=y)
+        else:
+            r2 = fmath(nt, "ADD", fmath(nt, "MULTIPLY", x, x, y=y), fmath(nt, "MULTIPLY", yy, yy, y=y), y=y)
+            z = fmath(nt, "SQRT", fmath(nt, "MAXIMUM", one_minus(nt, r2, y), 0.0025, y=y), y=y)
+    comb = nt.nodes.new("ShaderNodeCombineXYZ")
+    comb.location = (-100, y)
+    nt.links.new(x if z is None else fmath(nt, "DIVIDE", x, z, y=y), comb.inputs[0])
+    nt.links.new(yy if z is None else fmath(nt, "DIVIDE", yy, z, y=y), comb.inputs[1])
+    return comb.outputs[0]
 
 
 def normal_out(nt, bsdf, xy, flip_y, y):
-    """(x, y) in -1..1 as Blender's tangent normal: OpenGL green (a DirectX map's y negated), z
-    rebuilt by the node's normalise."""
+    """Slopes (x, y) as Blender's tangent normal normalize(x, y, 1) (the node's normalise): OpenGL
+    green (a DirectX map's y negated)."""
     c = vmath(nt, "MULTIPLY_ADD", xy, (0.5, 0.5 if flip_y else -0.5, 0.0), (0.5, 0.5, 1.0), y)
     nm = nt.nodes.new("ShaderNodeNormalMap")
     nm.location = (-100, y)
@@ -347,23 +363,24 @@ def normal_out(nt, bsdf, xy, flip_y, y):
 
 
 def roughness_of(nt, m, value, y, vec=None, gloss_range=None, gloss_bias=2.0, gloss_sqrt=False):
-    """A roughness map's channel; a gloss (invert) through the game's curve when its range is known
-    (g = 1 - sqrt(1 - g) when gloss_sqrt, power p = 2^(lo + g (hi - lo)), GGX alpha^2 =
-    2 / (p + bias), roughness alpha^(1/2): Materials::RoughnessFromGloss), else 1 - it; no map: the value."""
+    """A roughness map's channel; through the game's gloss curve when its range is known, the gloss g
+    the channel (invert) or 1 - it (g = 1 - sqrt(1 - g) when gloss_sqrt, power p = 2^(lo + g (hi - lo)),
+    GGX alpha^2 = 2 / (p + bias), roughness alpha^(1/2): Materials::RoughnessFromSample); else a gloss
+    (invert) as 1 - it; no map: the value."""
     r = tex_node(nt, m, False, y, vec)
     if r is None:
         return value
     out = channel(nt, r, m.get("channel", "r"), y)
-    if not m.get("invert"):
-        return out
     if gloss_range and gloss_range[0] >= 0:
+        if not m.get("invert"):
+            out = one_minus(nt, out, y)
         if gloss_sqrt:
             out = one_minus(nt, fmath(nt, "SQRT", one_minus(nt, out, y), y=y), y)
         e = fmath(nt, "MULTIPLY_ADD", out, gloss_range[1] - gloss_range[0], gloss_range[0], y=y)
         p = fmath(nt, "POWER", 2.0, e, y=y)
         a = fmath(nt, "DIVIDE", 2.0, fmath(nt, "ADD", p, gloss_bias, y=y), y=y)
         return fmath(nt, "POWER", a, 0.25, y=y)
-    return one_minus(nt, out, y)
+    return one_minus(nt, out, y) if m.get("invert") else out
 
 
 def layered(nt, d, uv, base_rough):
@@ -479,11 +496,20 @@ def sidecar_material(name, d, src):
                 feed(nt, bsdf.inputs["Specular IOR Level"], fmath(nt, "MULTIPLY", fmath(nt, "MINIMUM", v, 0.1, y=-1000), 12.5, y=-1000))
             mv = fmath(nt, "MULTIPLY_ADD", v, 1.0 / 0.9, -0.1 / 0.9, y=-900, clamp=True)
         feed(nt, bsdf.inputs["Metallic"], mv)
-    sp = tex_node(nt, d.get("specular"), True, -900) if mt is None else None
+    # a specular map not sRGB (MW2 to Ghosts: map^2) read as data and raised to its gamma
+    sgamma = (d.get("specular") or {}).get("gamma", 0.0)
+    sp = tex_node(nt, d.get("specular"), not sgamma, -900) if mt is None else None
     if sp is not None and "Specular IOR Level" in bsdf.inputs:
         bw = nt.nodes.new("ShaderNodeRGBToBW")
         bw.location = (-450, -900)
-        nt.links.new(sp.outputs["Color"], bw.inputs[0])
+        sc = sp.outputs["Color"]
+        if sgamma:
+            g = nt.nodes.new("ShaderNodeGamma")
+            g.location = (-600, -900)
+            g.inputs["Gamma"].default_value = sgamma
+            nt.links.new(sc, g.inputs["Color"])
+            sc = g.outputs[0]
+        nt.links.new(sc, bw.inputs[0])
         scale = d["specular"].get("scale", 1.0) if d["specular"].get("legacy") else 1.0
         feed(nt, bsdf.inputs["Specular IOR Level"], fmath(nt, "MULTIPLY", bw.outputs[0], 12.5 * scale, y=-900, clamp=False))
     n = normal_xy(nt, d["normal"], -300) if d.get("normal") else None

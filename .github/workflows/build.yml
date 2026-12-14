@@ -296,5 +296,16 @@ jobs:
       - name: Create the release
         shell: pwsh
         run: |
-          gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --title "GrayWolf ${{ github.ref_name }}" `
-            --generate-notes $env:SETUP_EXE $env:APP_ZIP $env:PKG_ZIP manifest.json
+          # the release notes: the annotated tag's message without its subject line (written for users,
+          # see graywolf-tools/docs/updates-and-ci.md); GitHub's generated list of commits only without one
+          $tag = "${{ github.ref_name }}"
+          git fetch --force origin "refs/tags/${tag}:refs/tags/${tag}"
+          $notes = (git tag -l --format='%(contents:body)' $tag | Out-String).Trim()
+          if ($notes) {
+            Set-Content release-notes.md $notes -Encoding utf8NoBOM
+            gh release create $tag --repo "${{ github.repository }}" --title "GrayWolf $tag" `
+              --notes-file release-notes.md $env:SETUP_EXE $env:APP_ZIP $env:PKG_ZIP manifest.json
+          } else {
+            gh release create $tag --repo "${{ github.repository }}" --title "GrayWolf $tag" `
+              --generate-notes $env:SETUP_EXE $env:APP_ZIP $env:PKG_ZIP manifest.json
+          }

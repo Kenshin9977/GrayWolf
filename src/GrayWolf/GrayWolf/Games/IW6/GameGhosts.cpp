@@ -62,5 +62,8 @@ std::unique_ptr<XImageDDS> GameGhosts::DecodePakImage(const GhostsGfxImage& Info
 {
     uint32_t ResultSize = 0;
     auto ImageData = PAKSupport::GhostsExtractImagePackage(PakPath, Start, End - Start, ResultSize);
-    return GameReaders::TranslatePakImage(std::move(ImageData), ResultSize, Info.ImageFormat, Info.MapType, Width, Height, Usage);
+    auto Result = GameReaders::TranslatePakImage(std::move(ImageData), ResultSize, Info.ImageFormat, Info.MapType, Width, Height, Usage);
+    // its normal maps (BC5 signed) are two slopes, 2 n (`add r.xy, n, n`): the unit normal they light with
+    if (Result != nullptr && Result->ImagePatchType == ImagePatch::Normal_Expand) Result->ImagePatchType = ImagePatch::Normal_Slope_Ghosts;
+    return Result;
 }

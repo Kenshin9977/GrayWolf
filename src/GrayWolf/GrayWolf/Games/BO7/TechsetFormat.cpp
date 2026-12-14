@@ -106,7 +106,13 @@ namespace
             if (const int64_t P = Z.Ptr(Pos + 0x60); P >= 0) Raw["0x60[]"] = Techsets::Hex(B, P, (int64_t)Count * 8);
             if (O.BaseSlot >= 0) Raw[std::format("0x{:x}", O.BaseSlot)] = std::format("{:x}", B[(size_t)(Pos + O.BaseSlot)]);
             const int64_t G = O.ArgGroups;
-            Raw["arg_groups"] = std::format("{} constants, {} resources, {} last", B[(size_t)(Pos + G)], B[(size_t)(Pos + G + 1)], B[(size_t)(Pos + G + 2)]);
+            // the counts of the argument types, five u8 in a row: perPrim (type 0), perObject (1), the
+            // stable constants (2), the resources, the last group (11); they sum to the argument count
+            // (2026-12-13: BO7 12 105 techniques of techsets_global, _global_stream_mp,
+            // _mp_sat_lm_avalon_ob, _zm_sat_ztron4, 42 with two perObject constants; MW4's
+            // techsets_mp_rew_zodiac 2 271, 6 with one perPrim). Written in the order first read
+            Raw["arg_groups"] = std::format("{} constants, {} resources, {} last, {} perPrim, {} perObject", B[(size_t)(Pos + G)],
+                                            B[(size_t)(Pos + G + 1)], B[(size_t)(Pos + G + 2)], B[(size_t)(Pos + G - 2)], B[(size_t)(Pos + G - 1)]);
         }
 
     private:

@@ -16,6 +16,7 @@ namespace Maps
         std::string Sky;         // a sky texture relative to the script ("" when none)
         const float* Sun = nullptr;   // unit vector toward the sun, game space (null: unknown)
         bool Atmosphere = false;      // the sky is the game's atmosphere: a physical sky in Blender
+        const float* SunColor = nullptr;   // the sun's hue, linear RGB (null: white)
     };
 
     std::string ImportScript(const ImportScriptParams& P);

@@ -755,6 +755,14 @@ namespace
         const auto Begin = Clock::now();
         const auto Told = Reporting();
         const auto Log = Told && Told->Log ? Told->Log : std::function<void(const std::string&)>();
+        // one process reads them at a time (its own lock, apart from the build's: For holds that
+        // one while it calls this); one that waited finds the side file made
+        wolff::IndexLock Lock;
+        if (!Lock.Acquire(File + ".side.lock", Cancel || !Told ? Cancel : Told->Cancel, [&] {
+                if (Log) Log("install index: another GrayWolf is adding " + SideVersions() + " to it, waiting for it");
+            }))
+            return std::string();
+        if (SideFresh(File)) return std::string();
         ExportOptions Indexing = Options;
         Indexing.Indexing = true;
         std::vector<wolff::IndexedZone> Read(Names.size());
@@ -1048,6 +1056,22 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
     };
     wolff::InstallIndex& Ix = Out->Ix;
 
+    // one GrayWolf process makes an install's index at a time (the GUI, a CLI run, an MCP server's
+    // children: two writing its partial file at once left zones listing another zone's assets): the
+    // lock beside it held from here to the partial file's removal; one that waited finds the index
+    // made just below and reads it. A killed holder's lock goes with its process.
+    wolff::IndexLock Building;
+    {
+        const auto Told = Reporting();
+        if (!Building.Acquire(File + ".lock", Cancel || !Told ? Cancel : Told->Cancel, [&] {
+                if (Told && Told->Log) Told->Log("install index: another GrayWolf is making it, waiting for it");
+            }))
+        {
+            Error = "cancelled";
+            return nullptr;
+        }
+    }
+
     // the kept file, when its key is this one: read in place; one kept before weights: what an
     // export asks of it, until the install is indexed again (Build: the weights of the size estimate)
     if (Ix.LoadMapped(File, Key) && Ix.Zones().size() == Names.size()) return Done();
@@ -1231,6 +1255,7 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
     SaveSide(File, Side, Labels);
     std::error_code Ec;
     fs::remove(File + ".partial", Ec);
+    Building.Release();   // (the cipher's fit below writes nothing of the index)
     Out->BuildTimes = TimesReport(Names, Times, B.Threads, Since(Zones, Built),
                                   { { "before", Before }, { "add", Since(Built, Added) }, { "write", Since(Added) } },
                                   Report && Report->Log ? Report->Log : std::function<void(const std::string&)>());

@@ -61,11 +61,12 @@ cbuffer Material : register(b1)
     uint   Flags, NormalEncoding; float2 MaterialPad;
     float4 TintColor, TintParams, TintChannel, OffsetChannel, MaskChannel;
     float4 Layer[2], LayerTint[2], MaskScale, ColorTint, ColorMaskChannel;
-    float4 SpecularParams;   // x: the specular map's scale, y: 1 = pre-PBR (colour kept)
+    float4 SpecularParams;   // x: the specular map's scale, y: 1 = pre-PBR (colour kept), z: its gamma (0: sRGB)
     float4 TransmissionColor, TransmissionMask;   // rgb linear, w: 1 = the map is a thickness
     float4 AlphaParams, AlphaMask;                // the alpha map's low, high, uv scale; its channel
     float4 EmissiveColor;                         // rgb: the emission's colour (linear)
     float4 GlossParams;                           // xy: the gloss range (x < 0: 1 - g); z: metal 0 linear, 1 reflectance^2, 2 reflectance; w: gloss bias (< 0: sqrt decode)
+    float4 SlopeScaleBias, SlopeMaskX, SlopeMaskY; // NormalEncoding 4 (slopes): x, y = dot(t, mask) * scale + bias (NormalSlope.h)
 };
 cbuffer Scene : register(b2)
 {
@@ -130,6 +131,13 @@ float3 DecodeNormal(float4 t)
         o.z = max(1 - abs(o.x) - abs(o.y), 0);
         if (Flags & 256) o.y = -o.y;
         return normalize(o);
+    }
+    if (NormalEncoding == 4)
+    {
+        // two slopes, the normal normalize(sx, sy, 1) (NormalSlope::Unit)
+        float2 s = float2(dot(t, SlopeMaskX), dot(t, SlopeMaskY)) * SlopeScaleBias.xy + SlopeScaleBias.zw;
+        if (Flags & 256) s.y = -s.y;
+        return normalize(float3(s, 1));
     }
     float2 xy = NormalEncoding == 1 ? t.ag : t.rg;
     xy = xy * 2 - 1;
@@ -246,13 +254,15 @@ float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
     float3 color;
     {
         float rough = (Flags & 4) ? dot(RoughnessMap.Sample(Surface, uv), RoughMask) : RoughValue;
-        if (RoughInvert > 0.5)
+        if (GlossParams.x >= 0 && (Flags & 4))
         {
-            // Materials::RoughnessFromGloss; w: the bias, negative for the sqrt decode
-            if (GlossParams.w < 0) rough = 1 - sqrt(saturate(1 - rough));
-            rough = GlossParams.x < 0 ? 1 - rough
-                  : pow(2 / (exp2(GlossParams.x + rough * (GlossParams.y - GlossParams.x)) + abs(GlossParams.w)), 0.25);
+            // Materials::RoughnessFromSample: the gloss is the sample, or 1 - it for a roughness map
+            // not inverted (Black Ops); w: the bias, negative for the sqrt decode
+            float g = RoughInvert > 0.5 ? rough : 1 - rough;
+            if (GlossParams.w < 0) g = 1 - sqrt(saturate(1 - g));
+            rough = pow(2 / (exp2(GlossParams.x + g * (GlossParams.y - GlossParams.x)) + abs(GlossParams.w)), 0.25);
         }
+        else if (RoughInvert > 0.5) rough = 1 - rough;
         if (Flags & 2048)
             rough = lerp(LayerRoughness(LayerRough0, uv0, LayerTint[0], rough, MaterialPad.x > 0.5),
                          LayerRoughness(LayerRough1, uv1, LayerTint[1], rough, MaterialPad.y > 0.5), mask);
@@ -275,7 +285,9 @@ float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
         }
         else if (Flags & 16)
         {
-            cSpec = SpecularMap.Sample(Surface, uv).rgb * SpecularParams.x;
+            cSpec = SpecularMap.Sample(Surface, uv).rgb;
+            if (SpecularParams.z > 0) cSpec = pow(cSpec, SpecularParams.z);   // sampled as data: the game's gamma
+            cSpec *= SpecularParams.x;
             cDiff = SpecularParams.y > 0.5 ? albedo.rgb : albedo.rgb * (1 - max(cSpec.r, max(cSpec.g, cSpec.b)));
         }
         else
@@ -474,7 +486,7 @@ namespace
         Srv(S.Normal, false, PreviewHasNormal, M.Normal);
         Srv(S.Roughness, false, PreviewHasRoughness, M.Roughness);
         Srv(S.Metalness, false, PreviewHasMetalness, M.Metalness);
-        Srv(S.Specular, true, PreviewHasSpecular, M.Specular);
+        Srv(S.Specular, D.SpecularGamma <= 0.0f, PreviewHasSpecular, M.Specular);
         Srv(S.Occlusion, false, PreviewHasOcclusion, M.Occlusion);
         Srv(S.Emissive, true, PreviewHasEmissive, M.Emissive);
         for (int c = 0; c < 3; c++) M.C.EmissiveColor[c] = D.EmissiveColor[c];
@@ -490,8 +502,13 @@ namespace
         M.C.MetalValue = D.MetalnessValue;
         M.C.Cutoff = D.AlphaCutoff;
         M.C.NormalEncoding = (uint32_t)D.NormalEnc;
+        M.C.SlopeScaleBias[0] = D.Slope.Scale[0], M.C.SlopeScaleBias[1] = D.Slope.Scale[1];
+        M.C.SlopeScaleBias[2] = D.Slope.Bias[0], M.C.SlopeScaleBias[3] = D.Slope.Bias[1];
+        Mask(M.C.SlopeMaskX, D.Slope.Channel[0]);
+        Mask(M.C.SlopeMaskY, D.Slope.Channel[1]);
         M.C.Specular[0] = D.SpecularScale;
         M.C.Specular[1] = D.LegacySpecular ? 1.0f : 0.0f;
+        M.C.Specular[2] = D.SpecularGamma;
         if (D.NormalFlipY) M.C.Flags |= PreviewNormalFlipY;
         // the tint gradient: sampled as colour (sRGB), its offset map as data
         if (!D.Tint.Empty() && (M.Tint = CreatePreviewSRV(Dev, S.Tint, true, MaxSize)))

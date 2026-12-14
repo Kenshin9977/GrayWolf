@@ -15,6 +15,7 @@
 #include "Games/Treyarch/TreyarchEffects.h"
 #include "Games/Treyarch/TreyarchGscOwners.h"
 #include "Games/Treyarch/TreyarchLevel.h"
+#include "Games/Treyarch/TreyarchMaps.h"
 #include "ExportWriters.h"
 #include "GameBlackOps2.h"
 #include "Games/IW3/Iw3Install.h"
@@ -233,6 +234,15 @@ namespace
         L.SModelModel = 0x38;
         L.SurfaceSize = 0x50, L.SurfaceFirstVertex = 0xc, L.SurfaceTris = 0x2a, L.SurfaceBaseIndex = 0x2c, L.SurfaceMaterial = 0x30;
         L.LightCount = 8, L.Lights = 0xc, L.LightSize = 0xc4;
+        // baked lighting: GfxSurface's lightmapIndex u8 0x34 (31: none), the packed vertex's
+        // lightmap UV at 32, GfxWorldDraw's lightmapCount +0xc and lightmaps +0x10 (the surface's
+        // index N: "*lightmapN_secondary", the only page set the PC shaders bind, t13); its
+        // reflectionProbeCount +0 and reflectionProbes +4 (GfxReflectionProbe 0x4c: origin 0,
+        // lightingSH 0xc, reflectionImage 0x3c). mp_nuketown_2020: 2 lightmaps 1024 x 3072, 4779 + 750
+        // surfaces, 85 none; 25 probes (BC3 cubes 128, 8 mips)
+        L.SurfaceLightmap = 0x34, L.NoLightmap = 31, L.VertexLightmapUv = 32;
+        L.LightmapCount = Draw + 0xc, L.Lightmaps = Draw + 0x10;
+        L.ProbeCount = Draw, L.Probes = Draw + 4, L.ProbeSize = 0x4c, L.ProbeImage = 0x3c;
         // clipMap_t (0x14c, OAT's T6 struct, the t6 tables' col_map): the world's ClipInfo at 8
         // (ClipMaterial 0xc: name, surface, contents; brushes, a u16 count at 0x38); cbrush_t 0x60
         // as Black Ops'; cbrushside_t 0xc (plane, cflags, sflags); cmodel_t 0x4c: a ClipInfo pointer at
@@ -385,7 +395,27 @@ namespace
         // whole there)
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override
         {
-            return ReadLevel(Scene, Models, Level(), GameBlackOps2::ReadXMaterial);
+            auto L = Level();
+            // a lightmap's secondary image: in the zone (its GfxImageLoadDef), R8G8B8A8 or B8G8R8A8, one level
+            L.LightmapPixels = [this](int64_t Pos, uint32_t& W, uint32_t& H, std::vector<uint8_t>& Rgba) {
+                const auto& Z = Image();
+                const int64_t Def = Off(PointerAt(Pos));
+                if (Def < 0 || At<uint8_t>(Z, Pos + ImagePartCount) > 0) return false;
+                W = At<uint16_t>(Z, Pos + ImageWidth), H = At<uint16_t>(Z, Pos + ImageHeight);
+                const uint32_t Format = At<uint32_t>(Z, Def + 4);
+                const uint64_t Bytes = (uint64_t)W * H * 4;
+                if ((Format != 28 && Format != 29 && Format != 87) || Bytes == 0 || Bytes > At<uint32_t>(Z, Def + 8) ||
+                    Def + 0xc + (int64_t)Bytes > (int64_t)Z.size())
+                    return false;
+                Rgba.assign(Z.data() + Def + 0xc, Z.data() + Def + 0xc + Bytes);
+                if (Format == 87)
+                    for (size_t P = 0; P + 3 < Rgba.size(); P += 4) std::swap(Rgba[P], Rgba[P + 2]);
+                return true;
+            };
+            if (!ReadLevel(Scene, Models, L, GameBlackOps2::ReadXMaterial)) return false;
+            // the sun (its direct light, which the lightmaps leave out): the import script's sun lamp
+            Treyarch::SunFromLights(Scene);
+            return true;
         }
 
     private:
@@ -445,18 +475,20 @@ namespace
         }
 
         // An image's pixels. A two-channel one (BC5: IWI format 0x0e, DXGI 83/84) is a normal map
-        // stored as its X and Y, its blue 0: its Z is rebuilt when "patchnormals" is on. Measured
-        // over mp_nuketown_2020, zm_transit, angola and common_mp: every image the materials use as
+        // stored as two slopes, its blue 0: written as the unit normal the shaders light with
+        // (normalize(sx, sy, 1), NormalSlope::Bo2) when "patchnormals" is on. Measured over
+        // mp_nuketown_2020, zm_transit, angola and common_mp: every image the materials use as
         // normalMap is BC5 but two, which carry their own Z (glass_clear_wall_n BC3, the RGBA
         // $identitynormalmap); the BC5 ones they use otherwise are normals too (detail, tension,
-        // camo normals). The material sidecar's "xy" reads either file the same.
+        // camo normals). The material sidecar's "xyz" reads either file the same ("slope" when
+        // "patchnormals" is off).
         std::unique_ptr<XImageDDS> Decode(int64_t Pos)
         {
             bool TwoChannel = false;
             auto Dds = Pixels(Pos, TwoChannel);
             if (Dds && TwoChannel && SettingsManager::GetSetting("patchnormals", "true") == "true")
             {
-                Dds->ImagePatchType = ImagePatch::Normal_Expand;
+                Dds->ImagePatchType = ImagePatch::Normal_Slope_Bo2;
                 Counter("images_normal_expanded")++;
             }
             return Dds;
@@ -503,7 +535,28 @@ namespace
             }
             if (W == 0 || H == 0 || Level > Size || Def + 0xc + (int64_t)Level > (int64_t)Z.size()) return nullptr;
             // B8G8R8A8 (87): its blue first, written as R8G8B8A8
-            return LoadDefImage::Dds(W, H, Fmt, Z.data() + Def + 0xc, Level, Format == 87 ? LoadDefImage::Convert::SwapRB : LoadDefImage::Convert::None);
+            const auto How = Format == 87 ? LoadDefImage::Convert::SwapRB : LoadDefImage::Convert::None;
+            // a cube (mapType u8 at 4: 5) holds its six faces one after the other, each with all
+            // its levels, the largest first: as many as make the resourceSize (levelCount, u8 0 of
+            // the GfxImageLoadDef and 0x1a of the GfxImage, is 0 in the zones seen). The
+            // reflection probes: BC3 128 x 128, 8 levels (6 x 21 872 = 131 232 bytes), probe 0 4 x 4
+            // (3 levels, 288 bytes); written whole
+            if (At<uint8_t>(Z, Pos + 4) == 5)
+            {
+                uint64_t Chain = 0;
+                uint32_t Mips = 0;
+                while (Mips < 16 && Chain * 6 < Size)
+                {
+                    Chain += LevelOf(Format, std::max(1u, W >> Mips), std::max(1u, H >> Mips), Fmt);
+                    Mips++;
+                }
+                if (Chain * 6 == Size && Def + 0xc + (int64_t)Size <= (int64_t)Z.size())
+                {
+                    Counter("images_in_zone_cubes")++;
+                    return LoadDefImage::Dds(W, H, Fmt, Z.data() + Def + 0xc, Chain, How, 6, Chain, Mips);
+                }
+            }
+            return LoadDefImage::Dds(W, H, Fmt, Z.data() + Def + 0xc, Level, How);
         }
 
         // Every alias of every SndBank with an asset file: its data by asset id, in the bank files the

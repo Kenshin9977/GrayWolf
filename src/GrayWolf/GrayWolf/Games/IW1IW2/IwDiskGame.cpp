@@ -449,9 +449,11 @@ namespace
                     break;
                 default: break;
                 }
-            // as WriteImages leaves the file (NormalMapImages): X, Y and Z when "patchnormals" is
-            // on, else as stored, X in alpha and Y in green
-            D.NormalEnc = PatchNormals() ? Materials::NormalEncoding::XY : Materials::NormalEncoding::AG;
+            // as WriteImages leaves the file (NormalMapImages): the unit normal when "patchnormals"
+            // is on, else as stored, two slopes s = 2 v - 1, x in alpha and y in green (CoD2's
+            // vertex shader doubles the tangent and binormal and takes them off the normal:
+            // lib/normalmap.hlsl, NormalSlope::Cod2)
+            Materials::SlopeNormals(D, NormalSlope::Cod2, PatchNormals());
             D.Alpha = AlphaOf(M.Techset, M.Name);
             return D;
         }
@@ -693,7 +695,7 @@ namespace
             const auto Patched = [&](std::unique_ptr<XImageDDS> Dds, const std::string& Path) {
                 if (Dds && Normals != nullptr && Normals->count(Path))
                 {
-                    Dds->ImagePatchType = ImagePatch::Normal_AG;
+                    Dds->ImagePatchType = ImagePatch::Normal_Slope_Cod2;
                     Counter("images_normal_expanded")++;
                 }
                 return Dds;

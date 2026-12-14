@@ -11,6 +11,7 @@
 #include "ExportNaming.h"
 #include "FastFile.h"
 #include "Games/GameModule.h"
+#include "MaterialDescription.h"
 #include "MaterialGdt.h"
 #include "MaterialSplit.h"
 #include "ModelImages.h"
@@ -140,6 +141,10 @@ const Setting MapCollision{ "map_collision", "Map collision", { { "off", "None" 
 const Setting MapNavmesh{ "map_navmesh", "Map navmesh", { { "off", "None" }, { "on", "+ navmesh .json (AI navigation)" } },
                           "off", { Kind::Map } };
 
+const Setting MapLighting{ "map_lighting", "Map baked lighting",
+                           { { "off", "None" }, { "on", "+ baked light (vertices, models)" }, { "raw", "+ baked light and the game's volumes (DDS)" } },
+                           "on", { Kind::Map } };
+
 const Setting MapContent{ "map_content", "Map content", { { "all", "Everything" }, { "terrain", "Terrain only" } },
                           "all", { Kind::Map } };
 
@@ -176,14 +181,18 @@ bool Setting::Parse(const std::string& Text, std::string& Value) const
 const std::vector<Target>& Targets()
 {
     static const std::vector<Target> All = {
-        { "blender", "Blender / glTF", "The map as a .glb with its Blender import script (and the settings' Cast, PNG copies)",
+        { "blender", "Blender (.glb + import script)",
+          "The map as a .glb with its Blender import script and its entities (.map_ents); a Cast scene, PNG copies, "
+          "collision or navmesh by the settings below",
           { { &MapRadiant, "off" }, { &GdtMaterials, "off" }, { &ModToolsOutput, "off" }, { &Bo3Usermap, "off" } } },
-        { "radiant", "Radiant (.map + GDT)", "Also the map as a Radiant source with its material GDT, in the export folder",
+        { "radiant", "Radiant (.map + XMODEL_EXPORT, GDT)",
+          "Also the map as a Radiant source (<map>.map: brushes, entities, model placements), its models as XMODEL_EXPORT "
+          "and its material GDT, in the export folder: the source a game's map compiler builds a .d3dbsp from",
           { { &MapRadiant, "on" }, { &GdtMaterials, "on" }, { &ModToolsOutput, "off" }, { &Bo3Usermap, "off" } } },
-        { "bo3-modtools", "Black Ops III Mod Tools",
+        { "bo3-modtools", "Black Ops III Mod Tools (.map, .gdt into the tree)",
           "The Radiant source, its GDT and the sound aliases written into the Black Ops III Mod Tools (map_source\\graywolf...)",
           { { &MapRadiant, "on" }, { &GdtMaterials, "on" }, { &ModToolsOutput, "on" }, { &Bo3Usermap, "off" } }, true },
-        { "bo3-usermap", "Black Ops III usermap (build)",
+        { "bo3-usermap", "Black Ops III usermap (zm_<map>, built)",
           "As Mod Tools, then a zombies usermap zm_<map> around the map, compiled, lit and linked (minutes)",
           { { &MapRadiant, "on" }, { &GdtMaterials, "on" }, { &ModToolsOutput, "on" }, { &Bo3Usermap, "build" } }, true },
     };
@@ -192,9 +201,12 @@ const std::vector<Target>& Targets()
 
 const Target* FindTarget(const std::string& Text)
 {
+    // a label's words before " (" too: "Radiant", "Black Ops III usermap", and the earlier labels
+    // ("Radiant (.map + GDT)", "Black Ops III usermap (build)")
+    const auto Head = [](const std::string& S) { return S.substr(0, S.find(" (")); };
     const std::string Want = ExportNaming::Lower(Text);
     for (const Target& T : Targets())
-        if (Want == T.Name || Want == ExportNaming::Lower(T.Label)) return &T;
+        if (Want == T.Name || Want == ExportNaming::Lower(T.Label) || Head(Want) == Head(ExportNaming::Lower(T.Label))) return &T;
     return nullptr;
 }
 
@@ -279,7 +291,8 @@ bool Advanced(const Setting& S)
 
 bool Hidden(const Setting& S)
 {
-    return std::string(S.Key) == Bo3UsermapDebug.Key;
+    // map_lighting: always on in the GUI (its default), off and raw only on the command line
+    return std::string(S.Key) == Bo3UsermapDebug.Key || std::string(S.Key) == MapLighting.Key;
 }
 
 std::string Inconsistent(const std::map<std::string, std::string>& Values)
@@ -291,7 +304,7 @@ std::string Inconsistent(const std::map<std::string, std::string>& Values)
     if (ModToolsOutput.Of(Values) != "on") Off += (Off.empty() ? "" : " and ") + std::string("mod_tools");
     if (Off.empty()) return std::string();
     return "bo3_usermap " + Usermap + " asked with " + Off + " off: no usermap is made (it needs the map's Radiant source in a "
-           "Black Ops III Mod Tools tree; --target bo3-usermap, or \"Export for: Black Ops III usermap\", sets them together)";
+           "Black Ops III Mod Tools tree; --target bo3-usermap, or \"Map format: Black Ops III usermap\", sets them together)";
 }
 
 bool IDiskZone::Export(Kind K, const Context& C, Totals& T) const
@@ -1621,6 +1634,9 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     // the passes below are the run's, no zone's or kind's (what the progress and a stall name)
     P.Current.reset();
     P.ZoneName = AfterZones;
+    // the sidecars written before their colour maps (the image kind writes the models' textures
+    // last): a colour without alpha read as no reflectance, before any pass below reads them
+    if (!T.Cancelled) Materials::SettleSidecars();
     // the models' material GDT, once their sidecars and textures are all written
     if (MaterialGdts && C.Kinds.count(Kind::Model) && !T.Cancelled)
     {

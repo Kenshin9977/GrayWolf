@@ -468,12 +468,12 @@ namespace
                 }
         }
 
-        // An image's pixels, a normal map's as XYZ when "patchnormals" is on (StoredNormals.h)
+        // An image's pixels, a normal map's as the unit normal when "patchnormals" is on (StoredNormals.h)
         std::unique_ptr<XImageDDS> Decode(const std::string& ImageName, int64_t Pos)
         {
             auto Dds = LoadDef(Pos);
             if (!Dds) Dds = FromArchives(ImageName);
-            if (Pos >= 0 && StoredNormals::Patch(Dds.get(), At<uint8_t>(Image(), Pos + ImageSemantic))) Counter("images_normal_expanded")++;
+            if (StoredNormals::Patch(Dds.get(), Pos >= 0 ? At<uint8_t>(Image(), Pos + ImageSemantic) : 0, ImageName)) Counter("images_normal_expanded")++;
             return Dds;
         }
 

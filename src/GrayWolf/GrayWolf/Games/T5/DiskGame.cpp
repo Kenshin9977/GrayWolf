@@ -377,14 +377,14 @@ namespace
             if (Packages && !N.empty() && Packages->Find(Packages->HashPackageID(N), O)) W = DiskGame::Sizes::IwiWeight(O.UncompressedSize);
         }
 
-        // An image's pixels, a normal map's as XYZ when "patchnormals" is on (StoredNormals.h: its
+        // An image's pixels, a normal map's as the unit normal when "patchnormals" is on (StoredNormals.h: its
         // GfxImage's semantic, one read by name, Pos < 0, its materials')
         std::unique_ptr<XImageDDS> Decode(const std::string& ImageName, int64_t Pos)
         {
             auto Dds = Pixels(ImageName, Pos);
             const uint8_t Semantic = Pos >= 0 ? At<uint8_t>(Image(), Pos + ImageSemantic)
                                    : NormalsByName.count(ImageName) ? StoredNormals::NormalMapSemantic : 0;
-            if (StoredNormals::Patch(Dds.get(), Semantic)) Counter(Pos >= 0 ? "images_normal_expanded" : "images_normal_expanded_by_name")++;
+            if (StoredNormals::Patch(Dds.get(), Semantic, ImageName)) Counter(Pos >= 0 ? "images_normal_expanded" : "images_normal_expanded_by_name")++;
             return Dds;
         }
 

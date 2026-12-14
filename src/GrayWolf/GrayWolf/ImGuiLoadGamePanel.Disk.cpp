@@ -212,10 +212,21 @@ namespace
                                                                           : "No such file: no XANIM_BIN is written");
     }
 
+    // a format row found by the settings search: its label, its formats' labels and tips (their extensions)
+    template <size_t N>
+    bool FormatFound(const std::string& Query, const char* Row, const char* Label, const ExportFormats::Format (&Formats)[N])
+    {
+        if (Query.empty()) return true;
+        std::string Extra;
+        for (const auto& F : Formats) Extra += std::string(" ") + F.Setting + " " + F.Label + " " + F.Tip;
+        return DiskGame::SearchMatches(Query, DiskGame::SearchText(Row, Label, Extra));
+    }
+
     // The formats the ticked (or picked) kinds are written in: the settings every export reads,
-    // the GUI's as the CLI's (--model-format, --anim-format, --image-format, --audio-format)
+    // the GUI's as the CLI's (--model-format, --anim-format, --image-format, --audio-format).
+    // Query: the settings search's, the rows it finds alone (all when empty)
     template <class Pred>
-    void DrawFormats(const Pred& Concerned, bool XmodelRequired, const std::vector<DiskGame::Forced>& Forcing)
+    size_t DrawFormats(const Pred& Concerned, bool XmodelRequired, const std::vector<DiskGame::Forced>& Forcing, const std::string& Query)
     {
         const auto ForcedOf = [&](const char* Key) -> const DiskGame::Forced* {
             for (const auto& F : Forcing)
@@ -223,9 +234,11 @@ namespace
             return nullptr;
         };
         using DiskGame::Kind;
-        const bool Models = Concerned(Kind::Model), Anims = Concerned(Kind::Anim);
-        const bool Images = Models || Concerned(Kind::Image), Sounds = Concerned(Kind::Sound);
-        if (!Models && !Anims && !Images && !Sounds) return;
+        const bool Models = Concerned(Kind::Model) && FormatFound(Query, "model_format", "Model format", ExportFormats::Models);
+        const bool Anims = Concerned(Kind::Anim) && FormatFound(Query, "anim_format", "Anim format", ExportFormats::Anims);
+        const bool Images = (Concerned(Kind::Model) || Concerned(Kind::Image)) && FormatFound(Query, "image_format", "Image format", ExportFormats::Images);
+        const bool Sounds = Concerned(Kind::Sound) && FormatFound(Query, "sound_format", "Sound format", ExportFormats::Sounds);
+        if (!Models && !Anims && !Images && !Sounds) return 0;
         ImGui::Separator();
         ImGui::TextUnformatted("Formats");
         if (Models)
@@ -252,6 +265,7 @@ namespace
         if (Sounds)
             FormatRow("Sound format", "Also in Settings > Sounds", "##fmtsound", ExportFormats::SoundSetting, ExportFormats::SoundDefault,
                       ExportFormats::Sounds, ForcedOf(ExportFormats::SoundSetting));
+        return (size_t)Models + Anims + Images + Sounds;
     }
 }
 
@@ -622,6 +636,11 @@ void LoadGamePanel::DoDiskExport()
     LastRun.ModToolsRoot = T.ModTools.Root;
     LastRun.ModToolsFiles = T.ModTools.Files;
     LastRun.ModToolsNext = T.ModTools.Next;
+    if (const auto M = T.Kinds.find(DiskGame::Kind::Map); M != T.Kinds.end() && M->second.Written > 0)
+    {
+        LastRun.MapFiles = DiskGame::MapFiles(Options.Settings, &Game);
+        LastRun.MapAlso = DiskGame::MapAlsoAvailable(Options.Settings, &Game);
+    }
     const std::string What = C.Only ? Thousands(C.Only->size()) + (C.Only->size() == 1 ? " asset" : " assets")
                                     : std::to_string(T.ZonesWalked) + (T.ZonesWalked == 1 ? " zone" : " zones");
     size_t Pulled = 0;
@@ -846,6 +865,38 @@ void LoadGamePanel::DrawOptions()
     // compact: small frames and checkboxes, the rows close together
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 2.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 3.0f));
+
+    // the settings search: the rows it finds alone (by label, value, file name or another word for
+    // it: DiskGame::SearchText), a folded section holding one opened; empty, the panel as it is
+    std::string Query = SettingsSearchBuf;
+    Query.erase(0, Query.find_first_not_of(' '));
+    Query.erase(Query.find_last_not_of(' ') + 1);
+    const bool Searching = !Query.empty();
+    {
+        const float ClearW = ImGui::CalcTextSize("Clear").x + ImGui::GetStyle().FramePadding.x * 2;
+        ImGui::SetNextItemWidth(Searching ? -(ClearW + ImGui::GetStyle().ItemSpacing.x) : -1.0f);
+        ImGui::InputTextWithHint("##settingssearch", "Search settings: .map, d3dbsp, entities, navmesh, gdt, opus...", SettingsSearchBuf,
+                                 sizeof(SettingsSearchBuf));
+        if (ImGui::IsItemHovered() && !ImGui::IsItemActive())
+            ImGui::SetTooltip("Finds a setting by its name, its values, the files it writes (.map, .cast, _navmesh.json) or another word for it");
+        if (Searching)
+        {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear##settingssearch")) SettingsSearchBuf[0] = 0;
+        }
+        ImGui::PushTextWrapPos(0.0f);
+        for (const std::string& Note : DiskGame::SearchNotes(Query)) ImGui::TextColored(Amber, "%s", Note.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    const auto Finds = [&](const std::string& Text) { return !Searching || DiskGame::SearchMatches(Query, Text); };
+    const ImVec4 FoundColour(1.0f, 0.82f, 0.35f, 1.0f);
+    // a row's label, in the found colour while searching
+    const auto RowLabel = [&](const char* Label) {
+        if (Searching) ImGui::TextColored(FoundColour, "%s", Label);
+        else ImGui::TextUnformatted(Label);
+    };
+    size_t Shown = 0;   // the rows the search shows
+
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Output");
     ImGui::SameLine();
@@ -888,21 +939,35 @@ void LoadGamePanel::DrawOptions()
 
     // the kinds the game's readers export, in even columns: the assets, then the data dumps folded
     // under one node; the others named in a tooltip
-    ImGui::TextUnformatted("Kinds exported by zone");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Used when exporting by zone / map; by asset exports what you picked");
     const std::set<DiskGame::Kind> Exported = Disk->Kinds();
+    // a kind found by the search: its label, name, folder
+    const auto KindFound = [&](size_t i) {
+        const DiskGame::KindInfo& K = DiskGame::Kinds[i];
+        return Finds(DiskGame::SearchText(std::string("kind:") + K.Name, K.Label, std::string(K.Name) + " " + K.Folder));
+    };
+    size_t KindsFound = 0, DumpsFound = 0;
+    for (size_t i = 0; i < std::size(DiskGame::Kinds); i++)
+        if (Exported.count(DiskGame::Kinds[i].Id) && KindFound(i)) (DiskGame::Kinds[i].Research ? DumpsFound : KindsFound)++;
+    Shown += KindsFound + DumpsFound;
+    if (KindsFound + DumpsFound > 0)
+    {
+        ImGui::TextUnformatted("Kinds exported by zone");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Used when exporting by zone / map; by asset exports what you picked");
+    }
     const auto KindBoxes = [&](bool Research, int Columns) {
         if (!ImGui::BeginTable(Research ? "##diskdumpkinds" : "##diskkinds", Columns, ImGuiTableFlags_SizingStretchSame)) return;
         for (size_t i = 0; i < std::size(DiskGame::Kinds); i++)
         {
-            if (DiskGame::Kinds[i].Research != Research || !Exported.count(DiskGame::Kinds[i].Id)) continue;
+            if (DiskGame::Kinds[i].Research != Research || !Exported.count(DiskGame::Kinds[i].Id) || !KindFound(i)) continue;
             ImGui::TableNextColumn();
             bool On = DiskKindFlags[i] != 0;
+            if (Searching) ImGui::PushStyleColor(ImGuiCol_Text, FoundColour);
             if (ImGui::Checkbox(DiskGame::Kinds[i].Label, &On)) { DiskKindFlags[i] = On; Persist(); }
+            if (Searching) ImGui::PopStyleColor();
         }
         ImGui::EndTable();
     };
-    KindBoxes(false, 4);
+    if (KindsFound > 0) KindBoxes(false, 4);
     size_t Dumps = 0, DumpsOn = 0;
     std::string Missing;
     for (size_t i = 0; i < std::size(DiskGame::Kinds); i++)
@@ -910,11 +975,18 @@ void LoadGamePanel::DrawOptions()
         if (!Exported.count(DiskGame::Kinds[i].Id)) Missing += std::string(Missing.empty() ? "" : "\n") + DiskGame::Kinds[i].Label;
         else if (DiskGame::Kinds[i].Research) { Dumps++; DumpsOn += DiskKindFlags[i] != 0; }
     }
+    if (Searching) Missing.clear();
     bool Folded = false;
-    if (Dumps)
+    if (Dumps && DumpsFound > 0)
     {
         const std::string Node = "Data dumps (" + std::to_string(DumpsOn) + " of " + std::to_string(Dumps) + " ticked)###diskdumps";
-        if (ImGui::TreeNode(Node.c_str()))
+        // a dump the search finds: shown under the section's name while it searches (its fold kept)
+        if (Searching)
+        {
+            RowLabel("Data dumps");
+            KindBoxes(true, 2);
+        }
+        else if (ImGui::TreeNode(Node.c_str()))
         {
             ImGui::Unindent();
             KindBoxes(true, 2);
@@ -930,7 +1002,11 @@ void LoadGamePanel::DrawOptions()
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Not supported for this game yet:\n%s", Missing.c_str());
     }
 
-    DrawLanguages();
+    if (Finds(DiskGame::SearchText("languages", "Languages")))
+    {
+        DrawLanguages();
+        Shown++;
+    }
 
     // a kind ticked (by zone) or picked (by asset)
     std::set<DiskGame::Kind> Picked;
@@ -942,19 +1018,46 @@ void LoadGamePanel::DrawOptions()
     std::set<DiskGame::Kind> Going;
     for (DiskGame::Kind K : Exported)
         if (Concerned(K)) Going.insert(K);
-    DrawFormats([&](DiskGame::Kind K) { return Going.count(K) != 0; }, DiskGame::ModelsNeedXmodel(Values), DiskGame::ForcedSettings(Opts, Going));
+    Shown += DrawFormats([&](DiskGame::Kind K) { return Going.count(K) != 0; }, DiskGame::ModelsNeedXmodel(Values),
+                         DiskGame::ForcedSettings(Opts, Going), Searching ? Query : std::string());
 
     // the game's settings, each while one of the kinds it concerns is ticked or picked; with a map,
-    // "Export for" first (DiskGame::Targets), the settings it drives and the expert ones folded
-    // under "Advanced"
+    // "Map format" first (DiskGame::Targets), the settings it drives and the expert ones folded
+    // under "Advanced". Searching, those it finds alone; those it finds whose kind is not ticked
+    // named below them (Unticked), with the kinds that show them
     std::vector<const DiskGame::Setting*> Plain, Expert;
-    const bool Maps = Exported.count(DiskGame::Kind::Map) && Concerned(DiskGame::Kind::Map);
+    std::string Unticked;
+    std::set<DiskGame::Kind> ShownBy;
+    const auto Untick = [&](const char* Label, const std::set<DiskGame::Kind>& Kinds) {
+        // only for a kind this game exports
+        if (std::none_of(Kinds.begin(), Kinds.end(), [&](DiskGame::Kind K) { return Exported.count(K) != 0; })) return;
+        Unticked += (Unticked.empty() ? "" : ", ") + std::string(Label);
+        for (DiskGame::Kind K : Kinds)
+            if (Exported.count(K)) ShownBy.insert(K);
+    };
+    const bool MapKind = Exported.count(DiskGame::Kind::Map) != 0;
+    const bool Maps = MapKind && Concerned(DiskGame::Kind::Map);
+    // the map format row: by the targets' names, labels and tips, the map files (DiskGame::MapOutputs)
+    std::string TargetWords;
+    for (const DiskGame::Target& T : DiskGame::Targets()) TargetWords += std::string(" ") + T.Name + " " + T.Label + " " + T.Tip;
+    const bool MapFormatFound = Finds(DiskGame::SearchText("map_format", "Map format", TargetWords));
+    if (Searching && MapKind && !Maps && MapFormatFound) Untick("Map format", { DiskGame::Kind::Map });
     for (const DiskGame::Setting* Each : Disk->AllSettings())
     {
-        if (DiskGame::Hidden(*Each)) continue;
-        bool Shown = false;
-        for (DiskGame::Kind K : Each->Concerns) Shown = Shown || Concerned(K);
-        if (Shown) (Maps && DiskGame::Advanced(*Each) ? Expert : Plain).push_back(Each);
+        if (DiskGame::Hidden(*Each) || !Finds(DiskGame::SearchText(*Each))) continue;
+        bool Concerns = false;
+        for (DiskGame::Kind K : Each->Concerns) Concerns = Concerns || Concerned(K);
+        if (Concerns) (Maps && DiskGame::Advanced(*Each) ? Expert : Plain).push_back(Each);
+        else if (Searching) Untick(Each->Label, Each->Concerns);
+    }
+    if (Searching)
+    {
+        using DiskGame::Kind;
+        if (!Concerned(Kind::Model) && FormatFound(Query, "model_format", "Model format", ExportFormats::Models)) Untick("Model format", { Kind::Model });
+        if (!Concerned(Kind::Anim) && FormatFound(Query, "anim_format", "Anim format", ExportFormats::Anims)) Untick("Anim format", { Kind::Anim });
+        if (!Concerned(Kind::Model) && !Concerned(Kind::Image) && FormatFound(Query, "image_format", "Image format", ExportFormats::Images))
+            Untick("Image format", { Kind::Image, Kind::Model });
+        if (!Concerned(Kind::Sound) && FormatFound(Query, "sound_format", "Sound format", ExportFormats::Sounds)) Untick("Sound format", { Kind::Sound });
     }
     // mod_tools on: the tree it writes into, or why there is none
     const auto ModToolsWhere = [&] {
@@ -978,7 +1081,7 @@ void LoadGamePanel::DrawOptions()
         std::string Preview = Value;
         for (const auto& [V, L] : S.Values)
             if (V == Value) Preview = L;
-        ImGui::TextUnformatted(S.Label);
+        RowLabel(S.Label);
         ImGui::SameLine(ImGui::GetFontSize() * 12.0f);
         ImGui::SetNextItemWidth(200);
         if (ImGui::BeginCombo(("##disksetting_" + Key).c_str(), Preview.c_str()))
@@ -989,17 +1092,25 @@ void LoadGamePanel::DrawOptions()
         }
         if (!Maps && std::string(S.Key) == DiskGame::ModToolsOutput.Key) ModToolsWhere();
     };
-    if (!Plain.empty() || !Expert.empty() || Maps)
+    const bool MapFormat = Maps && MapFormatFound;
+    if (!Plain.empty() || !Expert.empty() || MapFormat)
     {
         ImGui::Separator();
         ImGui::TextUnformatted("Settings");
     }
-    if (Maps)
+    if (MapFormat)
     {
+        // each target's label names its files; the combo as wide as the longest
         const DiskGame::Target* Now = DiskGame::TargetOf(Values);
-        ImGui::TextUnformatted("Export for");
+        float Wide = 200.0f;
+        for (const DiskGame::Target& T : DiskGame::Targets())
+            Wide = std::max(Wide, ImGui::CalcTextSize(T.Label).x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetFrameHeight());
+        RowLabel("Map format");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("What a map is written as (--target on the command line). Every one writes the .glb, its Blender\n"
+                              "script and the map's entities (.map_ents); Radiant and the Mod Tools add the .map source.");
         ImGui::SameLine(ImGui::GetFontSize() * 12.0f);
-        ImGui::SetNextItemWidth(200);
+        ImGui::SetNextItemWidth(Wide);
         if (ImGui::BeginCombo("##disktarget", Now ? Now->Label : "Custom"))
         {
             for (const DiskGame::Target& T : DiskGame::Targets())
@@ -1012,10 +1123,24 @@ void LoadGamePanel::DrawOptions()
             if (Now == nullptr) ImGui::TextDisabled("Custom: set under Advanced");
             ImGui::EndCombo();
         }
+        // what a map export with these settings writes (DiskGame::MapOutputs)
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("Writes: %s", DiskGame::MapFiles(Values, Disk).c_str());
+        ImGui::PopTextWrapPos();
         ModToolsWhere();
+        Shown++;
     }
     for (const DiskGame::Setting* S : Plain) Row(*S);
-    if (!Expert.empty())
+    Shown += Plain.size() + Expert.size();
+    if (!Expert.empty() && Searching)
+    {
+        // the rows found under the folded section, shown under its name (its fold kept)
+        RowLabel("Advanced");
+        ImGui::Indent();
+        for (const DiskGame::Setting* S : Expert) Row(*S);
+        ImGui::Unindent();
+    }
+    else if (!Expert.empty())
     {
         constexpr const char* OpenKey = "disk_settings_advanced";
         const bool WasOpen = SettingsManager::GetSetting(OpenKey, "false") == "true";
@@ -1025,9 +1150,24 @@ void LoadGamePanel::DrawOptions()
         if (Open)
             for (const DiskGame::Setting* S : Expert) Row(*S);
     }
+    const bool NameFilter = !ExportByAsset && Finds(DiskGame::SearchText("name_filter", "Name filter"));
+    Shown += NameFilter;
+    if (Searching)
+    {
+        ImGui::PushTextWrapPos(0.0f);
+        if (!Unticked.empty())
+        {
+            std::string Kinds;
+            for (DiskGame::Kind K : ShownBy) Kinds += (Kinds.empty() ? "" : " or ") + std::string(DiskGame::Info(K).Label);
+            ImGui::TextDisabled("Also found, shown once %s is %s: %s", Kinds.c_str(), ExportByAsset ? "picked" : "ticked", Unticked.c_str());
+        }
+        else if (Shown == 0 && DiskGame::SearchNotes(Query).empty())
+            ImGui::TextDisabled("No setting matches \"%s\"", Query.c_str());
+        ImGui::PopTextWrapPos();
+    }
 
     // the name filter, for a zone export of a game whose readers can filter
-    if (!ExportByAsset)
+    if (NameFilter)
     {
         ImGui::Separator();
         ImGui::TextUnformatted("Name filter");
@@ -1161,6 +1301,14 @@ void LoadGamePanel::DrawLastRun()
                     Ok ? ImVec4(0.18f, 0.42f, 0.29f, 1.0f) : ImVec4(1, 1, 1, 0.08f));
         ImGui::TextUnformatted(R.Headline.c_str());
         ImGui::TextDisabled("%s", R.Detail.c_str());
+        // maps: each one's files, and what else a map export writes (DiskGame::MapOutputs)
+        if (!R.MapFiles.empty())
+        {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("Each map, in %s/: %s", DiskGame::KindFolder(DiskGame::Kind::Map).c_str(), R.MapFiles.c_str());
+            if (!R.MapAlso.empty()) ImGui::TextDisabled("Also available: %s", R.MapAlso.c_str());
+            ImGui::PopTextWrapPos();
+        }
         if (Ok)
         {
             if (ImGui::Button("Show in Library")) ShowAssets.store(true);
@@ -1168,6 +1316,11 @@ void LoadGamePanel::DrawLastRun()
         }
         if (ImGui::Button("Open folder")) UiAsync::OpenInShell(R.OutDir);
         ImGui::SameLine();
+        if (!R.MapFiles.empty())
+        {
+            if (ImGui::Button("Open maps folder")) UiAsync::OpenInShell((fs::path(R.OutDir) / DiskGame::KindFolder(DiskGame::Kind::Map)).string());
+            ImGui::SameLine();
+        }
         if (ImGui::Button("Open export log")) UiAsync::OpenInShell(R.RunLog);
         ImGui::SameLine();
         if (ImGui::Button("Dismiss")) Dismiss = true;

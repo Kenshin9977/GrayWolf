@@ -71,6 +71,14 @@ public:
         // four bytes per vertex written as the custom attribute _LAYER_WEIGHTS (a layered material's
         // blend weights, kept out of COLOR_0, which glTF multiplies into the colour); none when null
         const std::vector<uint8_t>* layerWeights = nullptr;
+        // two floats per vertex written as the custom attribute _LIGHTMAP_UV (a baked lightmap's UV,
+        // kept out of TEXCOORD_n, which number the layers' UVs), and the lightmap's index as the
+        // primitive's extras {"lightmap": N}; none when null / -1
+        const std::vector<float>* lightmapUvs = nullptr;
+        int lightmap = -1;
+        // three floats per vertex written as the custom attribute _BAKED_LIGHT (a level's baked
+        // light, linear); none when null
+        const std::vector<float>* bakedLight = nullptr;
     };
     int AddMesh(const std::string& name, const std::vector<Part>& parts);
 
@@ -80,6 +88,9 @@ public:
     int AddNode(const std::string& name, int mesh, const std::array<float, 16>& matrix, const std::string& kind = std::string(), int parent = -1);
     // marks a node's extras {"hidden": true}: drawn hidden by default (glTF has no such flag: the map import script applies it)
     void SetHidden(int node);
+    // a node's extras[key]: floats (a placed model's baked light); the scene's extras[key]: JSON text
+    void SetNodeFloats(int node, const std::string& key, const std::vector<float>& values);
+    void SetSceneExtra(const std::string& key, const std::string& json);
     int AddLightNode(const std::string& name, LightType type, float r, float g, float b,
                      float intensityCandelaOrLux, float range, const std::array<float, 16>& matrix,
                      float outerConeAngle = 0.7853982f);
@@ -87,6 +98,9 @@ public:
     // Wraps every node under one root carrying `matrix` (e.g. a CoD->glTF axis+scale convert), so all
     // content can stay in the source coordinate space and instancing is preserved. Optional.
     void SetSceneRoot(const std::array<float, 16>& matrix, const std::string& name = "cod_to_gltf");
+    // The scene's extras (scenes[0].extras): each member of a JSON object's text, as SetSceneExtra
+    // (none when empty or not an object)
+    void SetSceneExtras(const std::string& json);
 
     [[nodiscard]] size_t MeshCount() const { return m_meshes.size(); }
     [[nodiscard]] size_t NodeCount() const { return m_nodes.size(); }
@@ -98,11 +112,13 @@ private:
     struct BufferView { size_t offset, length; int target; }; // target: 0=none,34962 array,34963 element
     struct Accessor { int bufferView, componentType, count; std::string type; bool normalized;
                       std::vector<double> min, max; bool hasBounds; };
-    struct Primitive { int posAcc, normAcc, uvAcc, colAcc, idxAcc, material; std::vector<int> moreUvAcc; int weightsAcc = -1; };
+    struct Primitive { int posAcc, normAcc, uvAcc, colAcc, idxAcc, material; std::vector<int> moreUvAcc; int weightsAcc = -1;
+                       int lightmapUvAcc = -1, lightmap = -1, lightAcc = -1; };
     struct Mesh { std::string name; std::vector<Primitive> prims; };
     struct Material { std::string name; int baseColorImage; float rgba[4]; Alpha alpha; float cutoff; };
     struct Image { std::string name; int bufferView; std::string uri; };
-    struct Node { std::string name; int mesh; int light; std::array<float, 16> matrix; std::string kind; int parent = -1; bool hidden = false; };
+    struct Node { std::string name; int mesh; int light; std::array<float, 16> matrix; std::string kind; int parent = -1; bool hidden = false;
+                  std::vector<std::pair<std::string, std::vector<float>>> floats; };
     struct Light { std::string name; LightType type; float color[3]; float intensity; float range; float outerCone; };
 
     // Appends bytes to the binary blob (4-byte aligned start), returns a bufferView index.
@@ -121,4 +137,5 @@ private:
     bool m_hasRoot = false;
     std::array<float, 16> m_rootMatrix{};
     std::string m_rootName;
+    std::vector<std::pair<std::string, std::string>> m_sceneExtras;
 };

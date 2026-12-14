@@ -4,6 +4,7 @@
 // IW-engine layout names alike. Each game keeps its own structs; these templates read them by
 // field name, so a layout difference stays in DBGameAssets.h.
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -320,6 +321,25 @@ namespace GameReaders
         }
     }
 
+    // The IW engine's material constants (CoD4 to MW3, CoD Online, World at War): Count
+    // MaterialConstantDef of 0x20 at Table (name hash u32, name char[12], float4 literal; OAT's
+    // IW3/IW4/IW5/T4_Assets.h), their bytes whole as the material's constant block 0. Their
+    // Material keeps constantCount right after textureCount and constantTable right after
+    // textureTable.
+    inline void AddIwMaterialConstants(XMaterial_t& Result, uint64_t Table, uint8_t Count)
+    {
+        constexpr size_t DefSize = 0x20;
+        if (Table == 0 || Count == 0) return;
+        uintptr_t Got = 0;
+        const int8_t* Bytes = CoDAssets::GameInstance->Read((uintptr_t)Table, Count * DefSize, Got);
+        if (Bytes != nullptr && Got == Count * DefSize)
+        {
+            Result.Constants.assign(1, std::vector<uint8_t>(Bytes, Bytes + Got));
+            Result.IwNamedConstants = true;
+        }
+        delete[] Bytes;
+    }
+
     // A material's image name: the string pointer (TPointer wide) at Offset in its image
     template <typename TPointer>
     std::string ImageNameAt(uint64_t ImagePtr, uint64_t Offset)
@@ -478,6 +498,9 @@ namespace GameReaders
 
         AddMaterialImages<TImage>(Result, Data.ImageTablePtr, Data.ImageCount,
                                   [](uint64_t Image) { return ImageNameAt<uint32_t>(Image, sizeof(TGfxImage) - 4); }, SemanticUsage);
+        // CoD4, World at War: the constant table after the texture table, its count after theirs
+        AddIwMaterialConstants(Result, CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + offsetof(TMaterial, ImageTablePtr) + 4),
+                               CoDAssets::GameInstance->Read<uint8_t>(MaterialPointer + offsetof(TMaterial, ImageCount) + 1));
         return Result;
     }
 

@@ -8,6 +8,12 @@
 #include "MaterialDescription.h"
 #include "ModToolsTree.h"
 
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <chrono>
+#include <cmath>
+#include <execution>
 #include <filesystem>
 #include <memory>
 #include <utility>
@@ -15,6 +21,111 @@
 
 namespace Maps
 {
+namespace
+{
+    // map_lighting: the level's baked light (MapScene::Lighting) at each world vertex (its position
+    // and normal) and, for each placed model, as an ambient cube at its bounds' centre; raw: the
+    // game's data also written under RawDir
+    void BakeLight(MapScene& Scene, const std::string& RawDir, const std::string& Zone, DiskGame::Totals& T,
+                   std::map<std::string, size_t>& Counters)
+    {
+        const auto Start = std::chrono::steady_clock::now();
+        std::string Why;
+        if (!Scene.Lighting->Load(Why))
+        {
+            T.Warnings.push_back(Zone + ": map " + Scene.Name + " baked lighting not read: " + Why);
+            Counters["map_light_unread"]++;
+            return;
+        }
+        const BakedLight& L = *Scene.Lighting;
+        std::vector<Surface*> Surfaces;
+        for (Mesh& M : Scene.Objects)
+            for (Surface& Sf : M.Surfaces) Surfaces.push_back(&Sf);
+        std::for_each(std::execution::par, Surfaces.begin(), Surfaces.end(), [&](Surface* Sf) {
+            Sf->Light.resize(Sf->Vertices.size() * 3);
+            for (size_t V = 0; V < Sf->Vertices.size(); V++)
+            {
+                const Vertex& X = Sf->Vertices[V];
+                float N[3] = { X.Normal[0], X.Normal[1], X.Normal[2] };
+                const float Len = std::sqrt(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
+                if (Len > 0) for (float& C : N) C /= Len;
+                L.Irradiance(X.Pos, N, &Sf->Light[V * 3]);
+            }
+        });
+        for (const Surface* Sf : Surfaces) Counters["map_light_vertices"] += Sf->Vertices.size();
+
+        // a model's centre (its bounds', in its own space), once each
+        std::map<std::string, std::array<float, 3>> Centres;
+        for (const auto& [Name, M] : Scene.Models)
+        {
+            float Lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, Hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+            for (const Surface& Sf : M.Surfaces)
+                for (const Vertex& X : Sf.Vertices)
+                    for (int A = 0; A < 3; A++) Lo[A] = (std::min)(Lo[A], X.Pos[A]), Hi[A] = (std::max)(Hi[A], X.Pos[A]);
+            if (Lo[0] <= Hi[0]) Centres[Name] = { (Lo[0] + Hi[0]) / 2, (Lo[1] + Hi[1]) / 2, (Lo[2] + Hi[2]) / 2 };
+        }
+        std::vector<Instance*> Placed;
+        for (auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances, &Scene.SplinedInstances })
+            for (Instance& In : *List) Placed.push_back(&In);
+        std::for_each(std::execution::par, Placed.begin(), Placed.end(), [&](Instance* In) {
+            float P[3] = { In->Origin[0], In->Origin[1], In->Origin[2] };
+            if (const auto It = Centres.find(In->Model); It != Centres.end())
+                for (int A = 0; A < 3; A++)
+                    for (int K = 0; K < 3; K++) P[A] += It->second[K] * In->Scale * In->Axis[K * 3 + A];
+            In->LightCube.resize(18);
+            for (int F = 0; F < 6; F++)
+            {
+                float N[3] = { 0, 0, 0 };
+                N[F / 2] = F % 2 ? -1.0f : 1.0f;
+                L.Irradiance(P, N, &In->LightCube[F * 3]);
+            }
+        });
+        Counters["map_light_instances"] += Placed.size();
+        if (!RawDir.empty()) Scene.Lighting->WriteRaw(RawDir, Counters);
+        for (const auto& [Key, N] : L.Counters) Counters[Key] = N;
+        Counters["map_light_ms"] += (size_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Start).count();
+    }
+
+    // Each baked lightmap's three pages (MapScene's Lightmap) as images in Dir, <map>_lightmap<N>_
+    // <page>: the ambient and highlight colours decoded as the game's shader does (rgb / (a +
+    // 1e-6)) into a Radiance .hdr (linear, HDR), the direction as it is stored (rgb: direction *
+    // 0.5 + 0.5, alpha opaque: the shader reads no alpha there) into a PNG. Lightmap::Files names them.
+    void WriteLightmaps(MapScene& Scene, const std::filesystem::path& Dir, const std::string& Map, std::map<std::string, size_t>& Counters)
+    {
+        if (Scene.Lightmaps.empty()) return;
+        std::error_code Ec;
+        std::filesystem::create_directories(Dir, Ec);
+        for (Lightmap& L : Scene.Lightmaps)
+        {
+            const size_t Texels = (size_t)L.Width * L.Height;
+            if (Texels == 0 || L.Rgba.size() != Texels * 3 * 4) continue;
+            const std::string Base = ExportNaming::SafeFileName(Map + "_lightmap" + std::to_string(L.Index) + "_");
+            std::vector<float> Hdr(Texels * 4);
+            for (int Page = 0; Page < 2; Page++)
+            {
+                const uint8_t* From = L.Rgba.data() + (size_t)Page * Texels * 4;
+                for (size_t K = 0; K < Texels; K++)
+                {
+                    const float A = (float)From[K * 4 + 3] / 255.0f + 1e-6f;
+                    for (int C = 0; C < 3; C++) Hdr[K * 4 + C] = (float)From[K * 4 + C] / 255.0f / A;
+                    Hdr[K * 4 + 3] = 1.0f;
+                }
+                const std::string Name = Page == 0 ? "ambient" : "highlight";
+                const std::filesystem::path File = Dir / (Base + Name + ".hdr");
+                if (ExportWriters::WritePixels(Hdr.data(), L.Width, L.Height, true, File.string())) L.Files[Name] = File.string();
+                else Counters["map_lightmap_pages_failed"]++;
+            }
+            std::vector<uint8_t> Direction(L.Rgba.begin() + (std::ptrdiff_t)(Texels * 8), L.Rgba.end());
+            for (size_t K = 0; K < Texels; K++) Direction[K * 4 + 3] = 255;
+            const std::filesystem::path File = Dir / (Base + "direction.png");
+            if (ExportWriters::WritePixels(Direction.data(), L.Width, L.Height, false, File.string(), "PNG")) L.Files["direction"] = File.string();
+            else Counters["map_lightmap_pages_failed"]++;
+            Counters["map_lightmap_pages"] += L.Files.size();
+            L.Rgba = std::vector<uint8_t>();   // written: its texels are no longer needed
+        }
+    }
+}
+
 bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
                    const std::function<std::string(const std::string&)>& FileOf, const std::string& Ext,
                    const std::string& Stem, const Materials::IAdapter& Adapter, const std::string& Zone,
@@ -35,6 +146,11 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
             Mat.Textures.clear();
         }
     }
+    // map_lighting: the level's baked light into the scene (the writers carry it), when its game reads it
+    if (const std::string Lighting = DiskGame::MapLighting.Of(C.Settings); Lighting != "off" && Scene.Lighting)
+        BakeLight(Scene, Lighting == "raw" ? Stem + "_lighting" : std::string(), Zone, T, Counters);
+    else
+        Scene.Lighting.reset();
     // The sidecar and the .glb name the image kind's files (the import script reads DDS). With the
     // map_png setting, the colour maps that are not PNG are also copied as PNG under maps/textures/
     // for other glTF tools, and the .glb names those.
@@ -75,6 +191,8 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
         }
     }
     Scene.Images = std::move(Images);
+    if (Geometry) Scene.Lightmaps.clear();
+    WriteLightmaps(Scene, MapDir / "textures", std::filesystem::path(Stem).filename().string(), Counters);
     if (!Unsigned.empty())
         C.After([Unsigned, &T]() {
             size_t Failed = 0;

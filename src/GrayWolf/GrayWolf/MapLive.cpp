@@ -125,6 +125,7 @@ void KeepTerrain(MapScene& Scene, std::map<std::string, uint64_t>& Models)
     Scene.EntityKeys.clear();
     Scene.Collision = Maps::Collision();
     Scene.Sky = Maps::Sky();
+    Scene.Probes.clear();
     std::set<std::string> Used, Images;
     for (const Mesh& M : Scene.Objects)
         for (const Surface& S : M.Surfaces) Used.insert(S.Material);
@@ -315,7 +316,7 @@ void AxisFromQuat(const float Q[4], float Axis[9])
     Axis[6] = 2 * (X * Z + Y * W);     Axis[7] = 2 * (Y * Z - X * W);     Axis[8] = 1 - 2 * (X * X + Y * Y);
 }
 
-bool WorldBuilder::Triangle(const std::string& Material, uint32_t A, uint32_t B, uint32_t C)
+bool WorldBuilder::Triangle(const std::string& Material, uint32_t A, uint32_t B, uint32_t C, int Lightmap)
 {
     if (A == B || A == C || B == C) return true;   // degenerate: nothing to draw
     auto [It, New] = Group.try_emplace(Material, Out.Surfaces.size());
@@ -348,6 +349,15 @@ bool WorldBuilder::Triangle(const std::string& Material, uint32_t A, uint32_t B,
             if (Sf.Vertices.empty()) Sf.UvSets = 1 + N;
             Sf.MoreUvs.insert(Sf.MoreUvs.end(), Uvs, Uvs + (Sf.UvSets - 1) * 2);
         }
+        // a game with lightmaps: every vertex's (-1 and 0, 0 without one), the first triangle
+        // reading a buffer vertex naming its lightmap
+        if (LightmapUv)
+        {
+            float Uv[2] = { 0, 0 };
+            if (Lightmap >= 0) LightmapUv(In[K], Uv);
+            Sf.Lightmaps.push_back((int16_t)Lightmap);
+            Sf.LightmapUvs.insert(Sf.LightmapUvs.end(), Uv, Uv + 2);
+        }
         Sf.Vertices.push_back(V);
         Map.emplace(In[K], Local[K]);
     }
@@ -357,13 +367,14 @@ bool WorldBuilder::Triangle(const std::string& Material, uint32_t A, uint32_t B,
 }
 
 void BuildWorld(MapScene& Scene, uint32_t BrushCount, uint32_t SurfaceCount, const std::function<std::pair<uint32_t, uint32_t>(uint32_t)>& Range,
-                const WorldBuilder::Fetch& Read, const std::function<void(uint32_t, WorldBuilder&)>& Surface, const WorldBuilder::FetchUvs& MoreUvs)
+                const WorldBuilder::Fetch& Read, const std::function<void(uint32_t, WorldBuilder&)>& Surface, const WorldBuilder::FetchUvs& MoreUvs,
+                const WorldBuilder::FetchLightmapUv& LightmapUv)
 {
     for (uint32_t B = 0; B < BrushCount; B++)
     {
         const auto [First, End] = Range(B);
         if (End <= First || First >= SurfaceCount) continue;
-        WorldBuilder Mesh(B == 0 ? "world" : "brushmodel_" + std::to_string(B), Read, MoreUvs);
+        WorldBuilder Mesh(B == 0 ? "world" : "brushmodel_" + std::to_string(B), Read, MoreUvs, LightmapUv);
         for (uint32_t S = First; S < End && S < SurfaceCount; S++) Surface(S, Mesh);
         if (!Mesh.Triangles()) continue;
         Scene.Objects.push_back(Mesh.Take());
@@ -414,6 +425,7 @@ size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch
                                                        : ExportNaming::At<uint64_t>(Img, Sf + L.Material);
         auto Found = Names.find(MatAddress);
         if (Found == Names.end()) Found = Names.emplace(MatAddress, MaterialOf(MatAddress)).first;
+        const uint8_t Lightmap = L.Lightmap >= 0 ? ExportNaming::At<uint8_t>(Img, Sf + L.Lightmap) : L.NoLightmap;
         for (uint32_t T = 0; T < Tris; T++)
         {
             const uint32_t I = BaseIndex + T * 3;
@@ -422,9 +434,9 @@ size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch
                 const uint32_t Local = ExportNaming::At<uint16_t>(Img, L.Indices + (int64_t)(I + K) * 2);
                 return L.VertexBytes ? Base + Local * L.VertexBytes : Local + Base;
             };
-            if (!Mesh.Triangle(Found->second, Idx(0), Idx(1), Idx(2))) Bad++;
+            if (!Mesh.Triangle(Found->second, Idx(0), Idx(1), Idx(2), Lightmap == L.NoLightmap ? -1 : (int)Lightmap)) Bad++;
         }
-    }, MoreUvs);
+    }, MoreUvs, L.LightmapUv);
     return Bad;
 }
 

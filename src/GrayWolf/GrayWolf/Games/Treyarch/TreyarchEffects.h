@@ -57,9 +57,11 @@ namespace Treyarch
         // name): each material visual then lists them. Unset: names only.
         struct MaterialImage { std::string Usage, Name; uint32_t Semantic = 0; };
         // Constants: the material's constant blocks by technique (Black Ops III: each technique's
-        // static pixel cbuffer), as floats
+        // static pixel cbuffer), as floats; Named: the IW engine's named constants (CoD4 to MW3,
+        // CoD Online, World at War: envMapParms...), each a float4
         struct MaterialInfo { std::string Techset; std::vector<MaterialImage> Images; int BlendSrc = -1, BlendDst = -1;
-                              std::vector<std::vector<float>> Constants; };
+                              std::vector<std::vector<float>> Constants;
+                              std::vector<std::pair<std::string, std::array<float, 4>>> Named; };
         std::function<bool(uint64_t Address, MaterialInfo& Out)> Material;
         // A material that zone does not define (no images read): needed from the zone that does
         // (the material kind, through the install index)

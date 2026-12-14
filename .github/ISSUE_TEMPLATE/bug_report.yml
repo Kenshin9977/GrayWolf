@@ -1,0 +1,89 @@
+name: Bug report
+description: Something exports wrong, is missing, or GrayWolf fails
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. The details below let the problem be reproduced on the same files; without them it usually can't be.
+  - type: input
+    id: version
+    attributes:
+      label: GrayWolf version
+      description: The release you run (for example 0.16.0). If it started after an update, give the version that worked too.
+      placeholder: "0.16.0 (worked in 0.15.2)"
+    validations:
+      required: true
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game
+      options:
+        - Call of Duty / United Offensive
+        - Call of Duty 2
+        - Call of Duty 4
+        - World at War
+        - Modern Warfare 2
+        - Black Ops
+        - Modern Warfare 3
+        - Black Ops II
+        - Ghosts
+        - Advanced Warfare
+        - Black Ops III
+        - Infinite Warfare
+        - Modern Warfare Remastered
+        - WWII
+        - Black Ops 4
+        - Modern Warfare (2019)
+        - Black Ops Cold War
+        - Vanguard
+        - Modern Warfare III
+        - Black Ops 6
+        - Black Ops 7
+        - Modern Warfare 4
+        - Call of Duty Online
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Install
+      options:
+        - Steam
+        - Battle.net
+        - Xbox app / Game Pass
+        - Other (folder copy, dump...)
+    validations:
+      required: true
+  - type: input
+    id: asset
+    attributes:
+      label: Asset, map or zone
+      description: The exact name(s) as GrayWolf lists them (model, image, sound, map code name such as mp_rex_transit)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what you expected
+      description: Screenshots welcome (in game vs. exported).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How you exported it
+      description: GUI (which panel, which buttons) or the full command line; the export formats you use (model, image, sound settings).
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Attach GrayWolfLog.txt (beside GrayWolf.exe) and, for an export, export.log in the export folder.
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      description: Windows version, or Wine/Proton version on Linux

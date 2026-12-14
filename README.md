@@ -83,7 +83,7 @@ Each page is short and stands alone.
 | [Games](doc/games.md) | the table of games and kinds, the notes per kind, the input each game takes |
 | [Data dumps](doc/data-dumps.md) | material and sound links, script bundles, map entities, weapons and weapon stats |
 | [Export formats](doc/export-formats.md) | model, anim, image and sound formats; Black Ops III Mod Tools files |
-| [Maps](doc/maps.md) | where a map goes (Blender, Radiant, BO3 Mod Tools, BO3 usermap), collision, opening in Blender |
+| [Maps](doc/maps.md) | where a map goes (Blender, Radiant .map, BO3 Mod Tools, BO3 usermap), its entities, collision, opening in Blender; can I get a .map or .d3dbsp? |
 | [Command line](doc/command-line.md) | `disk-export`, the shared options, the other commands, environment variables |
 | [MCP](doc/mcp.md) | GrayWolf as a Model Context Protocol server for AI agents |
 | [Updates and network](doc/updates-and-network.md) | the update check, string tables, full-size images from a game's CDN |

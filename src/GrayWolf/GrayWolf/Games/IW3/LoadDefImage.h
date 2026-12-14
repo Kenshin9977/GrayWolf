@@ -26,7 +26,8 @@ namespace LoadDefImage
     bool D3dFormat(uint32_t Format, uint32_t W, uint32_t H, ImageFormat& Fmt, uint64_t& Level, Convert& How);
 
     // A W x H DDS in Fmt of Faces stored levels of Level bytes each, face F's from Pixels + F * Stride
-    // (six faces: a cube map), converted as How says
+    // (six faces: a cube map), converted as How says. Mips > 1: each face's Level bytes are its
+    // Mips levels, the largest first (as a DDS lays a face out)
     std::unique_ptr<XImageDDS> Dds(uint32_t W, uint32_t H, ImageFormat Fmt, const uint8_t* Pixels, uint64_t Level, Convert How = Convert::None,
-                                   uint64_t Faces = 1, uint64_t Stride = 0);
+                                   uint64_t Faces = 1, uint64_t Stride = 0, uint32_t Mips = 1);
 }

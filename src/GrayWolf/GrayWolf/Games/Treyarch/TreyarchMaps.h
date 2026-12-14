@@ -36,6 +36,11 @@ namespace Treyarch
     };
     void Lights(ByteView Image, int64_t List, uint32_t Count, const LightFields& F, Maps::MapScene& Scene);
 
+    // The sky's sun (Sky.Sun, Sky.SunColor) from the scene's first sun primary light, when the sky
+    // has none: Black Ops II's GfxLight dir points toward the light (its sun 37 degrees above the
+    // horizon on mp_nuketown_2020; its lightmaps' dominant directions are the sky's, not the sun's)
+    void SunFromLights(Maps::MapScene& Scene);
+
     // The entities (BO4's entity_list, Cold War's entitylist) as the map_ents text: { "key"
     // "value" ... } per entity. Count entities of 0x30 bytes from Array (the key-value count at 0,
     // the pairs at 8); a pair (0x20): the key string at 0, the value at 8, its type at 0x18 (2

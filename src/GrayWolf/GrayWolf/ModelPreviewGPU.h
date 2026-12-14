@@ -40,13 +40,15 @@ struct PreviewGpuMaterial
         float LayerTint[2][4] = { { 1, 1, 1, -1 }, { 1, 1, 1, -1 } }; // tint, roughness (< 0: none)
         float MaskScale[4] = { 1, 1, 0, 0 };
         float ColorTint[4] = { 1, 1, 1, 0 }, ColorMaskChannel[4] = { 1, 0, 0, 0 };
-        float Specular[4] = { 1, 0, 0, 0 };      // x: the specular map's scale, y: 1 = pre-PBR (colour kept)
+        float Specular[4] = { 1, 0, 0, 0 };      // x: the specular map's scale, y: 1 = pre-PBR (colour kept), z: its gamma (0: sRGB)
         float TransmissionColor[4] = { 1, 1, 1, 0 };   // rgb: linear colour, w: 1 = the map is a thickness
         float TransmissionMask[4] = { 1, 0, 0, 0 };
         float AlphaParams[4] = { 0, 1, 1, 1 };   // the alpha map's low, high, uv scale
         float AlphaMask[4] = { 1, 0, 0, 0 };
         float EmissiveColor[4] = { 1, 1, 1, 0 };   // rgb: the emission's colour (linear)
         float GlossParams[4] = { -1, -1, 0, 2 };   // the gloss range (x < 0: 1 - g); z: the metal encoding; w: the gloss bias (< 0: sqrt decode)
+        float SlopeScaleBias[4] = { 2, 2, -1, -1 };   // a slope normal's (NormalEncoding 4) scale x, y, bias x, y
+        float SlopeMaskX[4] = { 1, 0, 0, 0 }, SlopeMaskY[4] = { 0, 1, 0, 0 };   // its x and y channels
     } C;
     int Blend = 0;                              // 0 opaque, 1 cutout, 2 blend
 };

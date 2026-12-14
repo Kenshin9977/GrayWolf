@@ -143,6 +143,19 @@ int GltfSceneWriter::AddMesh(const std::string& name, const std::vector<Part>& p
                 m_accessors.push_back({view, GL_UNSIGNED_BYTE, (int)p.verts->size(), "VEC4", true, {}, {}, false});
                 m.prims.back().weightsAcc = (int)m_accessors.size() - 1;
             }
+            if (p.bakedLight && p.bakedLight->size() == p.verts->size() * 3)
+            {
+                const int view = PushView(p.bakedLight->data(), p.bakedLight->size() * sizeof(float), TARGET_ARRAY);
+                m_accessors.push_back({view, GL_FLOAT, (int)p.verts->size(), "VEC3", false, {}, {}, false});
+                m.prims.back().lightAcc = (int)m_accessors.size() - 1;
+            }
+            if (p.lightmapUvs && p.lightmapUvs->size() == p.verts->size() * 2)
+            {
+                const int view = PushView(p.lightmapUvs->data(), p.lightmapUvs->size() * sizeof(float), TARGET_ARRAY);
+                m_accessors.push_back({view, GL_FLOAT, (int)p.verts->size(), "VEC2", false, {}, {}, false});
+                m.prims.back().lightmapUvAcc = (int)m_accessors.size() - 1;
+            }
+            m.prims.back().lightmap = p.lightmap;
         }
     if (m.prims.empty())
         return -1;
@@ -214,6 +227,25 @@ int GltfSceneWriter::AddNode(const std::string& name, int mesh, const std::array
 void GltfSceneWriter::SetHidden(int node)
 {
     if (node >= 0 && node < (int)m_nodes.size()) m_nodes[node].hidden = true;
+}
+
+void GltfSceneWriter::SetNodeFloats(int node, const std::string& key, const std::vector<float>& values)
+{
+    if (node >= 0 && node < (int)m_nodes.size()) m_nodes[node].floats.emplace_back(key, values);
+}
+
+void GltfSceneWriter::SetSceneExtra(const std::string& key, const std::string& json)
+{
+    m_sceneExtras.emplace_back(key, json);
+}
+
+void GltfSceneWriter::SetSceneExtras(const std::string& text)
+{
+    if (text.empty()) return;
+    const json extras = json::parse(text, nullptr, false);
+    if (!extras.is_object()) return;
+    for (const auto& [key, value] : extras.items())
+        m_sceneExtras.emplace_back(key, value.dump());
 }
 
 int GltfSceneWriter::AddLightNode(const std::string& name, LightType type, float r, float g, float b,
@@ -324,9 +356,15 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
                 attrs["TEXCOORD_" + std::to_string(k + 1)] = p.moreUvAcc[k];
             if (p.weightsAcc >= 0)
                 attrs["_LAYER_WEIGHTS"] = p.weightsAcc;
+            if (p.lightAcc >= 0)
+                attrs["_BAKED_LIGHT"] = p.lightAcc;
+            if (p.lightmapUvAcc >= 0)
+                attrs["_LIGHTMAP_UV"] = p.lightmapUvAcc;
             json prim = {{"attributes", attrs}, {"indices", p.idxAcc}, {"mode", 4}};
             if (p.material >= 0)
                 prim["material"] = p.material;
+            if (p.lightmap >= 0)
+                prim["extras"]["lightmap"] = p.lightmap;
             prims.push_back(prim);
         }
         doc["meshes"].push_back({{"name", m.name}, {"primitives", prims}});
@@ -368,6 +406,8 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
             jn["extras"]["kind"] = n.kind;
         if (n.hidden)
             jn["extras"]["hidden"] = true;
+        for (const auto& [key, values] : n.floats)
+            jn["extras"][key] = values;
         doc["nodes"].push_back(jn);
     }
     // the children of each node (a node's parent was added before it); the roots: nodes without one
@@ -402,6 +442,8 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
             roots.push_back(i);
     }
     doc["scenes"] = json::array({{{"nodes", roots}}});
+    for (const auto& [key, text] : m_sceneExtras)
+        doc["scenes"][0]["extras"][key] = json::parse(text, nullptr, false);
     doc["scene"] = 0;
 
     std::string jsonStr = doc.dump();

@@ -8,24 +8,46 @@ each game gives: [Games](games.md#notes-kind-by-kind)).
 
 ## Where a map goes
 
-In the GUI, **Export for** picks one destination for a map; from the command line, the options below.
+In the GUI, **Map format** picks one destination for a map (each choice names its files), and
+the line under it, **Writes:**, lists the files the current settings write. From the command
+line, `--target blender|radiant|bo3-modtools|bo3-usermap` sets the same, or the options below.
+Every destination also writes the `.glb`, its `<map>_import.py`, `<map>.materials.json` (not with
+`--map-textures none`) and the map's entities, `<map>.map_ents`. After an export, the Load Game panel says what each map wrote
+and what else is available (Radiant `.map`, Cast scene, collision, navmesh) with the setting
+that writes it. The search box at the top of the panel's settings finds a setting by its name,
+its values, the files it writes or another word for it (`.map`, `d3dbsp`, `entities`, `navmesh`).
 
-| Destination | Command line | What is written |
+| Destination (GUI) | Command line | What is written |
 |---|---|---|
-| Blender | (default) | a `.glb` and `<map>_import.py`, or a Cast scene with `--map-cast` |
-| Radiant | `--map-radiant on` | `<map>.map` (the clip map's brushes, the entities, misc_model placements) and `<map>_radiant/` (the world and models as XMODEL_EXPORT, a GDT) |
-| Black Ops III Mod Tools | `--map-radiant on --mod-tools on` | the same, written into the Mod Tools tree ([Export formats](export-formats.md#black-ops-iii-mod-tools)) |
-| Black Ops III zombies usermap | `--bo3-usermap create\|build` with the two above | a usermap around the map, as the Mod Tools launcher makes one (`usermaps/zm_<map>/`, `map_source/zm/zm_<map>.map` holding the map as a prefab; one already there is kept); `build` then compiles, lights and links it (minutes) |
+| Blender (.glb + import script) | (default) | a `.glb` and `<map>_import.py`; also a Cast scene with `--map-cast on` (`<map>.cast`, `models/<model>.cast`) |
+| Radiant (.map + XMODEL_EXPORT, GDT) | `--target radiant` (`--map-radiant on --material-gdt on`) | `<map>.map` (the clip map's brushes, the entities, misc_model placements) and `<map>_radiant/` (the world and models as XMODEL_EXPORT, a GDT) |
+| Black Ops III Mod Tools (.map, .gdt into the tree) | `--target bo3-modtools` (`--map-radiant on --mod-tools on`) | the same, written into the Mod Tools tree ([Export formats](export-formats.md#black-ops-iii-mod-tools)) |
+| Black Ops III usermap (zm_&lt;map&gt;, built) | `--target bo3-usermap`, or `--bo3-usermap create\|build` with the two above | a usermap around the map, as the Mod Tools launcher makes one (`usermaps/zm_<map>/`, `map_source/zm/zm_<map>.map` holding the map as a prefab; one already there is kept); `build` then compiles, lights and links it (minutes) |
 
 - `--map-collision on` also writes the map's collision as `<map>_collision.json` (the clip map's
   brushes, brush models, triggers and triangles, each with its game's contents), for navigation and
   top-down tools.
 - `--map-navmesh on` (Black Ops III, Black Ops 4) also writes the AI's navigation mesh as
   `<map>_navmesh.json`: see [AI navigation mesh](#ai-navigation-mesh).
+- A Black Ops III map always carries the level's baked probe lighting (Black Ops II: its lightmaps),
+  with nothing to set in the GUI. On the command line, `--map-lighting off` leaves it out and
+  `--map-lighting raw` also writes the game's volumes: see [Baked lighting](#baked-lighting-black-ops-iii).
 - `--map-textures full|2k|1k|none`: the textures as they are, or those larger than 2K/1K copied
   smaller beside the map. See [Geometry only](#geometry-only) for `none`.
 - `--bo3-usermap-debug prone|cull|both` adds in-game diagnostics to a usermap (where prone fails,
   which models are culled).
+
+### Questions
+
+- **Can I get a `.map` or a `.d3dbsp`?** A `.map`, yes: **Map format > Radiant** (`--target radiant`)
+  writes `<map>.map`, the Radiant source with the clip map's brushes, the entities and the model
+  placements, and its models as XMODEL_EXPORT with a GDT. A compiled `.d3dbsp` (or a level's fast
+  file) is not written: it is what a game's map compiler builds from that `.map` (for Black Ops III,
+  **Black Ops III usermap** compiles, lights and links it in the Mod Tools).
+- **Where are the map's entities?** In `<map>.map_ents` beside the `.glb`, written by every map
+  export whose game keeps an entity string: that string as the game stores it. The
+  Radiant `.map` holds them too, as its entities. Black Ops 6 and 7 also have a **Map entities**
+  kind (a TSV per zone).
 
 ## Geometry only
 
@@ -46,6 +68,41 @@ In this `.glb`, each node's `extras.kind` says what it is. Blender shows it as t
 | `brushmodel` | one of its brush models (doors, movers) |
 | `model` | a placed model (static, dynamic or splined) |
 | `sky` | the sky model |
+
+## Baked lighting (Black Ops II)
+
+Black Ops II lights its world surfaces with baked lightmaps. A map export keeps them as data:
+
+- each world surface's **lightmap UV** is the custom attribute `_LIGHTMAP_UV` (glTF `TEXCOORD_1`..
+  stay the material layers' UVs) and its lightmap's number is the primitive's `extras.lightmap`
+  (a material drawn over two lightmaps is one mesh with a primitive per lightmap);
+- each lightmap's three pages are images beside the map, in `textures/`:
+  `<map>_lightmap<N>_ambient.hdr` and `<map>_lightmap<N>_highlight.hdr` (HDR colours, linear:
+  the game's `rgb / a`, typically 0 to 30), `<map>_lightmap<N>_direction.png` (the dominant light's
+  direction in world space, Z up, stored as `rgb * 2 - 1`);
+- the scene's `extras.lightmaps` names those files and the game's decode: diffuse light =
+  `ambient + highlight * saturate(dot(direction, normal))`, then colour = linear albedo x diffuse x
+  the exposure. The game's exposure (`hdrControl0`) is a run-time setting, not stored in the map;
+- the scene's `extras.reflection_probes` lists the reflection probes: where each was captured
+  (game space) and its cube image. With `--image-format dds` a probe is a cube DDS (six faces,
+  all mips: `*reflection_probe<N>`, BC3, HDR as `rgb / a`); PNG and TGA hold its first face only.
+
+The Blender import script adds a **Lightmap** UV map and a `graywolf_lightmap` attribute (the
+lightmap's number + 1, 0 for none) to the world objects, and lights the world's materials by them:
+a node group **GrayWolf Lightmap** decodes the pages as above, and each material emits its base
+colour times that light (`LIGHTMAP_EXPOSURE`, default 1, sets the emission strength). It is an
+approximation of the game's shader (no specular from the probes). `BAKED_LIGHT = False` at the top
+of `<map>_import.py` (or `blender -P <map>_import.py -- --baked-light off`) keeps the data without
+wiring it; the same switch covers Black Ops III's baked light. Cast and Radiant exports do not
+carry the lightmaps. Black Ops III has no lightmaps (its world is lit by probe volumes), nor do the
+other games yet.
+
+The lightmaps hold the sky's light and the other baked lights, not the sun's: the game draws the
+sun as a primary light at run time, with its shadows (on mp_nuketown_2020 the lightmaps' dominant
+directions are blue sky light, not the sun's direction). The sun is the map's sun primary light,
+which the import script turns into a **sun** lamp: see [The sun](#the-sun).
+
+The report counts `map_lightmaps`, `map_lightmap_pages` and `map_lightmapped_surfaces`.
 
 ## Scriptables and their states
 
@@ -129,6 +186,56 @@ path node of each over a face. Other games write no file.
   "cost", "direction"}`, the edge on `face_a` joined to the one on `face_b` (`cost` about their
   distance, in inches). zm_genesis has 140 (110 of them between two islands). No `settings`
   (the generation settings are not read).
+
+## Baked lighting (Black Ops III)
+
+Black Ops III has no lightmaps: a map's light is baked into probe volumes (3D BC6H textures, an
+ambient cube per texel for each of the six axis directions) and a cube-map array of reflection
+probes. Every map export (GUI and command line) evaluates them as the game's deferred shader does
+and writes the result into the `.glb` (`--map-lighting on`, the default; `--map-lighting off` on
+the command line leaves it out):
+
+- every world vertex gets `_BAKED_LIGHT`, a FLOAT VEC3 attribute: the irradiance its normal
+  receives, linear RGB, in the game's own units: their scale differs from map to map (zm_prototype's
+  floors 2 to 25, zm_factory's about a thousand times less), so a viewer scales them (the Blender
+  script below divides by the world's median);
+- every placed model's node gets `extras.baked_light_cube`: 18 floats, the ambient cube at the
+  centre of its bounds (+X, -X, +Y, -Y, +Z, -Z of the map's Z-up frame, RGB each). A model's own
+  vertices have no attribute: its light is `Σ n_k² · face(sign n_k)` for a world normal n;
+- the scene's `extras.baked_light` says where it came from (volume, state, atlas size, probes).
+
+`--map-lighting raw` also writes `<map>_lighting/`: the game's own volumes
+(`probe_volume_x.dds`, `_y`, `_z`: 3D BC6H, the positive directions in the first half of the depth,
+the negative ones in the second), the reflection probes (`reflection_probes.dds`, a BC6H cube array, all
+levels) and `probes.json` (each probe's box, axes, atlas placement, exposure and attenuation boxes:
+what is needed to sample them). It is for the command line only; `on` writes none of it.
+
+The Blender import script shows the light: each material's emission becomes its colour times the
+baked light (the world's `BakedLight` colour attribute, a model's `baked_*` attributes), scaled so
+the world's median is 1 (`BAKED_LIGHT_SCALE` in the script sets another scale; `BAKED_LIGHT = False`,
+or `-- --baked-light off` on Blender's command line, keeps the data without wiring it, for Black
+Ops II's lightmaps too). The map's sun adds its direct light on top: see [The sun](#the-sun).
+
+What it leaves out: the volume's default state only (state 0; a second state some maps have,
+zm_factory's, which its script switches to, is not read), the shader's second probe pass, the
+reflection probes' specular part, and dynamic lights. A model is lit at one point, its centre.
+The probes hold no direct sunlight: the game adds the sun at run time, as the import script's sun
+lamp does. Other games write nothing for this option.
+
+## The sun
+
+Where the map gives its sun, the `.glb`'s import script (`SUN`, the direction toward it, and
+`SUN_COLOR`) adds a **sun** lamp: its direct light and its shadows over the baked light, which holds
+the sky's and the other lights' light but not the sun's, so the two add up without counting the sun
+twice. `SUN_STRENGTH` (default 3 W/m²) sets its strength, `0` leaves the lamp out. The game's own
+sun intensity is not carried over (its scale does not match the baked light's in Blender):
+balance the two with `SUN_STRENGTH` and `BAKED_LIGHT_SCALE` / `LIGHTMAP_EXPOSURE`.
+
+- Black Ops II: the map's sun primary light (white on mp_nuketown_2020);
+- Black Ops III: the sun settings the level runs (pitch, yaw and colour, read from its first
+  lighting volume: zm_prototype's blue moonlight 25° above the horizon);
+- Black Ops 4, Call of Duty and Call of Duty 2 give theirs as well; the other games' sun stays one
+  of the `lights` (hidden in the viewport).
 
 ## Opening a map in Blender
 
