@@ -177,6 +177,9 @@ private:
     std::vector<std::map<DiskGame::Kind, size_t>> DiskZoneCounts;
     bool DiskZoneCounted = false;
     std::vector<uint64_t> DiskZoneFootprints;    // parallel to DiskZoneNames, from the install index
+    // parallel to DiskZoneNames: a zone only the game's CDN holds (PackedZones::ListedOnCdn),
+    // downloaded when exported, never indexed
+    std::vector<uint8_t> DiskZoneOnCdn;
     // parallel to DiskZoneNames: the zone's place in the install index, NotIndexed for one the index
     // does not open (IDiskGame::IndexedZones: MW2019's and MWIII's transient zones)
     static constexpr size_t NotIndexed = (size_t)-1;

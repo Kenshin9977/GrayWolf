@@ -64,3 +64,8 @@ order: the installed packages, the game's own `xpak_cache` (read only), GrayWolf
   (if the client can ask questions) and saves the answer as the GUI does; otherwise nothing is
   downloaded and the export's result counts the images left at a lower size.
 - `GRAYWOLF_OFFLINE_IMAGES=1` turns off both the game's cache and the CDN.
+
+The same choice covers Modern Warfare 4's Warzone cosmetic zones that only the CDN holds
+(`wz26_tr_cdn`, 46 066 zones of 33 to 170 KB, 2 GB in all, marked CDN in the zone list): one is downloaded when
+you export it, never to list or index the install, and kept in the same folder. Without the choice
+(or offline) the export lists the zone as needing a download and writes nothing for it.

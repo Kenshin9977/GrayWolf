@@ -146,7 +146,7 @@ namespace ShellUi
         if (Asked && !ImGui::IsPopupOpen("Full-size images")) ImGui::OpenPopup("Full-size images");
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (!ImGui::BeginPopupModal("Full-size images", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-        ImGui::TextUnformatted("Full-size images for this game are not on your disk.");
+        ImGui::TextUnformatted("Full-size images (or zones the zone list marks CDN) for this game are not on your disk.");
         ImGui::Text("The game downloads them from its own server (%s) while you play.", Host.c_str());
         ImGui::TextUnformatted("Download them now? They are kept in %LOCALAPPDATA%\\GrayWolf\\cdn.");
         ImGui::Spacing();

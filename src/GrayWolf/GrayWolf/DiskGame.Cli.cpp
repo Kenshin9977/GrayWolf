@@ -5,6 +5,7 @@
 #include "ExportFormats.h"
 #include "ExportNaming.h"
 #include "ModToolsTree.h"
+#include "PackedZones.h"
 
 #include "CliCommands.h"
 #include "CliOptions.h"
@@ -223,8 +224,16 @@ namespace
         const auto Names = LevelNames::For(*Game, O, Install, nullptr, Error);
         const double Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count();
         std::string Lines;
-        for (const auto& Z : Zones) Lines += "zone=" + Z + "\t" + (Names ? Names->Of(Z) : std::string()) + "\n";
+        // (a third column "cdn": a zone only the game's CDN holds, downloaded when exported)
+        size_t OnCdn = 0;
+        for (const auto& Z : Zones)
+        {
+            const bool Cdn = PackedZones::ListedOnCdn(Install, Z);
+            OnCdn += Cdn;
+            Lines += "zone=" + Z + "\t" + (Names ? Names->Of(Z) : std::string()) + (Cdn ? "\tcdn" : "") + "\n";
+        }
         CliReport(Options, std::string("result=ok\ngame=") + Game->Id() + "\nzones=" + std::to_string(Zones.size()) +
+                               (OnCdn ? "\nzones_on_cdn=" + std::to_string(OnCdn) : std::string()) +
                                "\nnamed=" + std::to_string(Names ? Names->Named() : 0) + "\nbuilt=" + (Names && Names->Built ? "1" : "0") +
                                "\nseconds=" + std::to_string(Seconds) + (Error.empty() ? "" : "\nerror=" + Error) + "\n" + Lines);
         return 0;

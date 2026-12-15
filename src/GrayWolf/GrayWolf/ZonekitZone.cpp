@@ -9,12 +9,14 @@
 #include "Sound.h"
 #include "ExportNaming.h"
 #include "FastFile.h"
+#include "PackedZones.h"
 #include "MapSceneWriter.h"
 #include "MapGlbWriter.h"
 #include "MapLive.h"
 #include "MaterialDescription.h"
 #include "ModelImages.h"
 #include "Gdt.h"
+#include "CharacterHeads.h"
 
 #include <algorithm>
 #include <chrono>
@@ -315,7 +317,15 @@ void ZonekitZone::DefineImages(std::vector<std::pair<DiskGame::AssetId, int64_t>
 
 bool ZonekitZone::LoadBytes(ZoneBytes& Out, std::string& Error)
 {
-    return FastFile::Decompress(Path, Out, Error);
+    // (a zone held as a package's object from its package, PackedZones.h)
+    return PackedZones::Read(Path, Out, Error);
+}
+
+std::vector<std::string> ZonekitZone::SourceFiles() const
+{
+    // a zone in a package: none (its resume index is kept for its bytes)
+    if (PackedZones::Is(Path)) return {};
+    return { FastFilePath() };
 }
 
 const ZoneTables::StreamRules& ZonekitZone::Rules() const
@@ -1087,8 +1097,8 @@ void ZonekitZone::ExportWithHeads(const std::unordered_map<std::string, int64_t>
 {
     using DiskGame::Kind;
     const bool Every = DiskGame::CharacterHeads.Of(C.Settings) == "all";
-    const auto Pairs = CharacterHeads();
-    if (Pairs.empty() || Bodies.empty()) return;
+    if (Bodies.empty()) return;
+    auto Pairs = CharacterHeads();
     // the models this zone holds whole, by lower-case name (a head need not be asked for)
     std::unordered_map<std::string, std::pair<int64_t, std::string>> Held;
     for (const auto& I : R.Instances)
@@ -1098,6 +1108,20 @@ void ZonekitZone::ExportWithHeads(const std::unordered_map<std::string, int64_t>
         if (Unwritable(Kind::Model, I.Pos) != nullptr || IsReference(Kind::Model, Name, I.Pos)) continue;
         Held.try_emplace(ExportNaming::Lower(Name), I.Pos, Name);
     }
+    // the bodies exported here that no character of this zone pairs: their characters elsewhere
+    std::vector<std::string> Unpaired;
+    for (const auto& [Body, Pos] : Bodies)
+        if (Held.count(Body) && std::none_of(Pairs.begin(), Pairs.end(), [&](const auto& P) { return P.first == Body; })) Unpaired.push_back(Body);
+    if (!Unpaired.empty())
+    {
+        std::sort(Unpaired.begin(), Unpaired.end());
+        for (const auto& [Body, Heads] : CharacterHeadsElsewhere(Unpaired))
+        {
+            ::CharacterHeads::Add(Pairs, Body, Heads);
+            Counter("models_with_heads_paired_elsewhere")++;
+        }
+    }
+    if (Pairs.empty()) return;
     for (const auto& [Body, Heads] : Pairs)
     {
         const auto B = Bodies.find(Body);
@@ -1106,7 +1130,17 @@ void ZonekitZone::ExportWithHeads(const std::unordered_map<std::string, int64_t>
         bool Any = false;
         for (const auto& Head : Heads)
         {
-            const auto H = Held.find(Head);
+            auto H = Held.find(Head);
+            if (H == Held.end())
+            {
+                // in another zone: served beside this one (its zone loaded), when the game can
+                std::string Shown;
+                if (const int64_t Pos = ModelBeside(Head, Shown); Pos >= 0 && !Shown.empty())
+                {
+                    H = Held.try_emplace(Head, Pos, Shown).first;
+                    Counter("models_with_heads_head_beside")++;
+                }
+            }
             if (H == Held.end())
             {
                 Counter("models_with_heads_head_elsewhere")++;

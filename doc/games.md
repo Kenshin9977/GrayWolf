@@ -40,6 +40,28 @@ campaign). The update changed many multiplayer assets, so an install still on th
 reads only up to where a zone's walk stops (the export says so in a warning): update the game, or use
 an earlier GrayWolf release for it.
 
+**Modern Warfare 4 cosmetics**: the game keeps its operators' bodies (`mp_bd_*`), heads (`mp_hd_*`),
+arms (`mp_vh_*`), weapon and attachment view and world models (`mp_av_*`, `mp_aw_*`) and charms
+(`mp_av_cos_*`) not as `.ff` files but inside its packages: `cod26\common26_tr.xpak` (multiplayer,
+5 475 zones), `cod26\wz26_tr.xpak` (Warzone, 13 918 on disk) and the language ones. GrayWolf lists
+them as zones of the install, `<package>\<zone>.ff`
+(`cod26\common26_tr.xpak\mp_bd_rex_body_mp_ghost_1_1_tr.ff`), named as the game names them. Pick
+them in the Load Game panel (Shared content) or export one by name: `disk-export --game mw4
+mp_bd_rex_body_mp_ghost_1_1_tr --install "<Call of Duty HQ>"`. The install index includes them, so
+`disk-where` finds their models (`rex_body_*`) and a model another zone names is pulled from them. A
+zone holds one piece: a body exported alone still gets its head joined (`--with-heads`, below), the
+head's zone found and read for it.
+
+Warzone's 46 066 other cosmetic zones (mostly content carried over from MWII to Black Ops 7) are only
+on the game's CDN: they are listed too (`cod26\wz26_tr_cdn.xpak\<zone>.ff`, marked **CDN** in the
+zone list, `cdn` in `level-names`, `on_cdn` over [MCP](mcp.md)) and downloaded when exported, as the
+full-size images are: with `--cdn-images`, the setting `cdn_images=on`, or the GUI's answer
+([Full-size images from the game's CDN](updates-and-network.md#full-size-images-from-the-games-cdn)).
+Without it the export says the zone needs a download (`zones_not_downloaded`). They are not in the
+install index (indexing them would download about 2 GB), so `disk-where` does not find their models.
+A Warzone zone carried over from an earlier game often keeps its mesh on the CDN too: export it with
+the CDN on. The HQ root's `cod26_shared_tr.xpak` is not read yet.
+
 ## Notes, kind by kind
 
 - **Models**: MWIII multiplayer reads a model's LODs
@@ -48,7 +70,11 @@ an earlier GrayWolf release for it.
   model (weapons, heads) whole, from the parts its zone holds. `--with-heads` (on by default) also
   writes each character's body with its head joined, one model on one skeleton
   (`models/<body>+<head>/`), as the game's character data pairs them; `--with-heads=all` one per head
-  the body may wear, `off` none. Every game but Call of Duty Online and the OAT readers.
+  the body may wear, `off` none. Every game but Call of Duty Online and the OAT readers. Black Ops 7
+  and Modern Warfare 4 keep an operator's body and head in zones of their own (`mp_bd_*`, `mp_hd_*`)
+  and pair them in `global`'s operator skins: a body exported alone finds its skins and its head's
+  zone through the install index, and writes `models/<body>+<head>/` too (a run reads `global`
+  once for it: about 8 s more).
 - **Images**: Modern Warfare 2019, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4 install only
   an image's low mips; the large ones are downloaded by the game while it is played. GrayWolf reads
   the game's own `xpak_cache` first, then (only if you allow it) the game's CDN: see

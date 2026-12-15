@@ -15,6 +15,7 @@
 #include "ExportFormats.h"
 #include "ExportNaming.h"
 #include "ModToolsTree.h"
+#include "PackedZones.h"
 #include "SettingsManager.h"
 #include "CdnObjects.h"
 #include "Strings.h"
@@ -260,7 +261,8 @@ namespace
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", "Modern Warfare 2019, III, Black Ops 6 and 7 install only an image's low mips (often 256 or 512 pixels):\n"
                                         "the game downloads the others from its own server while it plays. Ticked, GrayWolf fetches them the\n"
-                                        "same way (kept in %LOCALAPPDATA%\\GrayWolf\\cdn). The game's own cache (xpak_cache) is read either way.");
+                                        "same way (kept in %LOCALAPPDATA%\\GrayWolf\\cdn). The game's own cache (xpak_cache) is read either way.\n"
+                                        "Modern Warfare 4's Warzone cosmetic zones marked CDN in the zone list are downloaded the same way.");
         }
         if (Sounds)
             FormatRow("Sound format", "Also in Settings > Sounds", "##fmtsound", ExportFormats::SoundSetting, ExportFormats::SoundDefault,
@@ -356,17 +358,23 @@ void LoadGamePanel::DoListDiskZones()
         else if (!Why.empty())
             AppLog::Log().warn("load game: no level names for {}: {}", Game->Id(), Why);
     }
+    std::vector<uint8_t> OnCdn(Names.size());
+    size_t CdnZones = 0;
+    for (size_t i = 0; i < Names.size(); i++)
+        if ((OnCdn[i] = PackedZones::ListedOnCdn(Install, Names[i]) ? 1 : 0) != 0) CdnZones++;
 
     {
         std::lock_guard<std::mutex> Lk(Mutex);
         DiskZoneGroups = ZoneGroups(Names, Levels);
         DiskZoneNames = std::move(Names);
         DiskZoneLevels = std::move(Levels);
+        DiskZoneOnCdn = std::move(OnCdn);
         DiskZoneFlags.assign(DiskZoneNames.size(), 0);
         for (size_t i = 0; i < DiskZoneNames.size(); i++)
             DiskZoneFlags[i] = Saved.find("," + DiskZoneNames[i] + ",") != std::string::npos;
         DiskZonesFor = ListedFor(*Game, Options);
-        Status = Ok ? std::to_string(DiskZoneNames.size()) + " zones" + (Named ? ", " + std::to_string(Named) + " named maps" : "")
+        Status = Ok ? std::to_string(DiskZoneNames.size()) + " zones" + (Named ? ", " + std::to_string(Named) + " named maps" : "") +
+                          (CdnZones ? ", " + std::to_string(CdnZones) + " on the game's CDN" : "")
                     : Error;
     }
     ReadZoneCounts(*Game, Options, Install);
@@ -850,6 +858,13 @@ void LoadGamePanel::DrawZoneTable(std::vector<uint32_t>& Visible)
                 ImGui::TableSetColumnIndex(3);
                 if (Counted && Idx < DiskZoneInIndex.size() && DiskZoneInIndex[Idx] != NotIndexed)
                     ImGui::TextDisabled("%s", DiskGame::Sizes::Text(DiskZoneFootprints[Idx]).c_str());
+                else if (Idx < DiskZoneOnCdn.size() && DiskZoneOnCdn[Idx])
+                {
+                    ImGui::TextDisabled("CDN");
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip("%s", "Only on the game's server: downloaded when exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
+                                                "if \"Full-size images from the game's server\" allows it (asked once). Not in the install index.");
+                }
                 ImGui::PopID();
             }
     });

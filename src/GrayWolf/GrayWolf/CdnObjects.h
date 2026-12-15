@@ -1,7 +1,8 @@
 #pragma once
 
-// The image mips a game streams from its CDN and does not install (MW2019, MWIII, BO6, BO7), kept
-// in %LOCALAPPDATA%\GrayWolf\cdn. Setting cdn_images: "ask" (default: the GUI asks at the first
+// The image mips a game streams from its CDN and does not install (MW2019, MWIII, BO6, BO7), and
+// Modern Warfare 4's cosmetic zones only its CDN holds (PackedZones.h), kept in
+// %LOCALAPPDATA%\GrayWolf\cdn. Setting cdn_images: "ask" (default: the GUI asks at the first
 // download and saves the answer; no GUI means off), "on", "off". GRAYWOLF_OFFLINE_IMAGES=1: no
 // CDN, no xpak_cache.
 
@@ -23,6 +24,15 @@ namespace CdnObjects
     bool Offline();
     // the CDN's URL a game's exe holds ("http://cod-assets.cdn.../pc/<build>"), empty if none
     std::string BaseInExe(const std::filesystem::path& Exe);
+    // the CDN a folder's *_cdn.xpak objects come from: the URL its exe holds (<folder>-cod.exe, or
+    // HQ's cod.exe above it), else by the folder, as the shipped exes say
+    std::string BaseOf(const std::filesystem::path& Folder);
+    // The folder of the CDN a title's transient objects (Modern Warfare 4's *_tr_cdn.xpak: whole
+    // cosmetic fast files) are under: <base>/<package version>/tr/<this>/<key>_<stored size>_<framed>.
+    // 32 hex digits, a 128-bit constant of the exe ("0x%08X%08X%08X%08X" of it, "0x" left out, lower
+    // case), found from the code that formats it; empty when the exe holds none
+    std::string TransientDirInExe(const std::filesystem::path& Exe);
+    std::string TransientDirOf(const std::filesystem::path& Folder);
     // whether an object may be fetched now (Ask: the session's answer, asked of the GUI once; a
     // worker waits for it, the GUI's own thread does not and gets false until it is answered)
     bool Allowed();

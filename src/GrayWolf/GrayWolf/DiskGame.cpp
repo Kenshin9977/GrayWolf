@@ -18,6 +18,7 @@
 #include "MemoryBudget.h"
 #include "ModToolsTree.h"
 #include "ModToolsUsermap.h"
+#include "PackedZones.h"
 #include "SettingsManager.h"
 #include "Siren.h"
 #include "WmaSounds.h"
@@ -650,6 +651,10 @@ std::string Report(const Totals& T)
     if (const size_t Skipped = CdnObjects::Skipped())
         Os << "cdn_images_skipped=" << Skipped << "\nwarning " << Skipped
            << " image mips are only on the game's CDN: --cdn-images (or the setting cdn_images=on) downloads them\n";
+    // the zones only the game's CDN holds, not fetched (PackedZones: Warzone's cosmetic zones)
+    if (const size_t Zones = PackedZones::NotDownloaded())
+        Os << "zones_not_downloaded=" << Zones << "\nwarning " << Zones << (Zones == 1 ? " zone is" : " zones are")
+           << " only on the game's CDN and need a download: --cdn-images (or the setting cdn_images=on) downloads them\n";
     Os << "failures=" << T.Failures.size() << "\n";
     for (const auto& F : T.Failures) Os << "failure " << F << "\n";
     if (!T.Absent.empty()) Os << "absent_from_install=" << T.Absent.size() << "\n";

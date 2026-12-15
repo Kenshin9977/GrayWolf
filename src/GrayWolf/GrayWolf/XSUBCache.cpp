@@ -126,6 +126,12 @@ namespace
     }
 }
 
+bool XSUBCache::DecodeObject(ByteView Stored, uint64_t Key, uint32_t Size, std::vector<uint8_t>& Object)
+{
+    Object.assign(Size, 0);
+    return DecodeXSub23(Stored, Key, Object);
+}
+
 bool XSUBCache::FramedObjectSize(const std::function<bool(uint64_t, uint8_t*, size_t)>& ReadAt, uint64_t Stored,
                                  uint64_t Key, uint64_t& Size)
 {
@@ -256,26 +262,11 @@ void XSUBCache::LoadOnDemandCache(const std::string& BasePath)
     }
 }
 
-namespace
-{
-    // the CDN a *_cdn.xpak's objects come from: the URL the game's exe holds in clear (its folder's
-    // <folder>-cod.exe, or HQ's cod.exe above it), else by the folder, as the shipped exes say
-    // (cod23-cod.exe and sp24-cod.exe "pc/iw9_2"; cod24-cod.exe and HQ's cod.exe "pc/iw9_3")
-    std::string CdnBaseOf(const std::filesystem::path& Folder)
-    {
-        const std::string Name = Folder.filename().string();
-        for (const auto& Exe : { Folder / (Name + "-cod.exe"), Folder.parent_path() / (Name + "-cod.exe"), Folder.parent_path() / "cod.exe", Folder / "cod.exe" })
-            if (std::string Url = CdnObjects::BaseInExe(Exe); !Url.empty()) return Url;
-        const std::string Lower = ExportNaming::Lower(Name);
-        return std::string("http://cod-assets.cdn.callofduty.com/pc/") + (Lower == "cod23" || Lower == "sp24" ? "iw9_2" : "iw9_3");
-    }
-}
-
 std::string XSUBCache::RemoteBase(uint8_t Index)
 {
     std::lock_guard<std::mutex> Lock(RemoteBaseLock);
     if (RemoteUrls.size() != RemoteBases.size()) RemoteUrls.resize(RemoteBases.size());
-    if (RemoteUrls[Index].empty()) RemoteUrls[Index] = CdnBaseOf(RemoteBases[Index]);
+    if (RemoteUrls[Index].empty()) RemoteUrls[Index] = CdnObjects::BaseOf(RemoteBases[Index]);
     return RemoteUrls[Index];
 }
 

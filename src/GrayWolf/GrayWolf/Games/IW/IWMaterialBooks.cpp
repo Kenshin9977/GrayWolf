@@ -7,6 +7,7 @@
 #include "FileSystems.h"
 #include "MappedFile.h"
 #include "FastFile.h"
+#include "PackedZones.h"
 #include "ZonekitZone.h"
 
 #include <algorithm>
@@ -30,7 +31,7 @@ namespace IWMaterialBooks
         {
             ZoneBytes Z;
             std::string Error;
-            if (!FastFile::Decompress(Ff.string(), Z, Error)) return false;
+            if (!PackedZones::Read(Ff.string(), Z, Error)) return false;
             const auto& P = Loaded.Profile;
             const auto R = ZoneTables::WalkZone(Z, Loaded.Tables, P.TypeNames, P.Rules, true);
             if (R.ParseFailed) return false;

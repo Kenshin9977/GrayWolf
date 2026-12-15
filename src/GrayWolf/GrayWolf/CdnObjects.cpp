@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -21,6 +22,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <string_view>
 #include <thread>
 #include <unordered_set>
 
@@ -113,6 +116,172 @@ std::string CdnObjects::BaseInExe(const std::filesystem::path& Exe)
     }
     Found[Key] = Url;
     return Url;
+}
+
+std::string CdnObjects::BaseOf(const std::filesystem::path& Folder)
+{
+    // (cod23-cod.exe and sp24-cod.exe "pc/iw9_2"; cod24-cod.exe and HQ's cod.exe "pc/iw9_3")
+    const std::string Name = Folder.filename().string();
+    for (const auto& Exe : { Folder / (Name + "-cod.exe"), Folder.parent_path() / (Name + "-cod.exe"), Folder.parent_path() / "cod.exe", Folder / "cod.exe" })
+        if (std::string Url = BaseInExe(Exe); !Url.empty()) return Url;
+    const std::string Lower = ExportNaming::Lower(Name);
+    return std::string("http://cod-assets.cdn.callofduty.com/pc/") + (Lower == "cod23" || Lower == "sp24" ? "iw9_2" : "iw9_3");
+}
+
+namespace
+{
+    // An x64 exe's sections as mapped: RVA <-> file offset
+    struct Sections
+    {
+        struct One
+        {
+            uint32_t Rva, Size, Raw;
+            bool Code;
+        };
+        std::vector<One> All;
+        bool Read(const uint8_t* Data, size_t Size)
+        {
+            if (Size < 0x400) return false;
+            uint32_t Pe;
+            std::memcpy(&Pe, Data + 0x3c, 4);
+            if ((size_t)Pe + 0x18 > Size || std::memcmp(Data + Pe, "PE\0\0", 4) != 0) return false;
+            uint16_t Count, Optional;
+            std::memcpy(&Count, Data + Pe + 6, 2);
+            std::memcpy(&Optional, Data + Pe + 0x14, 2);
+            const size_t First = (size_t)Pe + 0x18 + Optional;
+            if (First + (size_t)Count * 40 > Size) return false;
+            for (size_t S = 0; S < Count; S++)
+            {
+                const uint8_t* H = Data + First + S * 40;
+                uint32_t VirtualSize, Rva, RawSize, Raw, Flags;
+                std::memcpy(&VirtualSize, H + 8, 4);
+                std::memcpy(&Rva, H + 12, 4);
+                std::memcpy(&RawSize, H + 16, 4);
+                std::memcpy(&Raw, H + 20, 4);
+                std::memcpy(&Flags, H + 36, 4);
+                if ((size_t)Raw + RawSize > Size) RawSize = Raw < Size ? (uint32_t)(Size - Raw) : 0;
+                All.push_back({ Rva, std::min(VirtualSize ? VirtualSize : RawSize, RawSize), Raw, (Flags & 0x20000000) != 0 });
+            }
+            return !All.empty();
+        }
+        int64_t Offset(uint64_t Rva) const
+        {
+            for (const auto& S : All)
+                if (Rva >= S.Rva && Rva < (uint64_t)S.Rva + S.Size) return (int64_t)(Rva - S.Rva + S.Raw);
+            return -1;
+        }
+        uint64_t Rva(size_t Offset) const
+        {
+            for (const auto& S : All)
+                if (Offset >= S.Raw && Offset < (size_t)S.Raw + S.Size) return Offset - S.Raw + S.Rva;
+            return 0;
+        }
+    };
+
+    // Each code byte run Opcode (then a ModR/M byte with mod 0, rm 5: [rip + disp32]) whose target is
+    // Target: the instruction's RVA and its ModR/M byte. Imm: the bytes after the displacement.
+    template <typename F>
+    void RipRefs(const uint8_t* Data, const Sections& S, std::string_view Opcode, uint64_t Target, size_t Imm, F&& Found)
+    {
+        for (const auto& Sec : S.All)
+        {
+            if (!Sec.Code) continue;
+            const uint8_t* Begin = Data + Sec.Raw;
+            const uint8_t* End = Begin + Sec.Size;
+            const std::vector<uint8_t> Pattern(Opcode.begin(), Opcode.end());
+            const auto Search = std::boyer_moore_horspool_searcher(Pattern.begin(), Pattern.end());
+            for (const uint8_t* At = Begin;;)
+            {
+                At = std::search(At, End, Search);
+                if (At == End || End - At < (std::ptrdiff_t)(Opcode.size() + 5 + Imm)) break;
+                const uint8_t ModRm = At[Opcode.size()];
+                if ((ModRm & 0xc7) == 0x05)
+                {
+                    int32_t Disp;
+                    std::memcpy(&Disp, At + Opcode.size() + 1, 4);
+                    const uint64_t Rva = Sec.Rva + (uint64_t)(At - Begin);
+                    if (Rva + Opcode.size() + 5 + Imm + (int64_t)Disp == Target) Found(Rva, ModRm, At);
+                }
+                At++;
+            }
+        }
+    }
+}
+
+std::string CdnObjects::TransientDirInExe(const std::filesystem::path& Exe)
+{
+    static std::mutex Lock;
+    static std::map<std::string, std::string> Found;
+    std::lock_guard<std::mutex> Guard(Lock);
+    const std::string Key = Exe.string();
+    if (const auto It = Found.find(Key); It != Found.end()) return It->second;
+    std::string Dir;
+    MappedFile Map;
+    std::error_code Ec;
+    Sections S;
+    if (std::filesystem::is_regular_file(Exe, Ec) && Map.Open(Exe) && S.Read(Map.data(), Map.size()))
+    {
+        // (cod.exe of 2026-12-04: the code building a transient object's URL appends
+        // "tr/<the string>/", the string a global its setup prints with "0x%08X%08X%08X%08X" from four
+        // dwords it loads from a 16-byte constant: vmovaps xmmN, [rip + constant], then
+        // vmovaps [rip + dwords], xmmN)
+        static const std::string Text = "0x%08X%08X%08X%08X";
+        std::vector<uint8_t> Format(Text.begin(), Text.end());
+        Format.push_back(0);
+        const auto Search = std::boyer_moore_horspool_searcher(Format.begin(), Format.end());
+        const uint8_t* Data = Map.data();
+        const uint8_t* End = Data + Map.size();
+        std::set<uint64_t> Dwords;
+        for (const uint8_t* At = Data; (At = std::search(At, End, Search)) != End; At++)
+        {
+            const uint64_t FormatRva = S.Rva((size_t)(At - Data));
+            if (FormatRva == 0) continue;
+            // lea r8, [rip + format]; the four dwords loaded with mov r32, [rip + x] just before it
+            RipRefs(Data, S, std::string_view("\x4c\x8d", 2), FormatRva, 0, [&](uint64_t Rva, uint8_t ModRm, const uint8_t* Code) {
+                if (((ModRm >> 3) & 7) != 0) return;   // r8
+                std::set<uint64_t> Loaded;
+                for (int Back = 6; Back <= 0x40; Back++)
+                {
+                    const uint8_t* I = Code - Back;
+                    if (I < Data || I[0] != 0x8b || (I[1] & 0xc7) != 0x05) continue;
+                    int32_t Disp;
+                    std::memcpy(&Disp, I + 2, 4);
+                    Loaded.insert(Rva - Back + 6 + (int64_t)Disp);
+                }
+                for (const uint64_t T : Loaded)
+                    if (Loaded.count(T + 4) && Loaded.count(T + 8) && Loaded.count(T + 12)) Dwords.insert(T);
+            });
+        }
+        for (const uint64_t Target : Dwords)
+        {
+            if (!Dir.empty()) break;
+            // vmovaps / vmovups [rip + dwords], xmmN after vmovaps / vmovups xmmN, [rip + constant]
+            for (const char* Store : { "\xc5\xf8\x29", "\xc5\xf8\x11" })
+                RipRefs(Data, S, std::string_view(Store, 3), Target, 0, [&](uint64_t, uint8_t ModRm, const uint8_t* Code) {
+                    if (!Dir.empty() || Code - Data < 8) return;
+                    const uint8_t* Load = Code - 8;
+                    if (Load[0] != 0xc5 || Load[1] != 0xf8 || (Load[2] != 0x28 && Load[2] != 0x10) || Load[3] != ModRm) return;
+                    int32_t Disp;
+                    std::memcpy(&Disp, Load + 4, 4);
+                    const int64_t Constant = S.Offset(S.Rva((size_t)(Load - Data)) + 8 + (int64_t)Disp);
+                    if (Constant < 0 || (size_t)Constant + 16 > Map.size()) return;
+                    uint32_t D[4];
+                    std::memcpy(D, Data + Constant, 16);
+                    if ((D[0] | D[1] | D[2] | D[3]) == 0) return;
+                    Dir = std::format("{:08x}{:08x}{:08x}{:08x}", D[0], D[1], D[2], D[3]);
+                });
+        }
+    }
+    Found[Key] = Dir;
+    return Dir;
+}
+
+std::string CdnObjects::TransientDirOf(const std::filesystem::path& Folder)
+{
+    const std::string Name = Folder.filename().string();
+    for (const auto& Exe : { Folder / (Name + "-cod.exe"), Folder.parent_path() / (Name + "-cod.exe"), Folder.parent_path() / "cod.exe", Folder / "cod.exe" })
+        if (std::string Dir = TransientDirInExe(Exe); !Dir.empty()) return Dir;
+    return std::string();
 }
 
 bool CdnObjects::Offline()

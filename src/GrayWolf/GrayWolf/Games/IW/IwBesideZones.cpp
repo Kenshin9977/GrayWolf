@@ -5,6 +5,7 @@
 
 #include "CoDAssets.h"
 #include "FastFile.h"
+#include "PackedZones.h"
 #include "ZonekitZone.h"
 
 #include <algorithm>
@@ -34,7 +35,7 @@ size_t Set::Load(const std::vector<std::string>& Paths, const ExportWriters::Loa
         Z->Name = std::filesystem::path(Paths[K]).stem().string();
         Z->Before = Before;
         std::string Error;
-        if (!FastFile::Decompress(Paths[K], Z->Bytes, Error) || Z->Bytes.empty()) return;
+        if (!PackedZones::Read(Paths[K], Z->Bytes, Error) || Z->Bytes.empty()) return;
         Z->R = ZoneTables::WalkZone(Z->Bytes, Loaded.Tables, Loaded.Profile.TypeNames, Loaded.Profile.Rules, true);
         if (Z->R.ParseFailed) return;
         Z->Size = Z->Bytes.size();
@@ -249,7 +250,7 @@ bool Set::Reach(Zone& Z, const std::vector<int64_t>& Positions, std::map<std::st
     if (!Z.Walker)
     {
         std::string Error;
-        if (!FastFile::Decompress(Z.Path, Z.Bytes, Error) || Z.Bytes.size() != Z.Size)
+        if (!PackedZones::Read(Z.Path, Z.Bytes, Error) || Z.Bytes.size() != Z.Size)
         {
             Z.Failed = true;
             Counters["beside_zones_unread"]++;

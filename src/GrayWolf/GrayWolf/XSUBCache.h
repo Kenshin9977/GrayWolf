@@ -1,4 +1,5 @@
 #pragma once
+#include "ByteView.h"
 #include "CoDAssets.h"
 #include <functional>
 #include <mutex>
@@ -69,6 +70,10 @@ public:
     // object's Stored bytes, destination, count), true when read): what a version-21 package
     // (Vanguard) does not index, its entries holding only the stored size. False when the frames
     // do not parse.
+    // A version-23 framed object's stored bytes (Stored, object Key) decoded to its Size bytes (Object);
+    // false when they do not decode (PackedZones reads a package's objects with it)
+    static bool DecodeObject(ByteView Stored, uint64_t Key, uint32_t Size, std::vector<uint8_t>& Object);
+
     static bool FramedObjectSize(const std::function<bool(uint64_t, uint8_t*, size_t)>& ReadAt, uint64_t Stored,
                                  uint64_t Key, uint64_t& Size);
 };

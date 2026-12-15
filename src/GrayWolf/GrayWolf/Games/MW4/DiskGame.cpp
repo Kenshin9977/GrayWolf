@@ -28,8 +28,8 @@ namespace
         // the assets this game shares with them (its sounds most: ingame_mp 538 of 6 919)
         S.NamePackages = { "bo7_names.wni", "bo6_names.wni" };
         // (the index lists Black Ops 7's parts: xmodelsurfs, xmodel, material, image; parts1 had
-        // the xmodelsurfs alone)
-        S.IndexSuffix = "+parts2";
+        // the xmodelsurfs alone; +skins the bodies its operator skins dress)
+        S.IndexSuffix = "+parts2+skins";
         // material: 0x70 since the 2026-12-04 update (GameMW4::Material, Black Ops 7's fields 8 bytes earlier)
         S.Material = GameMW4::Material;
         // soundbank (0x48, 0x1d24830): aliases 0x20, u32 count 0x38 (Black Ops 7: 0x34); an alias
@@ -78,6 +78,16 @@ namespace
         S.Terrain = &IwTerrain::ModernWarfare4;
         // col_map (0x2220, 0x2122860): its shape list's size u32 0xe8 (Black Ops 7: 0xd8)
         S.ClipShapeListSize = 0xe8;
+        // the cosmetic zones (operators' bodies, heads and arms, weapon and attachment models, charms)
+        // are no .ff: whole fast files inside the *_tr.xpak packages (Games/BO7/PackedZones.cpp):
+        // common26_tr's 5 475 (the multiplayer's, named by global_stream_mp), wz26_tr's 13 918 on
+        // disk (Warzone's, named by global_stream_cfwd_mp), the language ones (fra_common26_tr: named
+        // by fra_global_stream_mp), then wz26_tr_cdn's 46 066 (Xbox: wz26_tr_cdn_stub) only on the
+        // CDN, downloaded when exported (PackedZones.h), never indexed. Not the HQ root's
+        // cod26_shared_tr (2 470 fast files no zone of cod26 names, whose walk with these tables
+        // stops at once: zone_800228e9822abd8b's xmodel)
+        S.PackedPackages = { "cod26\\common26_tr.xpak", "cod26\\wz26_tr.xpak", "cod26\\*_tr.xpak", "cod26\\*_tr_cdn.xpak", "cod26\\*_tr_cdn_stub.xpak" };
+        S.PackedNamers = { "global_stream_mp", "global_stream_cfwd_mp", "???_global_stream_mp", "???_global_stream_cfwd_mp" };
         return S;
     }
 
@@ -131,6 +141,8 @@ namespace
             // perk (0x68, 0x21c3410): its table at 8, an impulsemotion at 0x40, as Black Ops 7's
             S.PerkAssets = { { "impulsemotion", 0x40 } };
             S.Terrain = &IwTerrain::ModernWarfare4Campaign;
+            // no zone held in a package read yet (the multiplayer's are its cosmetics)
+            S.PackedPackages.clear(), S.PackedNamers.clear();
             return S;
         }();
         return S;

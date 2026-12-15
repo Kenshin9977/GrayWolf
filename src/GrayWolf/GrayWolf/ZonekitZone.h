@@ -172,10 +172,11 @@ protected:
     virtual VirtualGameSession::Handlers Handlers() = 0;     // its string and image handlers
 
     // What the game may change
-    virtual bool LoadBytes(ZoneBytes& Zone, std::string& Error);   // FastFile::Decompress
+    virtual bool LoadBytes(ZoneBytes& Zone, std::string& Error);   // PackedZones::Read: FastFile::Decompress
     // the files LoadBytes reads (a resume index is kept for them as they are: path, size, time
-    // written); none when it reads from inside an archive (the index is then kept for the bytes)
-    virtual std::vector<std::string> SourceFiles() const { return { FastFilePath() }; }
+    // written); none when it reads from inside an archive or a package (the index is then kept for
+    // the bytes)
+    virtual std::vector<std::string> SourceFiles() const;
     // IW6: an ASSET pointer's back reference names the pointer field to follow (resolve_deref)
     virtual bool DerefAssetPointers() const { return false; }
     // before the walk (the profile loaded): where in its start block the zone's reads begin, the
@@ -246,6 +247,18 @@ protected:
     // models/<body>+<head>/ (ExportWithHeads). Asked only then; none by default.
     // (it may park the zone a while to read another: one session at a time)
     virtual std::vector<std::pair<std::string, std::vector<std::string>>> CharacterHeads() { return {}; }
+    // The heads each of Bodies (models this zone exported that CharacterHeads pairs with none; lower
+    // case) wears as the game's data in other zones says, for a body whose characters another zone
+    // holds (a body exported alone: Modern Warfare 4's and Black Ops 7's operator skins in global,
+    // found through the install index). None by default. (it may park the zone a while)
+    virtual std::vector<std::pair<std::string, std::vector<std::string>>> CharacterHeadsElsewhere(const std::vector<std::string>& Bodies)
+    {
+        return {};
+    }
+    // A model this zone does not hold (a head CharacterHeads names: its name, lower case, or
+    // xmodel_<hash>), served beside it for ExportWithHeads (its zone loaded beside, found through
+    // the install index): its position (address - origin, past the zone) and name, -1 when none
+    virtual int64_t ModelBeside(const std::string& Name, std::string& Shown) { return -1; }
 
     // For the game's own overrides
     // views kept as members, so a reader may hold their address (a ZoneView)

@@ -8,6 +8,7 @@
 #include "CliOptions.h"
 #include "MaterialDescription.h"
 #include "McpServer.h"
+#include "PackedZones.h"
 #include "SeAnimReader.h"
 #include "SettingsManager.h"
 #include "Updater.h"
@@ -335,8 +336,10 @@ namespace
         std::vector<std::pair<std::string, std::string>> Zones;
         for (const auto& L : R.All("zone"))
         {
+            // zone, level, then "cdn" for a zone only the game's CDN holds (OnCdn tells it by its name)
             const size_t Tab = L.find('\t');
-            Zones.emplace_back(L.substr(0, Tab), Tab == std::string::npos ? "" : L.substr(Tab + 1));
+            const size_t Next = Tab == std::string::npos ? Tab : L.find('\t', Tab + 1);
+            Zones.emplace_back(L.substr(0, Tab), Tab == std::string::npos ? "" : L.substr(Tab + 1, Next == std::string::npos ? Next : Next - Tab - 1));
         }
         std::lock_guard<std::mutex> G(g_CacheLock);
         g_Zones[Key] = Zones;
@@ -819,6 +822,8 @@ namespace
             if (LevelsOnly && Level.empty()) continue;
             if (!Contains.empty() && Lower(Zone).find(Contains) == std::string::npos && Lower(Level).find(Contains) == std::string::npos) continue;
             Rows.push_back({ { "zone", Zone }, { "level", Level.empty() ? Json() : Json(Level) } });
+            // only on the game's CDN: downloaded when exported, as the full-size images are
+            if (PackedZones::ListedOnCdn(I.Path, Zone)) Rows.back()["on_cdn"] = true;
         }
         Json Out = Page(Rows, OptInt(Args, "offset", 0), OptInt(Args, "limit", 100));
         Out["game"] = I.Game;
@@ -1495,7 +1500,8 @@ namespace
         T.push_back({ "graywolf_list_zones", "List an install's zones",
             "An install's zones (fast files) as GrayWolf lists them, each with its level's display name when it is a level "
             "(\"Blood of the Dead\"). contains: substring of the zone or level name, any case. levels_only: only the zones that "
-            "are levels. Paged (offset, limit <= 500).",
+            "are levels. on_cdn: a zone only the game's CDN holds (Modern Warfare 4's Warzone cosmetics), downloaded when "
+            "exported if CDN downloads are allowed, as full-size images are. Paged (offset, limit <= 500).",
             Schema(R"({"type": "object", "required": ["install"], "properties": {"install": {"type": "string"}, "game": )" + OptStr +
                    R"(, "contains": )" + OptStr + R"(, "levels_only": {"type": "boolean", "default": false}, )" + PageProps + "}}"),
             Schema(R"({"type": "object", "properties": {"game": {"type": "string"}, )" + PageOut + "}}"),

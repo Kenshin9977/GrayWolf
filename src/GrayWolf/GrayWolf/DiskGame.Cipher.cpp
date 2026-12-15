@@ -13,6 +13,7 @@
 #include "ExportNaming.h"
 #include "ExportWriters.h"
 #include "FastFile.h"
+#include "PackedZones.h"
 #include "FileSystems.h"
 #include "Games/Common/CipherFit.h"
 #include "Games/Common/StringCipher.h"
@@ -195,7 +196,7 @@ namespace
             std::vector<std::string> Paths;
             std::string Error;
             ZoneBytes Bytes;
-            if (!Game.ResolveZones(P.Install, { Name }, Options, Paths, Error) || Paths.empty() || !FastFile::Decompress(Paths.front(), Bytes, Error))
+            if (!Game.ResolveZones(P.Install, { Name }, Options, Paths, Error) || Paths.empty() || !PackedZones::Read(Paths.front(), Bytes, Error))
                 continue;
             Zones++;
             std::vector<std::string> S, L;
@@ -292,6 +293,9 @@ namespace
         P.Once = Lower(P.Dir) + "|" + Lower(fs::absolute(P.Install).string());
         if (RebuiltAlready(P.Once)) return false;
         std::erase_if(Names, [&](const std::string& N) { return P.Src->Reads && !P.Src->Reads(N); });
+        // nor the zones held in a package (PackedZones.h: Modern Warfare 4's transient cosmetic zones,
+        // listed as <package>\<zone>.ff), as the transient .ff zones are not
+        std::erase_if(Names, [&](const std::string& N) { return PackedZones::Listed(P.Install, N); });
         // the localized zones of one language (English when there, else the most common); those of the
         // others are left out (the same texts in other words, and accents the hash check misses)
         std::map<std::string, size_t> Spoken;
@@ -419,7 +423,7 @@ struct CipherHarvest::State
                     }
                     // (its section torn down when Bytes goes, whatever the worker: wolff::ZoneMemory::Free)
                     ZoneBytes Bytes;
-                    if (Resolved && FastFile::Decompress(Paths.front(), Bytes, Error))
+                    if (Resolved && PackedZones::Read(Paths.front(), Bytes, Error))
                     {
                         Got = true;
                         Take(Z, ByteView(Bytes));

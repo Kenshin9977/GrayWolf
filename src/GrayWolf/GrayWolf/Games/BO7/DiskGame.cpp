@@ -20,6 +20,7 @@
 #include "GameBlackOps7.h"
 #include "HalfFloats.h"
 #include "MapLive.h"
+#include "PackedZones.h"
 #include "Games/Common/MeshDecode.h"
 #include "Games/Common/HavokTagfile.h"
 #include "Games/Common/StringCipher.h"
@@ -41,6 +42,7 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -872,8 +874,34 @@ namespace
                 if (I.Owner < R.OwnerNames.size() &&
                     std::find(std::begin(IndexedParts), std::end(IndexedParts), R.OwnerNames[I.Owner]) != std::end(IndexedParts))
                     Out.emplace_back(R.OwnerNames[I.Owner], At<uint64_t>(Zone(), I.Pos) & Rules().AssetHashMask);
+            // the bodies its operator skins dress (a body exported alone finds its head here: CharacterHeadsElsewhere)
+            for (const auto& [Body, Head] : SkinPairs()) Out.emplace_back(SkinBodyPart, Body);
         }
         std::string IndexKey() const override { return ZonekitZone::IndexKey() + Family.IndexSuffix; }
+
+        // the install index's part naming a zone whose operator skins dress a body (by its hash)
+        static constexpr const char* SkinBodyPart = "skin_body";
+        // (body, head) model hashes of each operator skin of the zone (Spec::SkinType, SkinModels), both set
+        std::vector<std::pair<uint64_t, uint64_t>> SkinPairs() const
+        {
+            std::vector<std::pair<uint64_t, uint64_t>> Out;
+            if (Family.SkinType == nullptr || OpenedPartially()) return Out;
+            const auto& R = Walk();
+            const ByteView& Z = Zone();
+            for (const auto& I : R.Instances)
+            {
+                if (I.Parent >= 0 || !OwnerIs(I, Family.SkinType)) continue;
+                for (const auto& [B, H] : Family.SkinModels)
+                {
+                    if (I.Pos + std::max(B, H) + 8 > (int64_t)Z.size()) continue;
+                    const uint64_t Body = At<uint64_t>(Z, I.Pos + B) & Rules().AssetHashMask, Head = At<uint64_t>(Z, I.Pos + H) & Rules().AssetHashMask;
+                    if (Body != 0 && Head != 0) Out.emplace_back(Body, Head);
+                }
+            }
+            return Out;
+        }
+        std::vector<std::pair<std::string, std::vector<std::string>>> CharacterHeadsElsewhere(const std::vector<std::string>& Bodies) override;
+        int64_t ModelBeside(const std::string& Name, std::string& Shown) override;
 
     private:
         bool BooksTried = false, MeshesTried = false;
@@ -2067,6 +2095,120 @@ namespace
         return IwctxAnimOwners::BodyHeads(IwctxAnimOwners::Zones(std::move(All), AnimOwnerLayout(Family)).Facts(false));
     }
 
+    // The bodies' heads as the operator skins of other zones say: the zones the install index says
+    // dress each body (SkinBodyPart, by its hash), opened whole (this zone parked meanwhile) and
+    // their skins read once per process while the file is unchanged; a head named by the index's
+    // names, else xmodel_<hash> (ModelBeside takes either)
+    std::vector<std::pair<std::string, std::vector<std::string>>> BO7Zone::CharacterHeadsElsewhere(const std::vector<std::string>& Bodies)
+    {
+        std::vector<std::pair<std::string, std::vector<std::string>>> Out;
+        if (Family.SkinType == nullptr || Owner == nullptr || Install.empty() || Bodies.empty()) return Out;
+        std::string Error;
+        Park();
+        const auto Index = DiskGame::ZoneIndex::For(*Owner, Options, Install, IndexKey(), nullptr, nullptr, Error);
+        Resume();
+        if (!Index) return Out;
+        std::map<size_t, std::vector<std::string>> Dress;   // index zone -> the bodies its skins dress
+        for (const auto& B : Bodies)
+            for (const size_t Z : Index->PartIn(SkinBodyPart, GameBlackOps7::HashIWAsset(B))) Dress[Z].push_back(B);
+        struct Kept
+        {
+            uintmax_t Size = 0;
+            fs::file_time_type When;
+            std::vector<std::pair<uint64_t, uint64_t>> Pairs;
+        };
+        static std::mutex Lock;
+        static std::map<std::string, Kept> Read;
+        std::vector<std::pair<uint64_t, uint64_t>> Pairs;
+        bool Parked = false;
+        for (const auto& [Z, Dressed] : Dress)
+        {
+            std::vector<std::string> Found;
+            std::string Why;
+            if (!Owner->ResolveZones(Install, { Index->Zones()[Z] }, Options, Found, Why) || Found.empty()) continue;
+            const std::string& Path = Found.front();
+            // (a zone held in a package: its package's size and time)
+            std::string Package;
+            uint64_t Key = 0;
+            const fs::path File = PackedZones::Of(Path, Package, Key) ? fs::path(Package) : fs::path(Path);
+            std::error_code Ec, Ec2;
+            const uintmax_t Size = fs::file_size(File, Ec);
+            const auto When = fs::last_write_time(File, Ec2);
+            std::lock_guard<std::mutex> G(Lock);
+            if (const auto It = Read.find(Path); !Ec && !Ec2 && It != Read.end() && It->second.Size == Size && It->second.When == When)
+            {
+                Pairs.insert(Pairs.end(), It->second.Pairs.begin(), It->second.Pairs.end());
+                continue;
+            }
+            if (!Parked && !(Parked = Park())) break;
+            Kept K{ Size, When, {} };
+            {
+                // whole (the skins are no asset a partial open is asked for), alone (no zone beside)
+                const DiskGame::PartialScope Whole(nullptr);
+                DiskGame::ExportOptions O = Options;
+                O.ZoneAlone = true;
+                std::string Why2;
+                if (auto Other = Owner->Open(Path, O, Why2))
+                    if (const auto* Skins = dynamic_cast<const BO7Zone*>(Other.get())) K.Pairs = Skins->SkinPairs();
+            }
+            Counter("skin_zones_read")++;
+            Pairs.insert(Pairs.end(), K.Pairs.begin(), K.Pairs.end());
+            if (!Ec && !Ec2) Read[Path] = std::move(K);
+        }
+        if (Parked) Resume();
+        for (const auto& B : Bodies)
+        {
+            const uint64_t H = GameBlackOps7::HashIWAsset(B);
+            std::vector<std::string> Heads;
+            for (const auto& [Body, Head] : Pairs)
+                if (Body == H) Heads.push_back(GameBlackOps7::HashName("xmodel", Head));
+            ::CharacterHeads::Add(Out, B, Heads);
+        }
+        return Out;
+    }
+
+    // A head by its name (or xmodel_<hash>): a zone served beside's model, else the zone the install
+    // index says holds it (its xmodel part) loaded beside (LoadIndexed), linked, its LODs' surfaces copied
+    int64_t BO7Zone::ModelBeside(const std::string& Name, std::string& Shown)
+    {
+        uint64_t Hash = 0;
+        if (const std::string_view P = "xmodel_"; Name.size() > P.size() && Name.compare(0, P.size(), P) == 0 &&
+                                                   Name.find_first_not_of("0123456789abcdef", P.size()) == std::string::npos)
+            Hash = std::stoull(Name.substr(P.size()), nullptr, 16);
+        else
+            Hash = GameBlackOps7::HashIWAsset(Name);
+        Hash &= Rules().AssetHashMask;
+        const auto Find = [&]() -> int64_t {
+            for (const auto& S : Beside.All())
+                for (const auto& I : S->R.Instances)
+                    if (I.Parent < 0 && I.Owner < S->R.OwnerNames.size() && S->R.OwnerNames[I.Owner] == "xmodel" &&
+                        (Get<uint64_t>(S->Base + (uint64_t)I.Pos) & Rules().AssetHashMask) == Hash)
+                        return (int64_t)(S->Base + (uint64_t)I.Pos - Live().Origin());
+            return -1;
+        };
+        int64_t Pos = Find();
+        if (Pos < 0 && !Indexing)
+        {
+            std::string Error;
+            const auto* Loaded = ExportWriters::ZoneProfile(Profile(), Error);
+            if (Loaded == nullptr) return -1;
+            std::map<std::string, size_t> Counts;
+            const size_t Before = Beside.All().size();
+            LoadIndexed({ { "xmodel", Hash } }, *Loaded, std::max(Live().Origin() + Image().size(), Beside.End()), Counts);
+            if (Beside.All().size() > Before)
+            {
+                Beside.Link(Walk(), Live().Origin(), Zone(), Rules(), [this](uint64_t Field, uint64_t Value) { Put(Field, Value); }, Counts, {},
+                            WholeKeys(), WholeHashes());
+                Served(true);
+                Counts["model_lods_unlinked_beside"] += LinkLods();
+                Pos = Find();
+            }
+            for (const auto& [K, N] : Counts) Counter(K) += N;
+        }
+        if (Pos >= 0) Shown = AssetName(DiskGame::Kind::Model, Pos);
+        return Pos;
+    }
+
     std::string BO7Zone::AnimOwnerFacts() const
     {
         using IwctxAnimOwners::Json;
@@ -2249,21 +2391,27 @@ bool BO7Family::Game::ListZones(const std::string& Install, const DiskGame::Expo
     if (!IDiskGame::ListZones(Install, Options, Names, Error)) return false;
     std::error_code Ec;
     const fs::path Root = HqRoot(Install, S.Folder);
-    if (!fs::is_directory(Root / S.Folder, Ec)) return true;
-    // (another title's zones walked with this one's tables read as garbage: Modern Warfare 4's
-    // campaign and multiplayer share the root, Black Ops 7's and a beta's are beside them)
-    const auto Norm = [](std::string N) {
-        N = ExportNaming::Lower(N);
-        std::replace(N.begin(), N.end(), '/', '\\');
-        return N;
-    };
-    const std::string Prefix = Norm((Root / S.Folder).lexically_relative(Install).string());
-    std::erase_if(Names, [&](const std::string& N) {
-        const std::string L = Norm(N);
-        return L.size() <= Prefix.size() || L.compare(0, Prefix.size(), Prefix) != 0 || L[Prefix.size()] != '\\';
-    });
-    if (Names.empty()) Error = std::string("no ") + S.Folder + " fast file in " + Install;
-    return !Names.empty();
+    if (fs::is_directory(Root / S.Folder, Ec))
+    {
+        // (another title's zones walked with this one's tables read as garbage: Modern Warfare 4's
+        // campaign and multiplayer share the root, Black Ops 7's and a beta's are beside them)
+        const auto Norm = [](std::string N) {
+            N = ExportNaming::Lower(N);
+            std::replace(N.begin(), N.end(), '/', '\\');
+            return N;
+        };
+        const std::string Prefix = Norm((Root / S.Folder).lexically_relative(Install).string());
+        std::erase_if(Names, [&](const std::string& N) {
+            const std::string L = Norm(N);
+            return L.size() <= Prefix.size() || L.compare(0, Prefix.size(), Prefix) != 0 || L[Prefix.size()] != '\\';
+        });
+        if (Names.empty()) Error = std::string("no ") + S.Folder + " fast file in " + Install;
+        if (Names.empty()) return false;
+    }
+    // then the zones held in its packages (Games/BO7/PackedZones.cpp), as <package>\<name>.ff
+    if (const auto Packed = PackedZones(Install, Options))
+        for (const auto& Z : Packed->Zones) Names.push_back(Z.Listed());
+    return true;
 }
 
 // the string cipher's strings (DiskGame::EnsureStringCipher): the zones' script strings

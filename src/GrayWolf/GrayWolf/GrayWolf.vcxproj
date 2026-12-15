@@ -317,6 +317,7 @@
     <ClCompile Include="XPAKSupport.cpp" />
     <ClCompile Include="XPTOCCache.cpp" />
     <ClCompile Include="XSUBCache.cpp" />
+    <ClCompile Include="PackedZones.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CliOptions.h" />
@@ -459,6 +460,7 @@
     <ClInclude Include="XPAKSupport.h" />
     <ClInclude Include="XPTOCCache.h" />
     <ClInclude Include="XSUBCache.h" />
+    <ClInclude Include="PackedZones.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="GrayWolf.rc" />

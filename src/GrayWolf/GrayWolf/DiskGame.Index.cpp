@@ -910,13 +910,20 @@ namespace
             return true;
         };
         const fs::path Root(Install);
+        std::set<fs::path> Packages;   // (a zone held in a package: the package, once)
         for (const auto& N : Names)
+        {
+            bool Found = false;
             for (fs::path P : { Root / N, Root / (N + ".ff") })
                 if (fs::is_regular_file(P, Ec) && Add(P))
                 {
                     for (const char* Patch : { ".fp", ".fd" }) Add(fs::path(P).replace_extension(Patch));
+                    Found = true;
                     break;
                 }
+            if (const fs::path Package = (Root / N).parent_path(); !Found && Packages.insert(Package).second && fs::is_regular_file(Package, Ec))
+                Add(Package);
+        }
         for (const char* Build : { ".build.info", ".product.db" }) Add(Root / Build);
         const std::string Stamp = Hex16(Fnv1a(Text));
         const std::lock_guard<std::mutex> G(Lock);
@@ -980,16 +987,23 @@ namespace
             return true;
         };
         const fs::path Root(Install);
+        std::set<fs::path> Packages;   // (a zone held in a package: the package, once, as FilesStamp)
         for (const auto& N : Names)
+        {
+            bool Found = false;
             for (fs::path P : { Root / N, Root / (N + ".ff") })
             {
                 Entry E;
                 if (Find(P, E) && E.File && Add(P))
                 {
                     for (const char* Patch : { ".fp", ".fd" }) Add(fs::path(P).replace_extension(Patch));
+                    Found = true;
                     break;
                 }
             }
+            if (const fs::path Package = (Root / N).parent_path(); !Found && Packages.insert(Package).second)
+                if (Entry E; Find(Package, E) && E.File) Add(Package);
+        }
         for (const char* Build : { ".build.info", ".product.db" }) Add(Root / Build);
         return Hex16(Fnv1a(Text));
     }

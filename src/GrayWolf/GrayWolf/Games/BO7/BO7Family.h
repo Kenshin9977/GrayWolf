@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace Techsets
@@ -46,7 +47,7 @@ namespace BO7Family
         const char* Folder = "";              // its folder in Call of Duty HQ (cod25)
         const char* Exe = nullptr;            // its exe, whose build names its published string cipher table
         std::vector<const char*> NamePackages;   // the package index's name files, first wins
-        std::string IndexSuffix = "+parts1";      // IndexKey's: the parts the index lists
+        std::string IndexSuffix = "+parts1+skins";   // IndexKey's: the parts the index lists (+skins: the skins' bodies)
         // the zones the game loads before a level (code, global, the mode's ingame zones; their
         // techsets_ zones are added) and those holding the mode's anim sets and characters; empty:
         // Black Ops 7's (multiplayer, or zombies for a zm_ level)
@@ -60,6 +61,12 @@ namespace BO7Family
         std::vector<std::pair<std::string, int64_t>> CamoAssets = { { "materialanimation", 0x120 } };
         // character: its body, head and archetype script strings (Black Ops 7's 0xe8: 0x68, 0x70, 0x88)
         std::array<int64_t, 3> CharacterStrings = { 0x68, 0x70, 0x88 };
+        // operator skin: its type and its (body, head) xmodel hashes, the game's and the front end's
+        // (Black Ops 7's 0xc8 and Modern Warfare 4's 0xd8, in global: body 0x40, head 0x30, front end
+        // 0x48, 0x38; arms 0x50). Where a body held alone in its zone (mp_bd_*) finds its head
+        // (mp_hd_*): the install index lists the bodies each zone's skins dress (IndexSuffix)
+        const char* SkinType = "operatorskin";
+        std::vector<std::pair<int64_t, int64_t>> SkinModels = { { 0x40, 0x30 }, { 0x48, 0x38 } };
         // soundbank: aliases, u32 count, alias size, its hash, entries, u16 count, entry size, its sndasset
         std::array<int64_t, 8> SoundLinks{};
         std::shared_ptr<const Techsets::Format> (*Techsets)() = nullptr;   // nullptr: no techsets kind
@@ -93,6 +100,27 @@ namespace BO7Family
         // size), each collisiontile's tagfiles (pointer, u32 size: the mesh, the compound)
         int64_t ClipShapeList = 0x18, ClipShapeListSize = 0xd8;
         std::array<std::pair<int64_t, int64_t>, 2> TileShapes = { { { 0x28, 0x4c }, { 0x30, 0x50 } } };
+
+        // ---- zones held in packages (Games/BO7/PackedZones.cpp): the packages whose objects are
+        // whole fast files (relative to the HQ root, '*' wildcards, first match first), and the zones
+        // whose streaminginfo names them (Folder's, file names without extension, '?' and '*'); none:
+        // every zone is a .ff (Black Ops 7)
+        std::vector<std::string> PackedPackages, PackedNamers;
+    };
+
+    // A zone held as an object of one of a Spec's PackedPackages (PackedZones.h), as the install lists it
+    struct PackedZone
+    {
+        std::string Package;   // the .xpak, relative to the install listed
+        uint64_t Key = 0;      // its object
+        std::string Name;      // from the streaminginfo naming it, else zone_<key>
+        std::string Listed() const;   // <package>\<name>.ff
+    };
+    struct PackedZoneList
+    {
+        std::vector<PackedZone> Zones;   // by package (PackedPackages' order), then name
+        // lower-case listed name (backslashes), lower-case name alone (its first package's): Zones' index
+        std::unordered_map<std::string, size_t> ByListed, ByName;
     };
 
     // The folder holding the title's (Folder: cod26) in Install: Install (Steam's Call of Duty HQ, or
@@ -114,6 +142,19 @@ namespace BO7Family
         // side): that folder's zones only; any other folder: all of them
         bool ListZones(const std::string& Install, const DiskGame::ExportOptions& Options, std::vector<std::string>& Names,
                        std::string& Error) const override;
+        // a zone held in a package (PackedZones.h) by its listed name, or its name alone (the first
+        // package's); any other as IDiskGame's
+        bool ResolveZones(const std::string& Install, const std::vector<std::string>& Names, const DiskGame::ExportOptions& Options,
+                          std::vector<std::string>& Out, std::string& Error) const override;
+        // every listed zone but those only the game's CDN holds (PackedZones::ListedOnCdn): they
+        // are downloaded when exported, never to be indexed
+        bool IndexedZones(const std::string& Install, const DiskGame::ExportOptions& Options, std::vector<std::string>& Names,
+                          std::string& Error) const override;
+        // a zone held in a package: the package's folder
+        std::string InstallOfZone(const std::string& Zone) const override;
+        // The zones the install holds in its packages (Spec::PackedPackages), named by the zones
+        // Spec::PackedNamers says; kept beside the install index, read again when those files change
+        std::shared_ptr<const PackedZoneList> PackedZones(const std::string& Install, const DiskGame::ExportOptions& Options) const;
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }

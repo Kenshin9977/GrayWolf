@@ -7,6 +7,7 @@
 #include "DiskGame.h"
 #include "ExportNaming.h"
 #include "ExportWriters.h"
+#include "PackedZones.h"
 #include "Strings.h"
 
 #include <filesystem>
@@ -336,6 +337,8 @@ std::unique_ptr<LevelNames> LevelNames::For(const IDiskGame& Game, const ExportO
     for (size_t I = 0; I < Zones.size(); I++)
     {
         const std::string& Z = Zones[I];
+        // (a zone held in a package is no level: Modern Warfare 4's cosmetic zones, PackedZones.h)
+        if (PackedZones::Listed(Install, Z)) continue;
         if (!Rules->ByLevels)
         {
             std::string Name;

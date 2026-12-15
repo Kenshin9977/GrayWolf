@@ -196,6 +196,9 @@
     <ClCompile Include="XSUBCache.cpp">
       <Filter>Source Files\Packages</Filter>
     </ClCompile>
+    <ClCompile Include="PackedZones.cpp">
+      <Filter>Source Files\Packages</Filter>
+    </ClCompile>
     <ClCompile Include="CoDFileHandle.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -358,6 +361,9 @@
       <Filter>Header Files\Helpers</Filter>
     </ClInclude>
     <ClInclude Include="XSUBCache.h">
+      <Filter>Header Files\Packages</Filter>
+    </ClInclude>
+    <ClInclude Include="PackedZones.h">
       <Filter>Header Files\Packages</Filter>
     </ClInclude>
     <ClInclude Include="CoDFileSystem.h">
