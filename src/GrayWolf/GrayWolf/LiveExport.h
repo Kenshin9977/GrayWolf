@@ -29,15 +29,17 @@ namespace LiveExport
     std::unique_ptr<XModel_t> ReadModel(const CoDModel_t* Model);
 
     // A model into ExportPath. TakeImages, when given, receives each texture (it may rename it;
-    // false drops it) instead of it being written to ImagesPath, and the model names them all in
-    // ImageRelativePath, without material folders.
+    // false drops it) instead of it being written to ImagesPath (flat, each once), and the model
+    // names them in ImageRelativePath; MaterialFolders: each material's below its own folder there
+    // (ModelImages::MaterialRelative, model_images=material).
     // FillMaterials, when given, receives each material the reader read without an image (a name-only
     // header another zone defines whole) before its textures are taken, to give it that one's.
     using ImageTaker = std::function<bool(XImage_t& Image)>;
     using MaterialFiller = std::function<void(XMaterial_t& Material)>;
     ExportGameResult ExportModel(const CoDModel_t* Model, const std::string& ExportPath, const std::string& ImagesPath,
                                  const std::string& ImageRelativePath, const std::string& ImageExtension,
-                                 const ImageTaker* TakeImages = nullptr, const MaterialFiller* FillMaterials = nullptr);
+                                 const ImageTaker* TakeImages = nullptr, const MaterialFiller* FillMaterials = nullptr,
+                                 bool MaterialFolders = false);
     // A composite model (WWII's: a list of part models; a character's body and head) as one model,
     // <Name>_LOD0: each part's largest LOD in place, the bones of the same name joined (WraithModel::Join);
     // Rebind: the last part (a head) is bound in its own space, moved onto the joined bind pose;
@@ -45,7 +47,9 @@ namespace LiveExport
     ExportGameResult ExportCompositeModel(const std::string& Name, const std::vector<CoDModel_t>& Parts, const std::string& ExportPath,
                                           const std::string& ImagesPath, const std::string& ImageRelativePath,
                                           const std::string& ImageExtension, const ImageTaker* TakeImages, size_t* PartsRead,
-                                          const MaterialFiller* FillMaterials = nullptr, bool Rebind = false);
+                                          const MaterialFiller* FillMaterials = nullptr, bool Rebind = false, bool MaterialFolders = false);
+    // The name of a material image's semantic hash (Greyhound's table), nullptr when unknown
+    const char* SemanticName(uint32_t Semantic);
     ExportGameResult ExportAnim(const CoDAnim_t* Anim, const std::string& ExportPath);
     ExportGameResult ExportSound(const CoDSound_t* Sound, const std::string& ExportPath, const std::string& SoundExtension);
     ExportGameResult ExportImage(const CoDImage_t* Image, const std::string& ExportPath, const std::string& ImageExtension);

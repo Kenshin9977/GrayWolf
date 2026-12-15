@@ -222,17 +222,20 @@ namespace
         if (A == 0) return;
         if (Type == "trail")
         {
-            const int64_t O = R.Fits(A, L.TrailVertCount + 0x1c);
+            const int64_t VertsAt = L.TrailVerts >= 0 ? L.TrailVerts : L.TrailVertCount + 4;
+            const int64_t IndCountAt = L.TrailIndCount >= 0 ? L.TrailIndCount : L.TrailVertCount + 0xc;
+            const int64_t IndsAt = L.TrailInds >= 0 ? L.TrailInds : L.TrailVertCount + 0x14;
+            const int64_t O = R.Fits(A, IndsAt + 8);
             if (O < 0) return;
             Json T{ { "scrollTimeMsec", At<int32_t>(R.Img, O) }, { "repeatDist", At<int32_t>(R.Img, O + 4) },
                     { "invSplitDist", At<float>(R.Img, O + 8) }, { "invSplitArcDist", At<float>(R.Img, O + 0xc) },
                     { "invSplitTime", At<float>(R.Img, O + 0x10) } };
-            if (L.TrailVertCount > 0x14)
+            if (L.TrailVertCount > 0x14 && L.TrailFading)
             {
                 T["headFadingFactor"] = At<float>(R.Img, O + 0x14);
                 T["tailFadingFactor"] = At<float>(R.Img, O + 0x18);
             }
-            const int32_t VertCount = At<int32_t>(R.Img, O + L.TrailVertCount), IndCount = At<int32_t>(R.Img, O + L.TrailVertCount + 0xc);
+            const int32_t VertCount = At<int32_t>(R.Img, O + L.TrailVertCount), IndCount = At<int32_t>(R.Img, O + IndCountAt);
             T["vertCount"] = VertCount;
             T["indCount"] = IndCount;
             // the ribbon's profile and its index pairs, each vertex as pos[2], normal[2], texCoord:
@@ -241,7 +244,7 @@ namespace
             // profile, as Ghosts' one) and a unit vector
             const int Stride = L.TrailVertCount > 0x14 ? 0x20 : 0x14;
             if (VertCount > 0 && VertCount <= 256)
-                if (const int64_t V = R.Fits(R.Pointer(O + L.TrailVertCount + 4), Stride * (int64_t)VertCount); V >= 0)
+                if (const int64_t V = R.Fits(R.Pointer(O + VertsAt), Stride * (int64_t)VertCount); V >= 0)
                 {
                     Json Verts = Json::array();
                     for (int K = 0; K < VertCount; K++)
@@ -254,7 +257,7 @@ namespace
                     T["verts"] = std::move(Verts);
                 }
             if (IndCount > 0 && IndCount <= 1024)
-                if (const int64_t I = R.Fits(R.Pointer(O + L.TrailVertCount + 0x14), 2 * (int64_t)IndCount); I >= 0)
+                if (const int64_t I = R.Fits(R.Pointer(O + IndsAt), 2 * (int64_t)IndCount); I >= 0)
                 {
                     Json Inds = Json::array();
                     for (int K = 0; K < IndCount; K++) Inds.push_back(At<uint16_t>(R.Img, I + 2 * K));
@@ -292,12 +295,22 @@ namespace
 
     Json Element(const Reader& R, const Layout& L, int64_t O)
     {
-        // WWII's 8 more bytes before the atlas (Layout::Inserted) move the rest
+        // WWII's 8 more bytes before the atlas (Layout::Inserted) move the rest; a title's own
+        // (Layout::HeadGaps) each move what follows them in the head
         ElemHead H;
         constexpr size_t Before = offsetof(ElemHead, AtlasBehavior);
-        std::memcpy(&H, R.Img.data() + O, Before);
-        std::memcpy(reinterpret_cast<uint8_t*>(&H) + Before, R.Img.data() + O + Before + L.Inserted, sizeof(H) - Before);
-        const int64_t S = L.Inserted;
+        std::vector<std::pair<int64_t, int64_t>> Gaps = L.HeadGaps;
+        if (L.Inserted) Gaps.emplace_back((int64_t)Before, L.Inserted);
+        {
+            int64_t From = 0, Moved = 0;
+            for (const auto& [At, Count] : Gaps)
+            {
+                std::memcpy(reinterpret_cast<uint8_t*>(&H) + From, R.Img.data() + O + From + Moved, (size_t)(At - From));
+                From = At, Moved += Count;
+            }
+            std::memcpy(reinterpret_cast<uint8_t*>(&H) + From, R.Img.data() + O + From + Moved, sizeof(H) - (size_t)From);
+        }
+        const int64_t S = L.TailShift >= 0 ? L.TailShift : L.Inserted;
         Json J;
         const std::string Type = H.ElemType < L.Types.size() ? L.Types[H.ElemType] : std::to_string(H.ElemType);
         J["type"] = Type;
@@ -420,6 +433,30 @@ const Layout& WorldWar2()
     return L;
 }
 
+const Layout& ModernWarfare2CampaignRemastered()
+{
+    static const Layout L = [] {
+        Layout L = ModernWarfareRemastered();
+        L.Game = "mw2cr";
+        // h2-mod's structs (assets.hpp), the h2 tables walking every zone with them: FxEffectDef
+        // 0x48, a float at 0x38 and the elements at 0x40, its emission count before the one-shot
+        // one; FxElemDef 0x140, MWR's head with 4 bytes after the spawn origin and a range after the
+        // offset height (the atlas at 0xb8, the type at 0xc0), the rest 8 bytes on (velocity samples
+        // 0xc8); a velocity sample 0x90 (local, world, a third frame); a decal's visual 3 bytes, no
+        // material; FxTrailDef 0x40 (vertCount 0x20, verts 0x28, indCount 0x30, inds 0x38, no
+        // fading factors)
+        L.Elements = 0x40;
+        L.Groups = { "looping", "emission", "oneShot" };
+        L.HeadGaps = { { 0x54, 4 }, { 0x64, 8 } };
+        L.TailShift = 8;
+        L.VelSample = 0x90;
+        L.DecalStride = 3, L.DecalMaterials = 0;
+        L.TrailVertCount = 0x20, L.TrailVerts = 0x28, L.TrailIndCount = 0x30, L.TrailInds = 0x38, L.TrailFading = false;
+        return L;
+    }();
+    return L;
+}
+
 const Layout& AdvancedWarfare()
 {
     static const Layout L = [] {
@@ -445,14 +482,15 @@ bool ReadEffect(const Treyarch::EffectZone& Z, const Layout& L, int64_t Pos, con
     J["flags"] = At<uint32_t>(Img, Pos + 8);
     J["loopingLifeMsec"] = At<int32_t>(Img, Pos + 0x10);
     J["elemMaxRadius"] = At<float>(Img, Pos + 0x20);
-    J["counts"] = Json{ { "looping", Counts[0] }, { "oneShot", Counts[1] }, { "emission", Counts[2] } };
+    const auto& Groups = L.Groups;
+    J["counts"] = Json{ { "looping", Counts[0] }, { "oneShot", 0 }, { "emission", 0 } };
+    for (int G = 1; G < 3; G++) J["counts"][Groups[G]] = Counts[G];
     const uint64_t Total = (uint64_t)Counts[0] + Counts[1] + Counts[2];
     if (Total > 0x10000) return false;
     const uint64_t Elements = R.Pointer(Pos + L.Elements);
     const int64_t First = Total ? R.Fits(Elements, (int64_t)Total * L.ElemSize) : 0;
     if (First < 0) return false;
     Json List = Json::array();
-    static const char* const Groups[] = { "looping", "oneShot", "emission" };
     int64_t Index = 0;
     for (int G = 0; G < 3; G++)
         for (uint32_t I = 0; I < Counts[G]; I++, Index++)

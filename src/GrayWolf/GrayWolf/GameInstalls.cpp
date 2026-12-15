@@ -70,6 +70,8 @@ namespace
             { "WWII",                           2017, { 476600, 476620 },         { "s2_sp64_ship.exe" },                "ww2" },
             { "Black Ops 4",                    2018, {},                         { "BlackOps4.exe" },                   "bo4" },
             { "Modern Warfare (2019)",          2019, {},                         { "ModernWarfare.exe" },               "mw2019" },
+            // Battle.net only (zones in CASC)
+            { "Modern Warfare 2 Campaign Remastered", 2020, {},                   { "MW2CR.exe" },                       "mw2cr" },
             { "Black Ops Cold War",             2020, {},                         { "BlackOpsColdWar.exe" },             "coldwar" },
             // Steam's copy (2026): .ff/.fp/.xsub at the folder's root, no CASC (Games/S4)
             { "Vanguard",                       2021, { 1985820 },                { "Vanguard.exe" },                    "vanguard" },
@@ -186,7 +188,7 @@ namespace
             if (GetDriveTypeW(D) != DRIVE_FIXED) continue;
             const fs::path Root(D);
             for (const char* C : { "SteamLibrary\\steamapps\\common", "Steam\\steamapps\\common",
-                                   "Program Files (x86)\\Steam\\steamapps\\common", "Games",
+                                   "Program Files (x86)\\Steam\\steamapps\\common", "Games", "CoDs",
                                    "Program Files (x86)\\Call of Duty HQ", "Call of Duty HQ",
                                    "Battle.net", "Program Files (x86)\\Battle.net" })
                 Out.push_back(Root / C);

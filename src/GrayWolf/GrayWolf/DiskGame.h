@@ -270,8 +270,9 @@ namespace DiskGame
     // split_maps: also the packed maps the models' and maps' materials read (a "nog", a specular
     // with its gloss in alpha) split into standard files beside them (MaterialSplit.h)
     extern const Setting SplitMaps;
-    // model_images: each model's textures also in its own models/<model>/images/ folder, hard links
-    // to the shared images/ files (no disk space), which its files then name (ModelImages.h)
+    // model_images: each model's textures also in its own models/<model>/images/ folder (material:
+    // images/<material>/), hard links to the shared images/ files (no disk space), which its files
+    // then name (ModelImages.h)
     extern const Setting ModelImagesFolder;
     const std::vector<Setting>& CommonSettings();
 
@@ -729,6 +730,9 @@ namespace DiskGame
         // session: the dry run holds the session lock and the package lock (ResolveZones'), so it
         // runs alone as in a serial build
         virtual bool IndexWeighsSounds() const { return !IndexInParallel(); }
+        // False: the game needs no Oodle and its install is never searched for one (Siren::NeverSearch),
+        // so a DLL in it is never loaded, even for another game of the same process
+        virtual bool OodleFromInstall() const { return true; }
         // Whether a zone (as ListZones names it) may define assets of K, a kind the install index
         // keeps beside its file (ZoneIndex: the camos, a kind added after indexes were made): an index
         // made before the kind (or before its version) reads those zones alone again, rather than

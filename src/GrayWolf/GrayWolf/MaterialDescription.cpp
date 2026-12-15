@@ -708,26 +708,28 @@ std::string SidecarText(const Sidecar& S)
 }
 }
 
-void ForEachPath(Sidecar& S, const std::function<void(std::string& Path)>& F)
+void ForEachPath(Description& D, const std::function<void(std::string& Path)>& F)
 {
     const auto Visit = [&](Map& M) {
         if (!M.Empty()) F(M.Path);
     };
-    for (Description& D : S.Materials)
+    Visit(D.Tint.Image);
+    Visit(D.Tint.Offset);
+    Visit(D.Color.Mask);
+    for (Layer& L : D.Layers)
     {
-        Visit(D.Tint.Image);
-        Visit(D.Tint.Offset);
-        Visit(D.Color.Mask);
-        for (Layer& L : D.Layers)
-        {
-            Visit(L.Albedo);
-            Visit(L.Normal);
-            Visit(L.Roughness);
-            Visit(L.Mask);
-        }
-        for (Map* M : { &D.Albedo, &D.Normal, &D.Roughness, &D.Metalness, &D.Specular, &D.Occlusion, &D.Emissive, &D.Transmission.Image, &D.AlphaMap.Image })
-            Visit(*M);
+        Visit(L.Albedo);
+        Visit(L.Normal);
+        Visit(L.Roughness);
+        Visit(L.Mask);
     }
+    for (Map* M : { &D.Albedo, &D.Normal, &D.Roughness, &D.Metalness, &D.Specular, &D.Occlusion, &D.Emissive, &D.Transmission.Image, &D.AlphaMap.Image })
+        Visit(*M);
+}
+
+void ForEachPath(Sidecar& S, const std::function<void(std::string& Path)>& F)
+{
+    for (Description& D : S.Materials) ForEachPath(D, F);
     for (Source& Src : S.Sources)
         for (Source::Image& I : Src.Images)
             if (!I.Path.empty()) F(I.Path);

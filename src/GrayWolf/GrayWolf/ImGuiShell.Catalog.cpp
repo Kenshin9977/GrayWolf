@@ -21,6 +21,20 @@ namespace ShellUi
 {
     namespace
     {
+        // A model's own copy of a texture: below models/<model>/images/ (model_images, ModelImages.h),
+        // or Greyhound's <model>/_images/ folders
+        bool IsModelTexture(std::string Path)
+        {
+            for (char& C : Path) C = C == '\\' ? '/' : (char)tolower((unsigned char)C);
+            if (Path.find("_images") != std::string::npos) return true;
+            for (size_t At = Path.find("/models/"); At != std::string::npos; At = Path.find("/models/", At + 1))
+            {
+                const size_t Model = At + 8, Slash = Path.find('/', Model);
+                if (Slash != std::string::npos && Slash > Model && Path.compare(Slash, 8, "/images/") == 0) return true;
+            }
+            return false;
+        }
+
         // Reads just the pixel dimensions from an image header (per format), cheaply, during the scan.
         void ReadImageDims(const std::string& Path, const std::string& Ext, int& W, int& H)
         {
@@ -289,7 +303,7 @@ namespace ShellUi
                     Md.SizeBytes = (long long)It->file_size(Ec); // from the entry the iterator already has, no extra stat
                     Md.Written = (long long)It->last_write_time(Ec).time_since_epoch().count(); // so is this
                     Md.Format = E.empty() ? "" : E.substr(1);
-                    { std::string Lp = Md.Path; for (auto& c:Lp) c=(char)tolower((unsigned char)c); Md.ModelTexture = (Lp.find("_images") != std::string::npos); }
+                    Md.ModelTexture = IsModelTexture(Md.Path);
 
                     if (E == ".semodel")            { Md.Kind = 0; Md.Format = "semodel"; }
                     else if (E == ".xmodel_export") { Md.Kind = 0; Md.Format = "xmodel_export"; }

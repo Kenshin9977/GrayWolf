@@ -155,7 +155,9 @@ const Setting ScriptDecompile{ "decompile", "Compiled scripts and Lua", { { "off
 const Setting SplitMaps{ "split_maps", "Packed maps", { { "off", "As stored" }, { "on", "+ split (normal, roughness, AO...)" } },
                          "off", { Kind::Model, Kind::Map } };
 
-const Setting ModelImagesFolder{ "model_images", "Model textures", { { "off", "In images/ (shared)" }, { "on", "+ each model's images/ (hard links)" } },
+const Setting ModelImagesFolder{ "model_images", "Model textures",
+                                 { { "off", "In images/ (shared)" }, { "on", "+ each model's images/ (hard links)" },
+                                   { "material", "+ each model's images/<material>/ (hard links)" } },
                                  "on", { Kind::Model } };
 const Setting CharacterHeads{ "char_heads", "Character heads",
                               { { "off", "Body and head apart" }, { "first", "+ body with its head" }, { "all", "+ body with each head" } },
@@ -1270,8 +1272,11 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     P.Zones = Zones.size();
     P.Running = &T;
     // the game's own Oodle, when none is beside the exe
-    if (!Options.Install.empty()) Siren::AddSearchDir(fs::path(Options.Install).wstring());
-    else if (!Zones.empty()) Siren::AddSearchDir(fs::path(Game.InstallOfZone(Zones.front())).wstring());
+    {
+        const std::string Install = !Options.Install.empty() ? Options.Install : !Zones.empty() ? Game.InstallOfZone(Zones.front()) : std::string();
+        if (!Install.empty())
+            Game.OodleFromInstall() ? Siren::AddSearchDir(fs::path(Install).wstring()) : Siren::NeverSearch(fs::path(Install).wstring());
+    }
     const auto SoundsBefore = ExportWriters::SoundCounters();   // the sound writer's, this run's share added at the end
     ExportWriters::ForgetDirs();   // a folder deleted since the last run is made again
     ExportWriters::MakeDirs(C.OutRoot);
@@ -1657,8 +1662,8 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         Mon.AddTime("split_maps", Seconds(Start));
     }
     // each model's textures linked into its own images/ folder, once every image (the split ones
-    // too) is written
-    if (ModelImages::On(Run) && C.Kinds.count(Kind::Model) && !T.Cancelled)
+    // too) is written; its materials' <material>_images.txt (exportimgnames)
+    if ((ModelImages::On(Run) || ModelImages::Lists()) && C.Kinds.count(Kind::Model) && !T.Cancelled)
     {
         const auto Start = std::chrono::steady_clock::now();
         ModelImages::LinkForRun(Run, T);

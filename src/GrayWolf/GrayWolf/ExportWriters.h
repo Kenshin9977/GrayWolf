@@ -347,6 +347,8 @@ namespace ExportWriters
         // When set, each material read without an image is handed to it first (it may give it the
         // images of the material another zone defines: LiveExport::MaterialFiller)
         std::function<void(XMaterial_t& Material)> Fill;
+        // each material's textures named below Relative's <material>/ folder (model_images=material)
+        bool PerMaterial = false;
     };
     // The pointer of a texture known by name only: a material another zone defines named it, and
     // this zone holds no image for it (Take hands it on, the zone that defines it writes it).

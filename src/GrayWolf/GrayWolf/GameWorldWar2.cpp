@@ -3,6 +3,8 @@
 #include "GameWorldWar2.h"
 
 #include "CoDAssets.h"
+#include "CoDFileSystem.h"
+#include "CoDPackageCache.h"
 #include "CoDRawImageTranslator.h"
 #include "CoDXModelTranslator.h"
 #include "PAKSupport.h"
@@ -383,13 +385,7 @@ std::unique_ptr<XSound> GameWorldWar2::ReadXSound(const CoDSound_t* Sound)
         if (PackagePath.empty())
             return nullptr;
 
-        auto Reader = BinaryReader();
-        Reader.Open(PackagePath);
-
-        Reader.SetPosition(Sound->AssetPointer);
-
-        uint64_t ResultRead = 0;
-        Reader.Read((uint8_t*)Result->DataBuffer + DataOffset, Sound->AssetSize, ResultRead);
+        ReadPackage(PackagePath, Sound->AssetPointer, (uint8_t*)Result->DataBuffer + DataOffset, Sound->AssetSize);
     }
 
     return Result;
@@ -411,13 +407,8 @@ std::vector<uint8_t> GameWorldWar2::ReadSoundHead(const CoDSound_t* Sound, size_
     }
     const std::string PackagePath = SoundPackagePath(Sound);
     if (PackagePath.empty()) return Head;
-    auto Reader = BinaryReader();
-    if (!Reader.Open(PackagePath)) return Head;
-    Reader.SetPosition(Sound->AssetPointer);
     Head.resize(N);
-    uint64_t Read = 0;
-    Reader.Read(Head.data(), N, Read);
-    Head.resize((size_t)Read);
+    Head.resize((size_t)ReadPackage(PackagePath, Sound->AssetPointer, Head.data(), N));
     return Head;
 }
 
@@ -427,31 +418,62 @@ std::string GameWorldWar2::SoundPackagePath(const CoDSound_t* Sound)
 {
     std::error_code Ec;
     const std::filesystem::path Root = CoDAssets::GamePackageCache->GetPackagesPath();
+    // an install in a Battle.net storage (Modern Warfare 2 Campaign Remastered) has no folder:
+    // its packages are names in the cache's file system
+    CoDFileSystem* Storage = CoDAssets::GamePackageCache->GetFileSystem();
+    const bool Folder = std::filesystem::is_directory(Root, Ec) && !std::filesystem::is_regular_file(Root / ".build.info", Ec);
     std::filesystem::path PackagePath;
     if (!Sound->IsLocalized)
-        PackagePath = Root / std::format("soundfile{}.pak", Sound->PackageIndex);
+        PackagePath = std::format("soundfile{}.pak", Sound->PackageIndex);
     else
     {
         // the zone's language, else the first language folder the install has of the run's
         // languages (Languages::Scope), else its first one
         const auto Own = Localizations.find(SoundLanguage);
         if (Own != Localizations.end())
-            PackagePath = Root / Own->first / std::format("{}soundfile{}.pak", Own->second, Sound->PackageIndex);
+            PackagePath = std::filesystem::path(Own->first) / std::format("{}soundfile{}.pak", Own->second, Sound->PackageIndex);
         else
             for (const bool Wanted : { true, false })
             {
-                for (const auto& [Folder, Prefix] : Localizations)
-                    if ((!Wanted || Languages::Scope::Current().WantsSpelling(Folder)) && std::filesystem::is_directory(Root / Folder, Ec))
+                for (const auto& [Lang, Prefix] : Localizations)
+                {
+                    const std::filesystem::path Candidate = std::filesystem::path(Lang) / std::format("{}soundfile{}.pak", Prefix, Sound->PackageIndex);
+                    const bool Has = Folder ? std::filesystem::is_directory(Root / Lang, Ec) : Storage != nullptr && Storage->Exists(Candidate.string());
+                    if ((!Wanted || Languages::Scope::Current().WantsSpelling(Lang)) && Has)
                     {
-                        PackagePath = Root / Folder / std::format("{}soundfile{}.pak", Prefix, Sound->PackageIndex);
+                        PackagePath = Candidate;
                         break;
                     }
+                }
                 if (!PackagePath.empty()) break;
             }
     }
-    if (PackagePath.empty() || !std::filesystem::is_regular_file(PackagePath, Ec))
+    if (PackagePath.empty()) return std::string();
+    if (!Folder) return Storage != nullptr && Storage->Exists(PackagePath.string()) ? PackagePath.string() : std::string();
+    if (!std::filesystem::is_regular_file(Root / PackagePath, Ec))
         return std::string();
-    return PackagePath.string();
+    return (Root / PackagePath).string();
+}
+
+uint64_t GameWorldWar2::ReadPackage(const std::string& PackagePath, uint64_t Offset, uint8_t* Out, uint64_t Size)
+{
+    uint64_t Read = 0;
+    if (std::filesystem::path(PackagePath).is_absolute())
+    {
+        auto Reader = BinaryReader();
+        if (!Reader.Open(PackagePath)) return 0;
+        Reader.SetPosition(Offset);
+        Reader.Read(Out, Size, Read);
+        return Read;
+    }
+    CoDFileSystem* Storage = CoDAssets::GamePackageCache->GetFileSystem();
+    if (Storage == nullptr) return 0;
+    const HANDLE File = Storage->OpenFile(PackagePath, "r");
+    if (File == nullptr) return 0;
+    Storage->Seek(File, (size_t)Offset, SEEK_SET);
+    Read = Storage->Read(File, Out, 0, (size_t)Size);
+    Storage->CloseFile(File);
+    return Read;
 }
 
 thread_local std::string GameWorldWar2::SoundLanguage;

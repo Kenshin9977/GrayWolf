@@ -32,6 +32,10 @@ Claude Desktop, in `claude_desktop_config.json`:
 - `graywolf_estimate`, `graywolf_export`: the size of an export, then the export itself.
   `graywolf_export_status` / `graywolf_export_cancel` follow an export started with `wait=false`.
   A client that supports MCP tasks can run `graywolf_export` as a task instead.
+  `model_images` places each model's textures as the GUI's **Model textures** does: `true`/`"on"`
+  (`models/<model>/images/`, the default), `"material"` (one folder per material) or
+  `false`/`"off"`; `image_lists` writes each material's `<material>_images.txt`
+  ([export formats](export-formats.md)).
 - `graywolf_preview_model`: a rendered PNG of a model.
 
 ## Where things go

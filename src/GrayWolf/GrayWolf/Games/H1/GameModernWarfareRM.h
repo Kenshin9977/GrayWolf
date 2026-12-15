@@ -22,6 +22,8 @@ public:
     // the disk exporter. Unset, the header has no texture.
     static thread_local std::function<bool(const std::string& MaterialName, std::vector<std::pair<uint32_t, std::string>>& Images)> ImagesElsewhere;
 
-    // The sounds one alias names (loaded, streamed, primed), each loaded sound once across calls
-    static void AddAliasSounds(const MWRSoundAlias& Alias, const std::string& SoundName, std::set<uint64_t>& Unique, std::vector<CoDAsset_t*>& Out);
+    // The sounds one alias names (loaded, streamed, primed), each loaded sound once across calls;
+    // its entries EntrySize apart (MW2 Campaign Remastered's 0x100, the file spec at 0x20 as here)
+    static void AddAliasSounds(const MWRSoundAlias& Alias, const std::string& SoundName, std::set<uint64_t>& Unique, std::vector<CoDAsset_t*>& Out,
+                               size_t EntrySize = sizeof(MWRSoundAliasEntry));
 };

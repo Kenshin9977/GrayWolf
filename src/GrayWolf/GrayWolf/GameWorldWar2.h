@@ -20,7 +20,11 @@ public:
     // The first N bytes of a sound's data as ReadXSound reads them (the zone's, or its package's),
     // before any header it adds: a stored FLAC file's STREAMINFO, read without its samples
     static std::vector<uint8_t> ReadSoundHead(const CoDSound_t* Sound, size_t N);
+    // A streamed sound's package: a file under the package cache's path, or a name in its file
+    // system when the install is a Battle.net storage; "" when it is not there
     static std::string SoundPackagePath(const CoDSound_t* Sound);
+    // Size bytes at Offset of that package (Out), the count read
+    static uint64_t ReadPackage(const std::string& PackagePath, uint64_t Offset, uint8_t* Out, uint64_t Size);
     // The language folder (french) a localized sound's package is read from while a zone's
     // sounds are written: <folder>/<prefix>soundfile<N>.pak under the package cache's path. ""
     // takes the first language folder the install has.

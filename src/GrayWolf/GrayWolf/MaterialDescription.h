@@ -401,4 +401,6 @@ namespace Materials
     bool ReadSidecar(const std::string& Path, Sidecar& S);
     // Every file path a sidecar holds (its descriptions' maps, its sources' images), to read or change
     void ForEachPath(Sidecar& S, const std::function<void(std::string& Path)>& F);
+    // One description's map paths
+    void ForEachPath(Description& D, const std::function<void(std::string& Path)>& F);
 }

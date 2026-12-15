@@ -563,7 +563,7 @@ bool LoadEffect(const std::string& JsonPath, Effect& Out, std::string& Error)
         // VisualAt). A lit element (litType 2, 3) that blends is lit as a neutral sky and sun
         // would light it, 3 times its colour: a tint, grey smoke at 40/255 to 178/255, black
         // smoke at 1/255 to 10/255 (fire_lp_m_blacksmk); unlit, the grey smoke draws black
-        if (Out.Game == "aw" || Out.Game == "mwr")
+        if (Out.Game == "aw" || Out.Game == "mwr" || Out.Game == "mw2cr")
             for (auto& E : Out.Elements)
             {
                 float Light = 1;   // the light it gets, linear

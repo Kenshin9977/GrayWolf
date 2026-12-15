@@ -698,7 +698,7 @@ namespace
     int ModelSeh(const CoDModel_t* M, const std::string* Dir, const ModelTextures* T)
     {
         __try { return static_cast<int>(LiveExport::ExportModel(M, *Dir, T->ImagesDir, T->Relative, T->Extension, T->Take ? &T->Take : nullptr,
-                                                                    T->Fill ? &T->Fill : nullptr)); }
+                                                                    T->Fill ? &T->Fill : nullptr, T->PerMaterial)); }
         __except (NoteCrash(GetExceptionInformation())) { return -1; }
     }
 
@@ -717,7 +717,7 @@ namespace
         {
             return static_cast<int>(LiveExport::ExportCompositeModel(*C->Name, *C->Parts, *C->Dir, C->T->ImagesDir, C->T->Relative, C->T->Extension,
                                                                      C->T->Take ? &C->T->Take : nullptr, C->Read,
-                                                                     C->T->Fill ? &C->T->Fill : nullptr, C->Rebind));
+                                                                     C->T->Fill ? &C->T->Fill : nullptr, C->Rebind, C->T->PerMaterial));
         }
         __except (NoteCrash(GetExceptionInformation())) { return -1; }
     }

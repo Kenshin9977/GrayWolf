@@ -7,11 +7,12 @@
 
 thread_local GameReaders::ImagesElsewhereFn GameModernWarfareRM::ImagesElsewhere;
 
-void GameModernWarfareRM::AddAliasSounds(const MWRSoundAlias& SoundResult, const std::string& SoundName, std::set<uint64_t>& UniqueEntries, std::vector<CoDAsset_t*>& Out)
+void GameModernWarfareRM::AddAliasSounds(const MWRSoundAlias& SoundResult, const std::string& SoundName, std::set<uint64_t>& UniqueEntries, std::vector<CoDAsset_t*>& Out,
+                                         size_t EntrySize)
 {
     for (uint32_t j = 0; j < SoundResult.EntryCount; j++)
     {
-        auto SoundAliasEntry = CoDAssets::GameInstance->Read<MWRSoundAliasEntry>(SoundResult.EntriesPtr + (j * sizeof(MWRSoundAliasEntry)));
+        auto SoundAliasEntry = CoDAssets::GameInstance->Read<MWRSoundAliasEntry>(SoundResult.EntriesPtr + (j * EntrySize));
 
         auto SoundFileSpec = CoDAssets::GameInstance->Read<MWRSoundAliasFileSpec>(SoundAliasEntry.FileSpecPtr);
         if (SoundFileSpec.Type == 1)

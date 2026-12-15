@@ -27,6 +27,9 @@ public:
     // A game's folder: a DLL named without a folder that is not beside the exe is looked for there
     // and in its parents (the games ship their own Oodle, which GrayWolf cannot redistribute)
     static void AddSearchDir(const std::wstring& Dir);
+    // A folder no DLL is ever looked for in, nor in any folder under it (an install whose game needs
+    // no Oodle: a DLL there is never loaded, even for another game of the same process)
+    static void NeverSearch(const std::wstring& Dir);
 
     // Buffer decoded by the first of Dlls found: the bytes produced, 0 when the block does not
     // decode. None found throws std::runtime_error with wolff::OodleMissing's one line (the DLL and

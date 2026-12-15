@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <span>
 #include <string>
@@ -32,6 +33,7 @@ namespace IWSoundAliases
     struct Layout;
 }
 class CoDAsset_t;
+class CoDPackageCache;
 namespace IwEffects
 {
     struct Layout;
@@ -113,6 +115,7 @@ public:
         VertexStreams Streams;
         int64_t BrushCount = 0, Brushes = 0, BrushSize = 0, BrushFirstSurface = 0, BrushSurfaceCount = 0;
         int64_t SModelCount = 0, Surfaces = 0, SModels = 0, SModelSize = 0, SModelModel = 0x38;
+        int64_t SModelPlacement = 0;   // a static model's GfxPackedPlacement (MW2 Campaign Remastered: 8, after the model)
         int64_t SurfaceSize = 0x28, SurfaceFirstVertex = 4, SurfaceMaterial = 0x18;
         int64_t SurfaceTris = 0, SurfaceBaseIndex = 0;
         // the transient zone a surface's vertices are in (i32 at SurfaceTransient, -1: not read) and
@@ -241,8 +244,9 @@ protected:
     // file specs through the live reader (Add: the game's AddAliasSounds over the list at Address),
     // written from Install's soundfile<N>.pak (a language folder when localized), then the alias CSV
     using AliasSounds = std::function<void(uint64_t Address, const std::string& Name, std::set<uint64_t>& Unique, std::vector<CoDAsset_t*>& Found)>;
+    // (Packages: the install's packages already open, a Battle.net storage's; else Install's folder)
     void ExportPakSounds(const DiskGame::Context& C, DiskGame::Totals& T, const std::string& Install, bool EmptyFileFails,
-                         const IWSoundAliases::Layout& Aliases, const AliasSounds& Add);
+                         const IWSoundAliases::Layout& Aliases, const AliasSounds& Add, std::shared_ptr<CoDPackageCache> Packages = nullptr);
     // The sounds of the sound banks (.sabl, .sabs) at these paths, through SABSupport, each written
     // under its folder in the bank (sounds/cp/dlc4/p6/i/) in the saved sound format; a sound both
     // banks hold once, from the one holding more of it. Patches: the zone's patch_ banks (Modern

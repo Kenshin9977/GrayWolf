@@ -5,12 +5,17 @@
 #include "DiskGame.h"
 #include "ExportNaming.h"     // Lower
 #include "ExportWriters.h"    // MakeDirs
+#include "LiveExport.h"       // SemanticName
 #include "MaterialDescription.h"
 #include "MaterialSplit.h"
+#include "SettingsManager.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <format>
+#include <functional>
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
@@ -44,6 +49,14 @@ namespace
         // (never a path that climbs out of it: a link is made, and a stray removed, below images/ only)
         if (P.size() <= N || ExportNaming::Lower(P.substr(0, N)) != Own || ("/" + P + "/").find("/../") != std::string::npos) return std::string();
         return P.substr(N);
+    }
+    // Rest (below images/) as the shared file's path below images/: without its material's folder
+    // when it starts with it (model_images=material; a sidecar of the other layouts never does)
+    std::string SharedRest(const std::string& Rest, const std::string& Folder)
+    {
+        const size_t N = Folder.size();
+        if (Rest.size() > N + 1 && Rest[N] == '/' && ExportNaming::Lower(Rest.substr(0, N)) == ExportNaming::Lower(Folder)) return Rest.substr(N + 1);
+        return Rest;
     }
 
     // What the file system says a file is: the same file under two names shares Volume and Index
@@ -89,6 +102,7 @@ namespace
     struct Counts
     {
         std::atomic<size_t> Linked{ 0 }, Relinked{ 0 }, Kept{ 0 }, Copied{ 0 }, Missing{ 0 }, Failed{ 0 }, Pruned{ 0 }, Unread{ 0 };
+        std::atomic<size_t> ListsWritten{ 0 }, ListsKept{ 0 }, ListsPruned{ 0 };
     };
 
     // The shared files' ids, asked once per run (most textures are read by many models)
@@ -153,28 +167,136 @@ namespace
         else N.Failed++;
     }
 
-    // A sidecar's materials' "sources" paths, as written (MaterialDescription.cpp's SidecarText)
-    std::vector<std::string> SourcePaths(const fs::path& File)
+    // A sidecar's material as written (MaterialDescription.cpp's SidecarText): its name, its
+    // "sources" (ReadSidecar leaves them out) and the role each map's path is read as
+    struct RawMaterial
     {
-        std::vector<std::string> Out;
+        std::string Name;
+        std::vector<std::pair<std::string, uint32_t>> Sources;   // path, semantic hash
+        std::map<std::string, std::string> Roles;                // lower-case generic path -> its first role
+    };
+    std::vector<RawMaterial> RawMaterials(const fs::path& File)
+    {
+        std::vector<RawMaterial> Out;
         std::ifstream In(File, std::ios::binary);
         try
         {
             const nlohmann::json Root = nlohmann::json::parse(In);
             for (const auto& M : Root.value("materials", nlohmann::json::array()))
+            {
+                if (!M.is_object()) continue;
+                RawMaterial R;
+                R.Name = M.value("name", std::string());
+                for (const auto& [Key, V] : M.items())
+                    if (V.is_object() && V.contains("path") && V["path"].is_string())
+                        R.Roles.emplace(ExportNaming::Lower(Generic(V["path"].get<std::string>())), Key);
                 for (const auto& I : M.value("sources", nlohmann::json::array()))
-                    if (I.is_object() && I.contains("path") && I["path"].is_string()) Out.push_back(I["path"].get<std::string>());
+                    if (I.is_object() && I.contains("path") && I["path"].is_string())
+                    {
+                        uint32_t Semantic = 0;
+                        if (I.contains("semantic") && I["semantic"].is_string())
+                            Semantic = (uint32_t)std::strtoul(I["semantic"].get<std::string>().c_str(), nullptr, 16);
+                        R.Sources.emplace_back(I["path"].get<std::string>(), Semantic);
+                    }
+                Out.push_back(std::move(R));
+            }
         }
         catch (const std::exception&) {}
         return Out;
     }
 
-    // One model folder: its sidecars' images placed, the files of its images/ no sidecar names removed
-    void Folder(const fs::path& Dir, const std::vector<fs::path>& Sidecars, bool Split, const std::string& SplitExt, Sources& Known, Counts& N)
+    // One CSV field: quoted when it holds a comma, a quote or a line break
+    std::string CsvField(const std::string& S)
     {
-        // lower-case path below images/ -> that path as the sidecar names it
-        std::map<std::string, std::string> Wanted;
-        std::map<std::string, std::string> Optional;   // sources and split files: placed when there
+        if (S.find_first_of(",\"\r\n") == std::string::npos) return S;
+        std::string Q = "\"";
+        for (char C : S) Q += C == '"' ? std::string("\"\"") : std::string(1, C);
+        return Q + "\"";
+    }
+    // Greyhound's <material>_images.txt: "semantic,image_name", a line per image
+    std::string ListingText(const RawMaterial& M)
+    {
+        std::string Text = "semantic,image_name\n";
+        for (const auto& [Path, Semantic] : M.Sources)
+        {
+            std::string Name;
+            if (const char* Known = Semantic != 0 ? LiveExport::SemanticName(Semantic) : nullptr) Name = Known;
+            else if (const auto It = M.Roles.find(ExportNaming::Lower(Generic(Path))); It != M.Roles.end()) Name = It->second;
+            else Name = std::format("unk_semantic_0x{:X}", Semantic);
+            Text += CsvField(Name) + "," + CsvField(Path) + "\n";
+        }
+        return Text;
+    }
+    bool Holds(const fs::path& File, const std::string& Text)
+    {
+        std::ifstream In(File, std::ios::binary);
+        if (!In) return false;
+        const std::string Was((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+        return Was == Text;
+    }
+    bool EndsWith(const std::string& S, const char* Tail)
+    {
+        const size_t N = std::char_traits<char>::length(Tail);
+        return S.size() >= N && ExportNaming::Lower(S.substr(S.size() - N)) == Tail;
+    }
+
+    // One model folder's listings (Lists): one per material its sidecars name, the first sidecar's
+    // where two give the same one; a listing none gives any more removed, unless one was unread
+    void WriteListings(const fs::path& Dir, const std::vector<std::vector<RawMaterial>>& Sides, bool Unread, Counts& N)
+    {
+        std::map<std::string, std::pair<fs::path, std::string>> Lists;   // lower-case file name -> file, text
+        for (const auto& Side : Sides)
+            for (const RawMaterial& M : Side)
+            {
+                const std::string File = MaterialFolder(M.Name) + "_images.txt";
+                Lists.try_emplace(ExportNaming::Lower(File), Dir / File, ListingText(M));
+            }
+        for (const auto& [Key, List] : Lists)
+        {
+            if (Holds(List.first, List.second))
+            {
+                N.ListsKept++;
+                continue;
+            }
+            std::ofstream Out(List.first, std::ios::binary | std::ios::trunc);
+            Out << List.second;
+            if (Out) N.ListsWritten++;
+        }
+        if (Unread) return;
+        std::error_code Ec;
+        std::vector<fs::path> Stale;
+        for (fs::directory_iterator It(Dir, Ec), End; !Ec && It != End; It.increment(Ec))
+        {
+            const std::string Name = It->path().filename().string();
+            if (It->is_regular_file(Ec) && EndsWith(Name, "_images.txt") && !Lists.count(ExportNaming::Lower(Name))) Stale.push_back(It->path());
+        }
+        for (const fs::path& P : Stale)
+            if (Remove(P)) N.ListsPruned++;
+    }
+
+    // Every path of one material (its maps, its sources) below the model's own images/, with the path
+    // below images/ of the shared file it links to (SharedRest)
+    void OwnPaths(Materials::Description& D, Materials::Source* Src, const std::function<void(std::string& Path, const std::string& Rest, const std::string& Shared)>& F)
+    {
+        const std::string Folder = MaterialFolder(D.Name);
+        const auto Visit = [&](std::string& Path) {
+            if (const std::string Rest = BelowOwn(Path); !Rest.empty()) F(Path, Rest, SharedRest(Rest, Folder));
+        };
+        Materials::ForEachPath(D, Visit);
+        if (Src != nullptr)
+            for (Materials::Source::Image& I : Src->Images)
+                if (!I.Path.empty()) Visit(I.Path);
+    }
+
+    // One model folder: (Link) its sidecars' images placed, the files of its images/ no sidecar names
+    // removed; (Lists) its materials' listings
+    void Folder(const fs::path& Dir, const std::vector<fs::path>& Sidecars, bool Link, bool Lists, bool Split, const std::string& SplitExt,
+                Sources& Known, Counts& N)
+    {
+        // lower-case path below images/ -> (that path as the sidecar names it, the shared file's below images/)
+        std::map<std::string, std::pair<std::string, std::string>> Wanted;
+        std::map<std::string, std::pair<std::string, std::string>> Optional;   // sources and split files: placed when there
+        std::vector<std::vector<RawMaterial>> Raw;
         bool Unread = false;
         for (const fs::path& S : Sidecars)
         {
@@ -185,53 +307,87 @@ namespace
                 Unread = true;
                 continue;
             }
-            Materials::ForEachPath(Side, [&](std::string& Path) {
-                if (const std::string Rest = BelowOwn(Path); !Rest.empty()) Wanted.emplace(ExportNaming::Lower(Rest), Rest);
-            });
-            // the material's other images (its "sources" ReadSidecar leaves out: a texture no role
-            // reads, an engine built-in no zone writes): placed when there
-            for (const std::string& Path : SourcePaths(S))
-                if (const std::string Rest = BelowOwn(Path); !Rest.empty()) Optional.emplace(ExportNaming::Lower(Rest), Rest);
-            if (!Split) continue;
-            for (const auto& [Path, Outputs] : MaterialSplit::Plan(Side.Materials))
+            std::vector<RawMaterial> Mats = RawMaterials(S);
+            if (Link)
             {
-                const std::string Rest = BelowOwn(Path);
-                if (Rest.empty()) continue;
-                const fs::path R(Rest);
-                for (const MaterialSplit::Output& O : Outputs)
+                for (Materials::Description& D : Side.Materials)
+                    OwnPaths(D, nullptr, [&](std::string&, const std::string& Rest, const std::string& Shared) {
+                        Wanted.emplace(ExportNaming::Lower(Rest), std::make_pair(Rest, Shared));
+                    });
+                // the material's other images (its "sources": a texture no role reads, an engine
+                // built-in no zone writes): placed when there
+                for (const RawMaterial& M : Mats)
                 {
-                    const std::string Out = (R.parent_path() / (R.stem().string() + O.Suffix + SplitExt)).generic_string();
-                    Optional.emplace(ExportNaming::Lower(Out), Out);
+                    const std::string Folder = MaterialFolder(M.Name);
+                    for (const auto& [Path, Semantic] : M.Sources)
+                        if (const std::string Rest = BelowOwn(Path); !Rest.empty())
+                            Optional.emplace(ExportNaming::Lower(Rest), std::make_pair(Rest, SharedRest(Rest, Folder)));
                 }
+                if (Split)
+                    for (const auto& [Path, Outputs] : MaterialSplit::Plan(Side.Materials))
+                    {
+                        const std::string Rest = BelowOwn(Path);
+                        const auto Of = Wanted.find(ExportNaming::Lower(Rest));
+                        if (Rest.empty() || Of == Wanted.end()) continue;
+                        const fs::path R(Rest), Sh(Of->second.second);
+                        for (const MaterialSplit::Output& O : Outputs)
+                        {
+                            const std::string Out = (R.parent_path() / (R.stem().string() + O.Suffix + SplitExt)).generic_string();
+                            const std::string SharedOut = (Sh.parent_path() / (Sh.stem().string() + O.Suffix + SplitExt)).generic_string();
+                            Optional.emplace(ExportNaming::Lower(Out), std::make_pair(Out, SharedOut));
+                        }
+                    }
             }
+            if (Lists) Raw.push_back(std::move(Mats));
         }
+        if (Lists) WriteListings(Dir, Raw, Unread, N);
+        if (!Link) return;
         const fs::path Images = Dir / "images";
         const fs::path SharedDir = (Dir / fs::path(Shared)).lexically_normal();
-        for (const auto& [Key, Rest] : Wanted) Place(Images / fs::path(Rest), SharedDir / fs::path(Rest), Known, N);
-        for (const auto& [Key, Rest] : Optional)
+        for (const auto& [Key, P] : Wanted) Place(Images / fs::path(P.first), SharedDir / fs::path(P.second), Known, N);
+        for (const auto& [Key, P] : Optional)
         {
             if (Wanted.count(Key)) continue;
-            if (Known.Of(SharedDir / fs::path(Rest)).Exists) Place(Images / fs::path(Rest), SharedDir / fs::path(Rest), Known, N);
+            if (Known.Of(SharedDir / fs::path(P.second)).Exists) Place(Images / fs::path(P.first), SharedDir / fs::path(P.second), Known, N);
         }
-        // what no sidecar names any more (a texture the model no longer reads): removed, never
-        // anything outside images/; nothing when a sidecar of the folder could not be read
+        // what no sidecar names any more (a texture the model no longer reads, the other layout's
+        // files): removed, never anything outside images/; nothing when a sidecar of the folder
+        // could not be read
         std::error_code Ec;
         if (Unread || !fs::is_directory(Images, Ec)) return;
-        std::vector<fs::path> Stray;
+        std::vector<fs::path> Stray, Dirs;
         for (fs::recursive_directory_iterator It(Images, Ec), End; !Ec && It != End; It.increment(Ec))
         {
+            if (It->is_directory(Ec))
+            {
+                Dirs.push_back(It->path());
+                continue;
+            }
             if (!It->is_regular_file(Ec)) continue;
             const std::string Rel = ExportNaming::Lower(It->path().lexically_relative(Images).generic_string());
             if (!Wanted.count(Rel) && !Optional.count(Rel)) Stray.push_back(It->path());
         }
         for (const fs::path& P : Stray)
             if (Remove(P)) N.Pruned++;
+        // the folders left empty (a material no longer read, the per-material layout left), deepest first
+        for (auto It = Dirs.rbegin(); It != Dirs.rend(); ++It) RemoveDirectoryW(It->c_str());
     }
 }
 
 bool On(const DiskGame::Context& C)
 {
-    return DiskGame::ModelImagesFolder.Of(C.Settings) == "on";
+    const std::string V = DiskGame::ModelImagesFolder.Of(C.Settings);
+    return V == "on" || V == "material";
+}
+
+bool PerMaterial(const DiskGame::Context& C)
+{
+    return DiskGame::ModelImagesFolder.Of(C.Settings) == "material";
+}
+
+bool Lists()
+{
+    return SettingsManager::GetSetting("exportimgnames", "false") == "true";
 }
 
 std::string Relative(const DiskGame::Context& C)
@@ -239,12 +395,35 @@ std::string Relative(const DiskGame::Context& C)
     return On(C) ? "images\\\\" : "..\\\\..\\\\images\\\\";
 }
 
+std::string MaterialRelative(const std::string& Relative, bool PerMaterial, const std::string& Material)
+{
+    return PerMaterial ? Relative + MaterialFolder(Material) + "\\\\" : Relative;
+}
+
+std::string MaterialFolder(const std::string& Material)
+{
+    std::string N = Material;
+    if (!N.empty() && N[0] == ',') N.erase(0, 1);
+    if (const auto Slash = N.find_last_of("/\\"); Slash != std::string::npos) N.erase(0, Slash + 1);
+    if (!N.empty() && N[0] == ',') N.erase(0, 1);
+    std::replace(N.begin(), N.end(), '@', '_');
+    N = ExportNaming::SafeFileName(N);
+    for (char& C : N)
+        if ((unsigned char)C < 32) C = '_';
+    // Windows drops a name's trailing dots and spaces ("." and ".." are no folder of their own)
+    while (!N.empty() && (N.back() == '.' || N.back() == ' ')) N.pop_back();
+    if (N.empty()) N = "material";
+    constexpr size_t Most = 64;
+    if (N.size() > Most) N = N.substr(0, Most - 17) + "_" + ExportNaming::Hex16(ExportNaming::Fnv1a(N));
+    return N;
+}
+
 void ToShared(Materials::Sidecar& S, const fs::path& File)
 {
     if (File.parent_path().parent_path().filename() != DiskGame::KindFolder(DiskGame::Kind::Model)) return;
-    Materials::ForEachPath(S, [](std::string& Path) {
-        if (const std::string Rest = BelowOwn(Path); !Rest.empty()) Path = Shared + Rest;
-    });
+    for (size_t I = 0; I < S.Materials.size(); I++)
+        OwnPaths(S.Materials[I], I < S.Sources.size() ? &S.Sources[I] : nullptr,
+                 [](std::string& Path, const std::string&, const std::string& Rest) { Path = Shared + Rest; });
 }
 
 namespace
@@ -295,14 +474,16 @@ void LinkForRun(const DiskGame::Context& C, DiskGame::Totals& T)
         return;
     }
 
+    for (auto& [Dir, Sidecars] : Folders) std::sort(Sidecars.begin(), Sidecars.end());   // a listing two give: the first's
     const std::vector<std::pair<fs::path, std::vector<fs::path>>> List(Folders.begin(), Folders.end());
+    const bool Link = On(C), Listing = Lists();
     const bool Split = DiskGame::SplitMaps.Of(C.Settings) == "on";
     const std::string SplitExt = MaterialSplit::Extension();
     Sources Known;
     Counts N;
     std::atomic<size_t> Next{ 0 }, Done{ 0 };
     const auto Work = [&] {
-        for (size_t I; (I = Next++) < List.size() && !C.Cancelled(); Done++) Folder(List[I].first, List[I].second, Split, SplitExt, Known, N);
+        for (size_t I; (I = Next++) < List.size() && !C.Cancelled(); Done++) Folder(List[I].first, List[I].second, Link, Listing, Split, SplitExt, Known, N);
     };
     const unsigned Threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
     std::vector<std::thread> Pool;
@@ -326,5 +507,8 @@ void LinkForRun(const DiskGame::Context& C, DiskGame::Totals& T)
     Add("model_images_failed", N.Failed);
     Add("model_images_pruned", N.Pruned);
     Add("model_images_sidecars_unread", N.Unread);
+    Add("model_image_lists_written", N.ListsWritten);
+    Add("model_image_lists_kept", N.ListsKept);
+    Add("model_image_lists_pruned", N.ListsPruned);
 }
 }

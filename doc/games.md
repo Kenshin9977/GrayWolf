@@ -23,6 +23,7 @@ last four only when named; the [data dumps](data-dumps.md) too).
 | Black Ops III | `bo3` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Infinite Warfare | `iw` | ~ | ✓ | ✓ | ✓ | ~ | ~ | ✓ | ✓ | ✓ | – | ✓ |
 | Modern Warfare Remastered | `mwr` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ | ✓ | – | ✓ |
+| Modern Warfare 2 Campaign Remastered | `mw2cr` | ~ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ✓ | – | ✓ |
 | WWII | `ww2` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ✓ | – | ✓ |
 | Black Ops 4 | `bo4` | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ~ | ✓ | ~ | ~ | ✓ |
 | Modern Warfare (2019) | `mw2019` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ~ | – | ~ |
@@ -34,6 +35,14 @@ last four only when named; the [data dumps](data-dumps.md) too).
 | Modern Warfare 4 | `mw4`, `mw4sp` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ~ | ✓ | ~ | – | ~ |
 
 `_sp` / `sp` ids are the campaigns.
+
+**Modern Warfare 2 Campaign Remastered** (2020, Battle.net only) is read from the game's storage:
+`disk-export --game mw2cr casc:<zone>.ff --install "<Call of Duty Modern Warfare 2 Campaign
+Remastered>"`, or the Load Game panel. Its images and sounds come from the storage's `imagefile`
+and `soundfile` packages. Partly read for now: a model whose meshes or parts another model of the
+zone already loaded is written without them, so a level's map lacks those models (about 120 a
+level) and its collision brushes. The weapons' view models (composites) are written whole when
+their parts are in the zone. `dcburning` is read up to a turret weapon about halfway through.
 
 **Modern Warfare 4 builds**: GrayWolf reads the game as updated on 2026-12-04 (multiplayer and
 campaign). The update changed many multiplayer assets, so an install still on the November build
@@ -66,8 +75,9 @@ the CDN on. The HQ root's `cod26_shared_tr.xpak` is not read yet.
 
 - **Models**: MWIII multiplayer reads a model's LODs
   from the zones that hold them (the install index lists the `_tr` zones' meshes); its campaign does
-  not. A few Infinite Warfare level models have no mesh (mp_rivet: 30 of 981). WWII writes a composite
-  model (weapons, heads) whole, from the parts its zone holds. `--with-heads` (on by default) also
+  not. A few Infinite Warfare level models have no mesh (mp_rivet: 30 of 981). WWII and MW2 Campaign
+  Remastered write a composite model (weapons, heads) whole, from the parts its zone holds, with a
+  `<model>.parts.json` naming them. `--with-heads` (on by default) also
   writes each character's body with its head joined, one model on one skeleton
   (`models/<body>+<head>/`), as the game's character data pairs them; `--with-heads=all` one per head
   the body may wear, `off` none. Every game but Call of Duty Online and the OAT readers. Black Ops 7
@@ -184,7 +194,7 @@ Black Ops and Black Ops II).
 | Call of Duty Online | the install folder, an `.ifs` archive or a `.ff` |
 | Ghosts, Advanced Warfare, Infinite Warfare, MW Remastered, WWII | a `.ff` or the install folder, with the `.pak` / `.toc` files beside the zones |
 | Black Ops III | a `.ff`, with the `.xpak` files beside it |
-| Black Ops 4, Cold War | the Battle.net storage: `casc:<zone>.ff --install <game>` |
+| Black Ops 4, Cold War, MW2 Campaign Remastered | the Battle.net storage: `casc:<zone>.ff --install <game>` |
 | Modern Warfare (2019) | a `.ff`, or `casc:<pattern> --install <game>` |
 | Vanguard (Steam) | a `.ff` with `--install <game>` for its `.xsub` files |
 | MWIII, Black Ops 6, Black Ops 7, Modern Warfare 4 | a `.ff` with `--install <game>` for the streamed packages (Black Ops 7, Modern Warfare 4: Steam's `Call of Duty HQ` or Battle.net's `Call of Duty`, whose titles are in `_retail_`) |

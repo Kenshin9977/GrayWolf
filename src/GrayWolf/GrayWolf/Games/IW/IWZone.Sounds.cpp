@@ -11,7 +11,7 @@
 #include "PAKCache.h"
 
 void IWZone::ExportPakSounds(const DiskGame::Context& C, DiskGame::Totals& T, const std::string& Install, bool EmptyFileFails,
-                             const IWSoundAliases::Layout& Aliases, const AliasSounds& Add)
+                             const IWSoundAliases::Layout& Aliases, const AliasSounds& Add, std::shared_ptr<CoDPackageCache> Packages)
 {
     std::set<uint64_t> Unique;
     std::vector<CoDAsset_t*> Found;
@@ -24,8 +24,12 @@ void IWZone::ExportPakSounds(const DiskGame::Context& C, DiskGame::Totals& T, co
         Add(VirtualGameSession::Address((uint64_t)I.Pos), AliasName, Unique, Found);
         Lists.emplace_back(I.Pos, AliasName);
     }
-    auto Packages = std::make_shared<PAKCache>();
-    Packages->LoadPackageCache(Install);
+    if (Packages == nullptr)
+    {
+        auto Folder = std::make_shared<PAKCache>();
+        Folder->LoadPackageCache(Install);
+        Packages = std::move(Folder);
+    }
     IWPakSounds::WriteOptions Options;
     Options.EmptyFileFails = EmptyFileFails;
     Options.Language = GameWorldWar2::LanguageOfZone(FastFilePath());

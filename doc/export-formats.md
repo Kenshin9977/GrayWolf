@@ -29,6 +29,34 @@
   Black Ops 6 and 7 and Modern Warfare 4 (a reflectance: up to 0.1 a non-metal's F0, above it the
   metal; a colour map stored without alpha, such as BC1, gives no metalness), and from WWII's
   specular map.
+- **Model textures**: each image is written once, in the export's `images/` folder
+  (`<out>/<game>/images/<image>.png`), however many models read it. The setting `model_images`
+  (GUI **Model textures**, `--model-images`) says how the models reach them:
+  - `on` (the default): each model folder also gets its own `images/`, holding the textures its
+    materials read as hard links to the shared files (no extra disk space; a copy where a link
+    cannot be made, such as another drive or FAT). The model files, the Cast materials, the
+    `.materials.json` and the Blender script name `images\<image>.png`: the model folder can be
+    moved or zipped whole.
+  - `material`: the same, one folder per material: `models/<model>/images/<material>/<image>.png`
+    (the material's name without its folder part; a texture two materials read is in both
+    folders, two links to one file).
+  - `off`: no copy beside the model; its files name `..\..\images\<image>.png`.
+
+  Switching values and exporting again rewrites the models' files and moves the links; files the
+  model no longer names are removed from its `images/`. The Library's "Hide model textures" filter
+  hides the links. `exportmodelimg` in `graywolf.json` (default `true`) is whether a model's
+  textures are written at all; `false` writes the models alone (the material GDT turns it back on).
+- **Image lists**: `exportimgnames` in `graywolf.json` (GUI **Model format > + Image lists**,
+  `--image-lists on`; off by default) also writes `<material>_images.txt` beside each model, one
+  per material, as Greyhound did: a CSV `semantic,image_name`, the semantic named from the game's
+  hash where it is known, else the material's role for that image (`albedo`, `normal`...), else
+  `unk_semantic_0x<hash>`; the image as the model names it (a path relative to the model folder,
+  with its extension). Each export with it on rewrites a listing that changed and removes the
+  listing of a material the model no longer has; with it off, the listings are left as they are.
+  Greyhound's other image settings are gone: `mdlmtlfolders` (its
+  `_images/<material>/` folders) is `model_images=material`, and `global_images` is the shared
+  `images/` folder every export now uses. A `graywolf.json` that still holds them is not read
+  for them.
 - **Anims**: Cast, SEAnim or xanim_export (`--anim-format`), with their notetracks (on Black Ops 6,
   7 and Modern Warfare 4 a one-shot sound note is `AudioOneShot@<sound alias>`). An XANIM_BIN
   without its skeleton is written with a warning.

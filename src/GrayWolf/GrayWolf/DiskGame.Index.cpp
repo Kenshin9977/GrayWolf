@@ -841,7 +841,8 @@ std::unique_ptr<ZoneIndex> ZoneIndex::Build(const IDiskGame& Game, const ExportO
     std::vector<std::string> Names;
     if (!Game.IndexedZones(Install, Options, Names, Error)) return nullptr;
     const double Listed = Since(Start);
-    Siren::AddSearchDir(fs::path(Install).wstring());   // the game's own Oodle, when none is beside the exe
+    // the game's own Oodle, when none is beside the exe
+    Game.OodleFromInstall() ? Siren::AddSearchDir(fs::path(Install).wstring()) : Siren::NeverSearch(fs::path(Install).wstring());
     // the reader's key, as Export takes it: from the first zone that opens
     std::string ReaderKey;
     bool Opened = false;
@@ -1034,7 +1035,7 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
     auto Out = std::unique_ptr<ZoneIndex>(new ZoneIndex());
     std::vector<std::string> Names;
     if (!Game.IndexedZones(Install, Options, Names, Error)) return nullptr;
-    Siren::AddSearchDir(fs::path(Install).wstring());
+    Game.OodleFromInstall() ? Siren::AddSearchDir(fs::path(Install).wstring()) : Siren::NeverSearch(fs::path(Install).wstring());
     std::string Stamp;
     const auto KeyOf = [&](int Version) {
         std::string KeyText = "format " + std::to_string(Version) + "\n" + Game.Id() + "\n" + Lower(fs::absolute(Install).string()) +

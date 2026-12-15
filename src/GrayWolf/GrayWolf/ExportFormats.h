@@ -30,6 +30,10 @@ namespace ExportFormats
         { "export_blender_script", "+ Blender script",
           "<model>_import.py beside each Cast or glTF model: run in Blender (or Open in Blender), it imports the "
           "model with all its materials' textures wired (no Cast add-on needed)" },
+        // nor this: a listing per material beside the model (ModelImages.h)
+        { "exportimgnames", "+ Image lists",
+          "<material>_images.txt beside each model, one per material: Greyhound's \"semantic,image_name\" CSV, "
+          "each image as the model names it (--image-lists on the command line)" },
     };
 
     inline constexpr Format Anims[] = {

@@ -376,7 +376,7 @@ namespace ShellUi
             if (Theme::Pill(Label, Set > 0)) ImGui::OpenPopup("filters_popup");
             if (ImGui::BeginPopup("filters_popup"))
             {
-                ImGui::Checkbox("Hide model textures (the models' _images folders)", &A.HideModelTextures);
+                ImGui::Checkbox("Hide model textures (each model's images/ folder)", &A.HideModelTextures);
                 DrawNumericFilters(A);
                 DrawPresets(A);
                 ImGui::EndPopup();

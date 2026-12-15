@@ -385,12 +385,13 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
             { "keepsndpath", "true" },
             { "skipblankaudio", "false" },
             { "usesabindexbo4", "false" },
-            { "exportmodelimg", "true" },
+            { "exportmodelimg", "true" },   // a model's textures written with it (doc/export-formats.md)
             { "exportalllods", "false" },
             { "exporthitbox", "false" },
             { "exportvtxcolor", "false" },
+            // each model material's <material>_images.txt (ModelImages.h; GUI "+ Image lists", --image-lists).
+            // Greyhound's mdlmtlfolders and global_images are no more: the layout is model_images's.
             { "exportimgnames", "false"},
-            { "mdlmtlfolders", "true"},
             { "skipprevmodel", "true"},
             { "skipprevimg", "true"},
             { "skipprevsound", "true"},
@@ -414,7 +415,6 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
             { "export_xanimbin", "false" },
             { "xanim_bin_rig", "" },   // the model XANIM_BIN anims are posed on (.xmodel_bin, .xmodel_export)
             { "directxanim_ver", "17" },
-            { "global_images", "false" },
             // the high mips Modern Warfare III, Black Ops 6 and 7 stream from their CDN (XSUBCache)
             { "cdn_images", "ask" },   // ask (the GUI asks once), on, off
             { "patchnormals", "true" },

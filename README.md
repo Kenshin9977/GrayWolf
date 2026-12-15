@@ -70,7 +70,7 @@ Every PC Call of Duty from 2003 to 2026, by its `--game` id:
 | 2003-2008 | `cod1`, `cod2`, `cod4`, `waw` |
 | 2009-2014 | `mw2`, `bo1`, `mw3`, `bo2`, `ghosts`, `codol` (Call of Duty Online), `aw` |
 | 2015-2019 | `bo3`, `iw` (Infinite Warfare), `mwr`, `ww2`, `bo4`, `mw2019` |
-| 2020-2026 | `coldwar`, `vanguard`, `mwiii` / `mwiii_sp`, `bo6` / `bo6sp`, `bo7`, `mw4` / `mw4sp` |
+| 2020-2026 | `coldwar`, `mw2cr` (Modern Warfare 2 Campaign Remastered), `vanguard`, `mwiii` / `mwiii_sp`, `bo6` / `bo6sp`, `bo7`, `mw4` / `mw4sp` |
 
 What each one exports, kind by kind, and what it reads: [doc/games.md](doc/games.md).
 

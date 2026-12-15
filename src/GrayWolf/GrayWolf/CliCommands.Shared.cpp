@@ -73,10 +73,16 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    ".materials.json sidecars describe the stored files either way)")
         ->group("Shared options");
     App.add_option("--model-images", Options.ModelImages,
-                   "on|off: also give each exported model its own models/<model>/images/ folder holding the textures its "
+                   "on|material|off: also give each exported model its own models/<model>/images/ folder holding the textures its "
                    "materials read, as hard links to the shared images/ files (no extra disk space; a copy where a link "
-                   "cannot be made), which its model files and .materials.json then name (the default; off: they name "
-                   "../../images/)")
+                   "cannot be made), which its model files and .materials.json then name (on, the default; material: one "
+                   "folder per material, images/<material>/<image>; off: they name ../../images/)")
+        ->group("Shared options");
+    App.add_option("--image-lists", Options.ImageLists,
+                   "on|off: also write each exported model material's <material>_images.txt beside the model "
+                   "(Greyhound's \"semantic,image_name\" CSV, the images as the model names them; setting exportimgnames, "
+                   "off by default)")
+        ->check(CLI::IsMember({ "on", "off" }, CLI::ignore_case))
         ->group("Shared options");
     App.add_option("--sound-aliases", Options.SoundAliases,
                    "on|off: the sound kind also writes each zone's sound aliases as a Black Ops III mod tools alias CSV "

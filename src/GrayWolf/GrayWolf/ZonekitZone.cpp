@@ -382,8 +382,10 @@ ExportWriters::ModelTextures ZonekitZone::Textures(const DiskGame::Context& C) c
     // the model's folder models/<name>/ (a copy per model would make most of an install-wide export's
     // files). With model_images, the model files name their own images/ folder, linked to these
     // once the run has written them (ModelImages.h).
-    return { C.KindDir(DiskGame::Kind::Image), ModelImages::Relative(C),
-             ExportWriters::ImageExtension(ExportWriters::ImageFormatSetting()) };
+    ExportWriters::ModelTextures T{ C.KindDir(DiskGame::Kind::Image), ModelImages::Relative(C),
+                                    ExportWriters::ImageExtension(ExportWriters::ImageFormatSetting()) };
+    T.PerMaterial = ModelImages::PerMaterial(C);
+    return T;
 }
 
 bool ZonekitZone::Open(std::string& Error)

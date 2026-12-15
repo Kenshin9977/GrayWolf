@@ -909,7 +909,19 @@ namespace
         if (const auto F = OptString(Args, "audio_format"); !F.empty()) Cmd.insert(Cmd.end(), { "--audio-format", Csv({ F }, &AudioFormats, "audio_format") });
         if (OptBool(Args, "material_gdt", false)) Cmd.insert(Cmd.end(), { "--material-gdt", "on" });
         if (OptBool(Args, "split_maps", false)) Cmd.insert(Cmd.end(), { "--split-maps", "on" });
-        Cmd.insert(Cmd.end(), { "--model-images", OptBool(Args, "model_images", true) ? "on" : "off" });
+        {
+            // true/false, or "on", "off", "material" (each material's textures in their own folder)
+            std::string Mi = "on";
+            if (Args.contains("model_images") && Args["model_images"].is_boolean()) Mi = Args["model_images"].get<bool>() ? "on" : "off";
+            else if (const auto S = Lower(OptString(Args, "model_images")); !S.empty())
+            {
+                static const std::vector<std::string> Modes = { "on", "off", "material" };
+                Mi = Csv({ S }, &Modes, "model_images");
+            }
+            Cmd.insert(Cmd.end(), { "--model-images", Mi });
+        }
+        if (Args.contains("image_lists") && Args["image_lists"].is_boolean())
+            Cmd.insert(Cmd.end(), { "--image-lists", Args["image_lists"].get<bool>() ? "on" : "off" });
         if (OptBool(Args, "sound_aliases", false)) Cmd.insert(Cmd.end(), { "--sound-aliases", "on" });
         if (OptBool(Args, "map_radiant", false)) Cmd.insert(Cmd.end(), { "--map-radiant", "on" });
         if (OptBool(Args, "decompile", false)) Cmd.push_back("--decompile");
@@ -1020,7 +1032,7 @@ namespace
 
     // the graywolf_export argument a setting or a kind's format is given by, when it takes one
     const std::map<std::string, std::string> kExportArgument = {
-        { "material_gdt", "material_gdt" }, { "split_maps", "split_maps" }, { "model_images", "model_images" },
+        { "material_gdt", "material_gdt" }, { "split_maps", "split_maps" }, { "model_images", "model_images" }, { "exportimgnames", "image_lists" },
         { "sound_aliases", "sound_aliases" }, { "map_radiant", "map_radiant" }, { "decompile", "decompile" }, { "char_heads", "with_heads" },
         { "model", "model_format" }, { "anim", "anim_format" }, { "image", "image_format" }, { "sound", "audio_format" } };
 
@@ -1533,7 +1545,10 @@ namespace
             "xanim_bin (Black Ops III mod tools) needs xanim_rig: the model (.xmodel_bin, .xmodel_export) the anims' GDT entries "
             "name, on whose skeleton every frame is posed. Black Ops III mod tools: material_gdt (material/image GDT entries), sound_aliases (alias CSV beside the audio), map_radiant (a map's "
             ".map). decompile: scripts decompiled (kind script). with_heads: each character's body also joined with its head "
-            "(models/<body>+<head>/, one skeleton). What the assets need from other zones (textures, rigs) is pulled "
+            "(models/<body>+<head>/, one skeleton). model_images: each model's textures also linked into models/<model>/images/ "
+            "(true or \"on\", the default), into one folder per material, models/<model>/images/<material>/ (\"material\"), or not "
+            "(false or \"off\"); the images themselves stay in <out>/<game>/images/. image_lists: each model material's "
+            "<material>_images.txt (texture role and file), unset = the saved setting. What the assets need from other zones (textures, rigs) is pulled "
             "too. A whole level takes minutes: wait=false returns a job id at once, followed with graywolf_export_status (a "
             "client taking MCP tasks can run it as a task instead). One export runs at a time. Games whose full-size images are on "
             "their CDN (graywolf_game_info: cdn_images): downloaded as the cdn_images setting says; when it is ask, the user is "
@@ -1545,7 +1560,8 @@ namespace
                 "model_format": )" + OptArr + R"(, "anim_format": )" + OptArr + R"(, "xanim_rig": )" + OptStr + R"(,
                 "image_format": )" + OptStr + R"(, "audio_format": )" + OptStr + R"(,
                 "material_gdt": {"type": "boolean", "default": false}, "split_maps": {"type": "boolean", "default": false},
-                "model_images": {"type": "boolean", "default": true},
+                "model_images": {"type": ["boolean", "string"], "enum": [true, false, "on", "off", "material"], "default": true},
+                "image_lists": {"type": ["boolean", "null"], "default": null},
                 "sound_aliases": {"type": "boolean", "default": false},
                 "map_radiant": {"type": "boolean", "default": false}, "decompile": {"type": "boolean", "default": false},
                 "with_heads": {"type": "boolean", "default": true},

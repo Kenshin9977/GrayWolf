@@ -311,6 +311,16 @@ namespace
         { 0x6001F931, "occlusionMap" }
     };
 
+}
+
+const char* LiveExport::SemanticName(uint32_t Semantic)
+{
+    const auto It = SemanticHashes.find(Semantic);
+    return It == SemanticHashes.end() ? nullptr : It->second.c_str();
+}
+
+namespace
+{
     // Images already written, keyed by file name, so a texture shared by several models is decoded
     // and encoded once and copied afterwards (only while "skipprevimg" is on)
     std::mutex ExportedImageMutex;
@@ -376,29 +386,15 @@ namespace
         return Result;
     }
 
-    void ExportMaterialImageNames(const XMaterial_t& Material, const std::string& ExportPath)
+    // Greyhound's <material>_settings.txt (exportimgnames): the material's constants, where its reader
+    // gives them; its <material>_images.txt is the run's (ModelImages::LinkForRun, from the sidecar)
+    void ExportMaterialSettings(const XMaterial_t& Material, const std::string& ExportPath)
     {
         try
         {
-            auto ImageNamesPath = (std::filesystem::path(ExportPath) / (Material.MaterialName + "_images.txt")).string();
-
-            std::ofstream ImageNames(ImageNamesPath);
-            ImageNames << "semantic,image_name\n";
-            for (auto& Image : Material.Images)
-            {
-                if (SemanticHashes.find(Image.SemanticHash) != SemanticHashes.end())
-                {
-                    ImageNames << std::format("{},{}\n", SemanticHashes[Image.SemanticHash].c_str(), Image.ImageName.c_str());
-                }
-                else
-                {
-                    ImageNames << std::format("unk_semantic_0x{:X},{}\n", Image.SemanticHash, Image.ImageName.c_str());
-                }
-            }
-
             if (Material.Settings.size() > 0)
             {
-                auto SettingsPath = (std::filesystem::path(ExportPath) / (Material.MaterialName + "_settings.txt")).string();
+                auto SettingsPath = (std::filesystem::path(ExportPath) / (ModelImages::MaterialFolder(Material.MaterialName) + "_settings.txt")).string();
 
                 std::ofstream Settings(SettingsPath);
 
@@ -873,11 +869,11 @@ namespace
     // model files refer to them
     void PrepareTextures(XModel_t& GenericModel, const std::string& ExportPath, const std::string& ImagesPath,
                          const std::string& ImageRelativePath, const std::string& ImageExtension, const LiveExport::ImageTaker* TakeImages,
-                         const LiveExport::MaterialFiller* FillMaterials);
+                         const LiveExport::MaterialFiller* FillMaterials, bool MaterialFolders);
 }
 
 ExportGameResult LiveExport::ExportModel(const CoDModel_t* Model, const std::string& ExportPath, const std::string& ImagesPath, const std::string& ImageRelativePath, const std::string& ImageExtension,
-                                             const ImageTaker* TakeImages, const MaterialFiller* FillMaterials)
+                                             const ImageTaker* TakeImages, const MaterialFiller* FillMaterials, bool MaterialFolders)
 {
     auto& Times = ExportWriters::Times();
     auto Mark = std::chrono::steady_clock::now();
@@ -888,7 +884,7 @@ ExportGameResult LiveExport::ExportModel(const CoDModel_t* Model, const std::str
     };
     std::unique_ptr<XModel_t> GenericModel = ReadModel(Model);
     Lap(Times.ModelReadUs);
-    if (GenericModel != nullptr) PrepareTextures(*GenericModel, ExportPath, ImagesPath, ImageRelativePath, ImageExtension, TakeImages, FillMaterials);
+    if (GenericModel != nullptr) PrepareTextures(*GenericModel, ExportPath, ImagesPath, ImageRelativePath, ImageExtension, TakeImages, FillMaterials, MaterialFolders);
     Lap(Times.ModelTexturesUs);
     // the translation and the files' hand-over (to the pool, or written here without one)
     const struct Translated
@@ -970,7 +966,7 @@ ExportGameResult LiveExport::ExportModel(const CoDModel_t* Model, const std::str
 ExportGameResult LiveExport::ExportCompositeModel(const std::string& Name, const std::vector<CoDModel_t>& Parts, const std::string& ExportPath,
                                                   const std::string& ImagesPath, const std::string& ImageRelativePath,
                                                   const std::string& ImageExtension, const ImageTaker* TakeImages, size_t* PartsRead,
-                                                  const MaterialFiller* FillMaterials, bool Rebind)
+                                                  const MaterialFiller* FillMaterials, bool Rebind, bool MaterialFolders)
 {
     // each part's largest LOD, its bones joined by name (a bone of two parts is one bone: the part's
     // own skeleton is the composite's, its rig on the same tags), its materials by name
@@ -985,7 +981,7 @@ ExportGameResult LiveExport::ExportCompositeModel(const std::string& Name, const
         const bool Last = &Part == &Parts.back();
         std::unique_ptr<XModel_t> Generic = ReadModel(&Part);
         if (Generic == nullptr) continue;
-        PrepareTextures(*Generic, ExportPath, ImagesPath, ImageRelativePath, ImageExtension, TakeImages, FillMaterials);
+        PrepareTextures(*Generic, ExportPath, ImagesPath, ImageRelativePath, ImageExtension, TakeImages, FillMaterials, MaterialFolders);
         const int32_t Lod = CoDXModelTranslator::CalculateBiggestLodIndex(Generic);
         if (Lod < 0) continue;
         const auto Mesh = CoDXModelTranslator::TranslateXModel(Generic, (uint32_t)Lod);
@@ -1024,14 +1020,13 @@ namespace
 {
 void PrepareTextures(XModel_t& GenericModel, const std::string& ExportPath, const std::string& ImagesPath,
                      const std::string& ImageRelativePath, const std::string& ImageExtension, const LiveExport::ImageTaker* TakeImages,
-                     const LiveExport::MaterialFiller* FillMaterials)
+                     const LiveExport::MaterialFiller* FillMaterials, bool MaterialFolders)
 {
     XModel_t* const Generic = &GenericModel;
     auto ImageFormatType = ImageFormat::Standard_PNG;
     auto ImageSetting = SettingsManager::GetSetting("exportimg", "PNG");
     auto ExportImages = SettingsManager::GetSetting("exportmodelimg") == "true";
     auto ExportImageNames = SettingsManager::GetSetting("exportimgnames") == "true";
-    auto ExportMaterialFolders = SettingsManager::GetSetting("mdlmtlfolders") == "true" && TakeImages == nullptr;
 
     if (ExportImages)
     {
@@ -1057,19 +1052,12 @@ void PrepareTextures(XModel_t& GenericModel, const std::string& ExportPath, cons
             for (auto& Material : LOD.Materials)
             {
                 if (FillMaterials != nullptr && Material.Images.empty()) (*FillMaterials)(Material);
-                auto CompleteImagesPath = ImagesPath;
-                auto CompleteImageRelativePath = ImageRelativePath;
-
-                if (ExportMaterialFolders && ExportImages)
-                {
-                    CompleteImagesPath = (std::filesystem::path(ImagesPath) / Material.MaterialName).string();
-                    CompleteImageRelativePath = (std::filesystem::path(ImageRelativePath) / Material.MaterialName).string() + "\\\\";
-                    ExportWriters::MakeDirs(CompleteImagesPath);
-                }
+                // the images written flat (each once), named below the material's folder with model_images=material
+                const std::string CompleteImageRelativePath = ModelImages::MaterialRelative(ImageRelativePath, MaterialFolders, Material.MaterialName);
 
                 if (ExportImageNames)
                 {
-                    ExportMaterialImageNames(Material, ExportPath);
+                    ExportMaterialSettings(Material, ExportPath);
                 }
                 if (ExportImages && TakeImages != nullptr)
                 {
@@ -1079,7 +1067,7 @@ void PrepareTextures(XModel_t& GenericModel, const std::string& ExportPath, cons
                 }
                 else if (ExportImages)
                 {
-                    ExportMaterialImages(Material, CompleteImagesPath, ImageExtension, ImageFormatType);
+                    ExportMaterialImages(Material, ImagesPath, ImageExtension, ImageFormatType);
                 }
 
                 for (auto& Image : Material.Images)

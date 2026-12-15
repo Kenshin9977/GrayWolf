@@ -100,6 +100,12 @@ void ApplyExportOverrides(const CliOptions& Options)
     if (Options.Lods)                 SettingsManager::SetRunSetting("exportalllods", "true");
     if (Options.KeepImages)           SettingsManager::SetRunSetting("keep_previous_images", "true");
     if (Options.CdnImages)            SettingsManager::SetRunSetting("cdn_images", "on");
+    if (!Options.ImageLists.empty())
+    {
+        std::string V = Options.ImageLists;
+        std::transform(V.begin(), V.end(), V.begin(), [](unsigned char C) { return (char)std::tolower(C); });
+        SettingsManager::SetRunSetting("exportimgnames", V == "on" ? "true" : "false");
+    }
     if (!Options.Unit.empty())        SettingsManager::SetRunSetting("unit", Options.Unit);
     if (!Options.XAnimRig.empty())
     {

@@ -1271,11 +1271,12 @@ namespace
                 Materials::Source Src;
                 Src.Name = Wm.MaterialName;
                 Src.Techset = B.Images[Mi].Techset;
+                const std::string Folder = ModelImages::MaterialRelative(Relative, MaterialFolders, Wm.MaterialName);
                 for (const auto& [Role, Path] : B.Images[Mi].Images)
                 {
                     std::string Escaped;
                     for (char Ch : ImageName(Path, Textures)) Escaped += Ch == '/' ? std::string("\\\\") : std::string(1, Ch);
-                    const std::string File = Relative + Escaped + Ext;
+                    const std::string File = Folder + Escaped + Ext;
                     if (Role == Materials::Role::Albedo && Wm.DiffuseMapName.empty()) Wm.DiffuseMapName = File;
                     if (Role == Materials::Role::Normal && Wm.NormalMapName.empty()) Wm.NormalMapName = File;
                     if (Role == Materials::Role::Specular && Wm.SpecularMapName.empty()) Wm.SpecularMapName = File;
@@ -1389,6 +1390,7 @@ namespace
             const std::string ImagesDir = C.KindDir(Kind::Image);
             std::map<std::string, std::string> Textures;   // install path -> image name
             const std::string Relative = ModelImages::Relative(C);
+            MaterialFolders = ModelImages::PerMaterial(C);
             for (size_t N = 0; N < List.size(); N++)
             {
                 const auto& A = List[N];
@@ -1738,6 +1740,7 @@ namespace
         int Archive = 0;
         std::string Lang;   // the language setting: the strings' LANG_ line
         std::string ZoneName;
+        bool MaterialFolders = false;   // model_images=material: a material's textures below its folder (ExportModels)
         std::map<std::string, size_t> Counters;
         std::map<std::string, std::pair<MaterialFile, std::string>> MaterialCache;
         bool NormalsRead = false;
