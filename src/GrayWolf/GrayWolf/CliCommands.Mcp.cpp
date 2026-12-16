@@ -6,6 +6,7 @@
 #include "CdnObjects.h"
 #include "CliCommands.h"
 #include "CliOptions.h"
+#include "GameInstalls.h"
 #include "MaterialDescription.h"
 #include "McpServer.h"
 #include "PackedZones.h"
@@ -319,7 +320,8 @@ namespace
         const std::string Path = OptString(Args, "install"), Game = OptString(Args, "game");
         const std::wstring Want = Norm(Path);
         for (const auto& I : Installs(Cancel))
-            if (Norm(I.Path) == Want && (Game.empty() || Game == I.Game)) return I;
+            if (Norm(I.Path) == Want && (Game.empty() || Game == I.Game || (Lower(Game) == GameInstalls::WarzoneId && I.Game == GameInstalls::WarzoneDiskId)))
+                return I;
         throw ToolError(Path + " is not an install graywolf_list_installs reports" + (Game.empty() ? "" : " for game " + Game) +
                         ": use one of its paths");
     }
@@ -847,9 +849,13 @@ namespace
             std::stringstream SS(L);
             std::string Part;
             while (std::getline(SS, Part, '\t')) F.push_back(Part);
-            F.resize(5);
+            F.resize(6);
             Rows.push_back({ { "kind", F[0] }, { "name", F[1] }, { "zone", F[2] }, { "zone_bytes", ToInt(F[3]) } });
             if (!F[4].empty()) Rows.back()["display_name"] = F[4];
+            // a zone only the game's CDN holds (downloaded when exported); name_cut: the name is the
+            // model's first characters and a '*', as the zone's name cut it (export's assets take it)
+            if (F[5].starts_with("cdn")) Rows.back()["on_cdn"] = true;
+            if (F[5] == "cdn_cut") Rows.back()["name_cut"] = true;
         }
         Json Out = Page(Rows, OptInt(Args, "offset", 0), OptInt(Args, "limit", 100));
         Out["game"] = I.Game;
@@ -1043,7 +1049,9 @@ namespace
         Json Games = Json::array();
         for (Json G : GamesInfo(C.Cancel))
         {
-            if (!Want.empty() && G.value("id", "") != Want) continue;
+            // a game by its id or an alias (warzone: the game holding it this season)
+            if (!Want.empty() && G.value("id", "") != Want && !(G.contains("aliases") && std::find(G["aliases"].begin(), G["aliases"].end(), Json(Lower(Want))) != G["aliases"].end()))
+                continue;
             if (Want.empty())
             {
                 // the list: each game in brief, graywolf_game_info with its id for the rest
@@ -1051,6 +1059,7 @@ namespace
                 for (const auto& K : G["kinds"])
                     if (!K.value("research", false)) Kinds.push_back(K["kind"]);
                 Games.push_back({ { "id", G["id"] }, { "title", G["title"] }, { "kinds", Kinds }, { "cdn_images", G["cdn_images"] } });
+                if (G.contains("also")) Games.back()["also"] = G["also"];
                 continue;
             }
             for (auto& K : G["kinds"])
@@ -1522,7 +1531,9 @@ namespace
             "Which zones of an install define assets, from GrayWolf's install index (built on first use: can take minutes for a "
             "large install, then kept). names: whole asset names, any case; contains: substrings of names. kinds: model, anim, "
             "image, sound, ... Each row: kind, name, zone, the zone's size in bytes; the smallest zone first for each asset (the "
-            "quickest to export it from). Names not found are listed.",
+            "quickest to export it from). Names not found are listed. on_cdn: a model of a zone only the game's CDN holds (Modern "
+            "Warfare 4's Warzone cosmetics), as the zone's name tells it, downloaded when exported if CDN downloads are allowed; "
+            "name_cut: the zone's name cut the model's, the name is its first characters and a '*' (export's assets take it as is).",
             Schema(R"({"type": "object", "required": ["install"], "properties": {"install": {"type": "string"}, "names": )" + OptArr +
                    R"(, "contains": )" + OptArr + R"(, "kinds": )" + OptArr + R"(, "game": )" + OptStr + ", " + PageProps + "}}"),
             Schema(R"({"type": "object", "properties": {"game": {"type": "string"}, "assets": {"type": "integer"},

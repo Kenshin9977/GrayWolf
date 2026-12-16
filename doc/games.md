@@ -36,6 +36,11 @@ last four only when named; the [data dumps](data-dumps.md) too).
 
 `_sp` / `sp` ids are the campaigns.
 
+**Warzone** has no install of its own: it is part of the Call of Duty HQ install, its content
+under the current season's game, today Modern Warfare 4 (`cod26`, its `wz26_tr*` packages; Black
+Ops 7's `cod25` the season before). GrayWolf lists that game as **Modern Warfare 4 / Warzone**, and
+`--game warzone` reads with it (`mw4` today).
+
 **Modern Warfare 2 Campaign Remastered** (2020, Battle.net only) is read from the game's storage:
 `disk-export --game mw2cr casc:<zone>.ff --install "<Call of Duty Modern Warfare 2 Campaign
 Remastered>"`, or the Load Game panel. Its images and sounds come from the storage's `imagefile`
@@ -67,7 +72,12 @@ zone list, `cdn` in `level-names`, `on_cdn` over [MCP](mcp.md)) and downloaded w
 full-size images are: with `--cdn-images`, the setting `cdn_images=on`, or the GUI's answer
 ([Full-size images from the game's CDN](updates-and-network.md#full-size-images-from-the-games-cdn)).
 Without it the export says the zone needs a download (`zones_not_downloaded`). They are not in the
-install index (indexing them would download about 2 GB), so `disk-where` does not find their models.
+install index (indexing them would download about 2 GB), but each zone is named after the model it
+holds (`mp_av_sat_vm_pi_atlas_stock_tr` holds `sat_vm_pi_atlas_stock`): the Load Game panel's asset
+search, `disk-where` (a sixth column `cdn`) and `graywolf_find_assets` (`on_cdn`) find them by that
+name, and exporting one downloads its zone as above. The game cuts a zone's name at 57 characters:
+when no other model completes it, the name found is the model's first characters and a `*`
+(`cdn_cut`, `name_cut` over MCP), which `--assets model:<name>*` takes as it is.
 A Warzone zone carried over from an earlier game often keeps its mesh on the CDN too: export it with
 the CDN on. The HQ root's `cod26_shared_tr.xpak` is not read yet.
 

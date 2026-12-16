@@ -92,12 +92,13 @@ private:
     void DrawLanguages();
     void DrawLastRun();
     // The index and its rows for search: kept by ReadZoneCounts, under Mutex
-    void KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix);
+    // (with what the zones only the game's CDN hold define, ZoneIndex::OnCdn)
+    void KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vector<DiskGame::CdnAsset> Cdn = {});
     // The search's rows for the query and kinds now, rebuilt when either changes
     void Search();
     // Worker: one asset exported alone to the preview folder (PreviewWanted)
     void DoPreview();
-    void StartPreview(const DiskGame::AssetId& A);
+    void StartPreview(const DiskGame::AssetId& A, const std::string& Zone = {});
     // The export of what the tab shown picks, on the worker
     void StartExport();
     // The picked game's zone list (read when missing), shared by both tabs.
@@ -202,8 +203,23 @@ private:
     // with its name in lower case for the search, under Mutex
     struct AssetRows
     {
-        std::vector<std::pair<uint32_t, uint32_t>> Rows;   // (zone, its index in ZoneIndex::Defined(zone))
+        // (zone, its index in ZoneIndex::Defined(zone)), or (OnCdn, its index in Cdn)
+        std::vector<std::pair<uint32_t, uint32_t>> Rows;
         std::vector<std::string> Lower;
+        // the assets of the zones only the game's CDN holds (ZoneIndex::OnCdn), after the index's
+        static constexpr uint32_t OnCdn = 0xFFFFFFFFu;
+        std::vector<DiskGame::CdnAsset> Cdn;
+        const DiskGame::CdnAsset* CdnOf(uint32_t R) const { return Rows[R].first == OnCdn ? &Cdn[Rows[R].second] : nullptr; }
+        const DiskGame::AssetId& Id(const DiskGame::ZoneIndex& Ix, uint32_t R) const
+        {
+            const auto [Z, I] = Rows[R];
+            return Z == OnCdn ? Cdn[I].Id : Ix.Defined(Z)[I];
+        }
+        const std::string& Zone(const DiskGame::ZoneIndex& Ix, uint32_t R) const
+        {
+            const auto [Z, I] = Rows[R];
+            return Z == OnCdn ? Cdn[I].Zone : Ix.Zones()[Z];
+        }
     };
     std::shared_ptr<const DiskGame::ZoneIndex> DiskIndex;
     std::shared_ptr<const AssetRows> DiskAssets;
@@ -233,7 +249,7 @@ private:
         bool Has(uint32_t R) const { return R < On.size() && On[R] != 0; }
         bool empty() const { return Count == 0; }
         size_t size() const { return Count; }
-        const DiskGame::AssetId& Asset(uint32_t R) const { return Ix->Defined(Rows->Rows[R].first)[Rows->Rows[R].second]; }
+        const DiskGame::AssetId& Asset(uint32_t R) const { return Rows->Id(*Ix, R); }
         void Set(uint32_t R, bool Pick);
         void Clear();
         // onto other rows (an index rebuilt): the same assets picked in them
@@ -255,6 +271,7 @@ private:
     std::set<DiskGame::Kind> ExportKinds;
     // the preview: what to export, and the folder and file name handed to the shell once written
     DiskGame::AssetId PreviewWanted;
+    std::string PreviewZone;   // its zone when the index does not hold it (a zone only the game's CDN holds)
     std::string PreviewDir, PreviewName;
     std::atomic<bool> PreviewReady{false};
     // the last export's result, for the banners above the bar (under Mutex)

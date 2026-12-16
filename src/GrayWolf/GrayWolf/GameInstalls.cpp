@@ -270,7 +270,8 @@ namespace GameInstalls
                 {
                     if (!fs::is_directory(Dir / P.Folder, Ec)) continue;
                     Install G = I;
-                    G.Display = G.Label = P.Display;
+                    // (Warzone in the folder of the season's game: WarzoneDiskId)
+                    G.Display = G.Label = std::string(P.Display) + (std::string(P.DiskId) == WarzoneDiskId ? " / Warzone" : "");
                     G.Year = P.Year;
                     G.DiskId = P.DiskId;
                     Found.push_back(std::move(G));
@@ -315,8 +316,10 @@ namespace GameInstalls
                     if (const Title* T = ByMarker(E.path())) Add(E.path(), *T, "folder");
         }
 
+        // a year's campaign after its game ("Modern Warfare 4 / Warzone" sorts after its "(campaign)" by name)
         std::stable_sort(Found.begin(), Found.end(), [](const Install& A, const Install& B) {
-            return A.Year != B.Year ? A.Year < B.Year : A.Display < B.Display;
+            const bool Ca = A.Display.ends_with("(campaign)"), Cb = B.Display.ends_with("(campaign)");
+            return A.Year != B.Year ? A.Year < B.Year : Ca != Cb ? Cb : A.Display < B.Display;
         });
         // two installs of one game: tell them apart by drive and folder
         for (auto& I : Found)

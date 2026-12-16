@@ -27,7 +27,7 @@ INSTANCES = {"fast": "geometry_nodes"}.get(PROPS, PROPS)
 # the map's baked light shown as each material's emission (the material's colour times the light),
 # the sun lamp (SUN) adding its direct light and shadows on top:
 # - Black Ops III (map_lighting): the world's BakedLight colour attribute and the models' baked_*
-#   properties, scaled by BAKED_LIGHT_SCALE (by default 1 / the world's median light);
+#   properties, exposed as EXPOSURE says (below: by default as the game's camera would there);
 # - Black Ops II (lightmaps): every world surface's lightmap UV ("Lightmap" UV map) and lightmap
 #   (the attribute graywolf_lightmap, its index + 1, 0 none), lit as the game decodes it (ambient +
 #   highlight * max(dot(direction, N), 0)) times LIGHTMAP_EXPOSURE.
@@ -36,6 +36,20 @@ BAKED_LIGHT = globals().get("BAKED_LIGHT", True)
 if "--baked-light" in _ARGS[:-1]:
     BAKED_LIGHT = _ARGS[_ARGS.index("--baked-light") + 1] not in ("off", "0", "false")
 LIGHTMAP_EXPOSURE = float(globals().get("LIGHTMAP_EXPOSURE", 1.0))
+# how Black Ops III's baked light is exposed (or -- ... --exposure local|median|off):
+# - "local": each place as the game's camera would expose it there, the key
+#   A = clamp(2^evcmp * L, 0.18 * 2^(evmin - 3), 0.18 * 2^(evmax - 3)) from the probes' exposure L at
+#   the vertex (_PROBE_EXPOSURE; a model's at its centre) and the EV values of the map's lighting
+#   state, overridden by the volume_exposure boxes holding it (those of bank EXPOSURE_BANK), shown
+#   as 0.18 * light / A. An approximation of the game: no frame metering (its +-1 EV), no adaptation
+#   over time, no dynamic lights; a map exported before GrayWolf wrote L falls back to "median";
+# - "median": the light divided by the world's median (one exposure for the whole map);
+# - "off": the light as stored (the game's scale, very dark or very bright).
+# BAKED_LIGHT_SCALE, when set, multiplies the result (median: replaces the median's scale).
+EXPOSURE = globals().get("EXPOSURE", "local")
+if "--exposure" in _ARGS[:-1]:
+    EXPOSURE = _ARGS[_ARGS.index("--exposure") + 1]
+EXPOSURE_BANK = int(globals().get("EXPOSURE_BANK", 1))
 # the sun lamp's strength (W/m2) and colour (SUN_COLOR, linear RGB, written when not white), when the
 # map gives its sun (SUN): its direct light and shadows, which the baked light leaves out. 0: no sun lamp
 SUN_STRENGTH = float(globals().get("SUN_STRENGTH", 3.0))
@@ -87,6 +101,46 @@ nodes = DOC.get("nodes", [])
 # map_lighting: what the scene's extras say of its baked light (none: the map has none)
 BAKED = (DOC.get("scenes") or [{}])[DOC.get("scene", 0)].get("extras", {}).get("baked_light")
 BAKED_FACES = ("baked_px", "baked_nx", "baked_py", "baked_ny", "baked_pz", "baked_nz")
+if EXPOSURE not in ("local", "median", "off"):
+    print("GrayWolf: EXPOSURE = %r unknown, \"local\" used" % EXPOSURE)
+    EXPOSURE = "local"
+if EXPOSURE == "local" and BAKED and not BAKED.get("exposure"):
+    print("GrayWolf: the map's export holds no exposure data (exported before GrayWolf wrote it): EXPOSURE \"median\" used")
+    EXPOSURE = "median"
+LOCAL_EXPOSURE = bool(BAKED) and EXPOSURE == "local"
+
+
+def exposure_volume_weight(v, P):
+    """how much a volume_exposure box holds the points P (game units): 1 inside, 0 outside, ramping
+    over its blend_mins / blend_maxs inside each side (a plane's along its normal's main axis)"""
+    D = P - np.asarray(v.get("origin", (0, 0, 0)), np.float32)
+    w = np.ones(len(P), np.float32)
+    for pl in v.get("planes", []):
+        n = np.asarray(pl[:3], np.float32)
+        inside = np.float32(pl[3]) - D @ n
+        axis = int(np.argmax(np.abs(n)))
+        side = v.get("blend_mins") if n[axis] < 0 else v.get("blend_maxs")   # the box's low or high side
+        blend = float((side or (0, 0, 0))[axis] or 0)
+        w *= np.clip(inside / blend, 0.0, 1.0) if blend > 0 else (inside >= 0)
+    return w
+
+
+def exposure_scale(L, P):
+    """0.18 / the game's exposure key at the points P (game units) whose probe exposure is L"""
+    E = BAKED["exposure"]
+    L = np.asarray(L, np.float32)
+    P = np.asarray(P, np.float32).reshape(-1, 3)
+    ev = {k: np.full(len(L), float(E.get(k) or 0.0), np.float32) for k in ("evcmp", "evmin", "evmax")}
+    vols = [v for v in E.get("volumes", []) if EXPOSURE_BANK in v.get("banks", [])]
+    for v in sorted(vols, key=lambda v: v.get("priority") or 0):   # the highest priority last
+        w = exposure_volume_weight(v, P)
+        if not w.any():
+            continue
+        for k in ev:
+            if v.get(k) is not None:
+                ev[k] += (np.float32(v[k]) - ev[k]) * w
+    key = np.clip(L * np.exp2(ev["evcmp"]), 0.18 * np.exp2(ev["evmin"] - 3), 0.18 * np.exp2(ev["evmax"] - 3))
+    return (0.18 / np.maximum(key, 1e-12)).astype(np.float32)
 root = next((n for n in nodes if "children" in n and n.get("name") == "cod_to_gltf"), None)
 Y_UP_TO_Z_UP = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
 TO_BLENDER = Y_UP_TO_Z_UP @ (gl_matrix(root["matrix"]) if root and "matrix" in root else Matrix.Identity(4))
@@ -208,7 +262,10 @@ def gather(index):
         # a layered material's blend weights (G the second layer's, B the third's, A the fourth's)
         wts.append(accessor(a["_LAYER_WEIGHTS"]) if "_LAYER_WEIGHTS" in a else np.full((len(P), 4), 255, np.uint8))
         # the level's baked light (map_lighting), linear RGB
-        lgt.append(accessor(a["_BAKED_LIGHT"]) if "_BAKED_LIGHT" in a else np.zeros((len(P), 3), np.float32))
+        light = accessor(a["_BAKED_LIGHT"]) if "_BAKED_LIGHT" in a else np.zeros((len(P), 3), np.float32)
+        if LOCAL_EXPOSURE and "_PROBE_EXPOSURE" in a:   # exposed as the game would there (EXPOSURE)
+            light = light * exposure_scale(accessor(a["_PROBE_EXPOSURE"]), P)[:, None]
+        lgt.append(light)
         # a baked lightmap's UV and its number + 1 (0: none)
         lit = "_LIGHTMAP_UV" in a and "lightmap" in p.get("extras", {})
         lmuv.append(accessor(a["_LIGHTMAP_UV"]) if lit else np.zeros((len(P), 2), np.float32))
@@ -358,7 +415,13 @@ GN_CUBES = {}    # their baked light (map_lighting), 18 floats each (zeros: none
 
 def cube_of(n):
     c = n.get("extras", {}).get("baked_light_cube")
-    return c if c and len(c) == 18 else None
+    if not c or len(c) != 18:
+        return None
+    e = n.get("extras", {}).get("baked_light_exposure")   # L, then where it was taken (game units)
+    if LOCAL_EXPOSURE and e and len(e) == 4:
+        s = float(exposure_scale([e[0]], [e[1:4]])[0])
+        c = [x * s for x in c]
+    return c
 
 
 def set_cube(ob, n):
@@ -740,12 +803,16 @@ def baked_light_group(scale):
 
 
 def wire_baked_light():
-    """Each material's emission: its base colour times the baked light (BAKED_LIGHT_SCALE: 1 / the
-    world's median light, by default), so the map shows the game's lighting without Blender's lights"""
-    lum = [g["lgt"] @ np.array([0.2126, 0.7152, 0.0722], np.float32) for g in WORLD_ARRAYS if len(g["lgt"])]
-    lum = np.concatenate(lum) if lum else np.zeros(0)
-    lum = lum[lum > 0]
-    scale = globals().get("BAKED_LIGHT_SCALE") or (1.0 / float(np.median(lum)) if len(lum) else 1.0)
+    """Each material's emission: its base colour times the baked light, exposed as EXPOSURE says
+    (local: already in the light; median: 1 / the world's median light; off: as stored) times
+    BAKED_LIGHT_SCALE, so the map shows the game's lighting without Blender's lights"""
+    if EXPOSURE == "median":
+        lum = [g["lgt"] @ np.array([0.2126, 0.7152, 0.0722], np.float32) for g in WORLD_ARRAYS if len(g["lgt"])]
+        lum = np.concatenate(lum) if lum else np.zeros(0)
+        lum = lum[lum > 0]
+        scale = globals().get("BAKED_LIGHT_SCALE") or (1.0 / float(np.median(lum)) if len(lum) else 1.0)
+    else:
+        scale = float(globals().get("BAKED_LIGHT_SCALE") or 1.0)
     group = baked_light_group(scale)
     wired = 0
     for mat in MATERIALS_BY_INDEX.values():
@@ -772,8 +839,8 @@ def wire_baked_light():
         if "Emission Strength" in bsdf.inputs:
             bsdf.inputs["Emission Strength"].default_value = 1.0
         wired += 1
-    print("GrayWolf: baked light (%s) shown as the emission of %d materials, scale %.4g (BAKED_LIGHT_SCALE)" % (
-        BAKED.get("source", "map_lighting"), wired, scale))
+    print("GrayWolf: baked light (%s) shown as the emission of %d materials, exposure %s, scale %.4g (BAKED_LIGHT_SCALE)" % (
+        BAKED.get("source", "map_lighting"), wired, EXPOSURE, scale))
 
 
 if BAKED and BAKED_LIGHT:

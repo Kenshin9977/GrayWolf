@@ -150,6 +150,9 @@ namespace BO7Family
         // are downloaded when exported, never to be indexed
         bool IndexedZones(const std::string& Install, const DiskGame::ExportOptions& Options, std::vector<std::string>& Names,
                           std::string& Error) const override;
+        // the model each of those zones is named after (mp_av_<model>_tr: Games/BO7/PackedZones.cpp)
+        std::vector<DiskGame::CdnAsset> AssetsOnCdn(const std::string& Install, const DiskGame::ExportOptions& Options,
+                                                    const std::set<std::string>& Models) const override;
         // a zone held in a package: the package's folder
         std::string InstallOfZone(const std::string& Zone) const override;
         // The zones the install holds in its packages (Spec::PackedPackages), named by the zones

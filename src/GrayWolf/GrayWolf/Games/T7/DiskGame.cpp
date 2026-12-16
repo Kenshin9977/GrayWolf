@@ -998,7 +998,7 @@ namespace
         // ---- the baked lighting (probe volumes and reflection probes), read when map_lighting asks
         Packages();
         Scene.Lighting = Bo3BakedLight::Read(Img, World, [this](uint64_t Address) { return Off(Address); }, HeldPackages,
-                                             fs::path(FastFilePath()).stem().string());
+                                             fs::path(FastFilePath()).stem().string(), Scene.MapEnts);
         // ---- the sun (its direct light, which the probes leave out): the import script's sun lamp
         Bo3BakedLight::Sun(Img, World, [this](uint64_t Address) { return Off(Address); }, Scene.Sky);
 
@@ -1111,11 +1111,11 @@ namespace
 
         // the anims' AI types, scenes, barriers, weapons and player bodies (Bo3AnimOwners.h)
         std::vector<std::string> AnimOwnerDocuments() const override { return Bo3AnimOwners::Documents(); }
-        // the char_heads setting (its zones' CharacterHeads), map_lighting (the maps' probe volumes, Bo3BakedLight;
-        // Hidden: the GUI always bakes, the command line's --map-lighting chooses)
+        // the char_heads setting (its zones' CharacterHeads), map_lighting and map_lighting_state (the maps' probe
+        // volumes, Bo3BakedLight; Hidden: the GUI always bakes state 0, the command line's --map-lighting chooses)
         const std::vector<DiskGame::Setting>& Settings() const override
         {
-            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::MapLighting };
+            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::MapLighting, DiskGame::MapLightingState };
             return Own;
         }
         void AnimOwners(const DiskGame::ExportOptions& Options, const std::vector<AnimZone>& Zones, ::AnimOwners::Book& Out) const override

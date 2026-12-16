@@ -153,7 +153,21 @@ namespace DiskGame
         std::string Name;
         bool operator<(const AssetId& O) const;
     };
+    // A selection's name may end in '*' (a CdnAsset whose name is cut short): every asset of its
+    // kind whose name starts with the rest, CutNameAtLeast characters or more (Context::Wants)
     using Selection = std::set<AssetId>;
+    inline constexpr size_t CutNameAtLeast = 40;
+
+    // An asset of a zone only the game's CDN holds, as the zone's name tells it (IDiskGame::AssetsOnCdn):
+    // Modern Warfare 4's Warzone cosmetics, mp_av_<model>_tr. Cut: the zone's name was cut short,
+    // Id's name is then the model's first characters and a '*'
+    struct CdnAsset
+    {
+        AssetId Id;
+        std::string Zone;     // as ListZones names it
+        uint64_t Bytes = 0;   // the zone's size, as the package's index says
+        bool Cut = false;
+    };
 
     // What an asset weighs, as the install index keeps it (ZoneIndex::Weights) for the size
     // estimate: Bytes what its zone holds of it, its data streamed from packages included when its
@@ -261,6 +275,11 @@ namespace DiskGame
     // On by default and Hidden: the GUI always bakes (a value an older graywolf.json saved is not
     // applied), off and raw are the command line's (--map-lighting)
     extern const Setting MapLighting;
+    // map_lighting_state: which of the level's lighting states the baked light is read from (Black
+    // Ops III: a lighting volume's four; most maps have data for 0 only, zm_factory for 0 and 1):
+    // 0-3, or all (one .glb per state with data, <map>_state<n> beside <map>). Hidden, as
+    // map_lighting: the command line's (--map-lighting-state)
+    extern const Setting MapLightingState;
     // map_content: everything, or the terrain alone (its meshes "terrain*" and their materials: a
     // quick look at a terrain, and the regress's terrain witnesses)
     extern const Setting MapContent;
@@ -719,6 +738,12 @@ namespace DiskGame
         // its 25 000 transient zones)
         virtual bool IndexedZones(const std::string& Install, const ExportOptions& Options,
                                   std::vector<std::string>& Names, std::string& Error) const;
+        // The assets of the listed zones only the game's CDN holds (never indexed: reading one
+        // downloads it), as their names tell, none opened (CdnAsset; ZoneIndex::OnCdn adds them to
+        // the index's). Models: the lower-case model names known otherwise (the index's), which
+        // complete a zone name cut short. None by default
+        virtual std::vector<CdnAsset> AssetsOnCdn(const std::string& Install, const ExportOptions& Options,
+                                                  const std::set<std::string>& Models) const;
         // Whether the install index may open several zones at once (ZoneIndex): what Open does
         // before a zone's session is safe on several threads (its decompression, its walk, its
         // ResolveZones once the index serializes it); a zonekit zone's session, handlers and
@@ -1024,6 +1049,10 @@ namespace DiskGame
         std::string Label(const AssetId& A, const std::string& Role = "name") const;
         std::string Shown(const AssetId& A) const;
         bool Labelled() const { return !Labels.empty(); }
+        // What the zones only the game's CDN hold define, as their names tell (IDiskGame::AssetsOnCdn,
+        // a name cut short completed from this index's models when only one fits), but those this
+        // index finds elsewhere; worked out once, kept with the index (not in its file)
+        const std::vector<CdnAsset>& OnCdn(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install) const;
         std::string File;                  // where it is kept
         bool Built = false;                // built by this call, not read from File
         // built now: what the string cipher's rebuild riding the build did (cipher_*, CipherHarvest)
@@ -1056,6 +1085,8 @@ namespace DiskGame
         std::map<std::pair<Kind, std::string>, std::vector<size_t>> SideWhere;
         std::map<std::pair<Kind, std::string>, std::map<std::string, std::string>> Labels;
         std::shared_ptr<std::mutex> Lock = std::make_shared<std::mutex>();   // Defined's reads of Ix
+        mutable std::shared_ptr<std::once_flag> CdnOnce = std::make_shared<std::once_flag>();
+        mutable std::vector<CdnAsset> Cdn;   // OnCdn's
     };
 
     // The display names of an install's levels ("zm_highrise" -> "Die Rise"), read from the

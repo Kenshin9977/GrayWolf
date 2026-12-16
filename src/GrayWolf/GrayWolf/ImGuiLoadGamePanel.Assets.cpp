@@ -58,7 +58,7 @@ namespace
 // Worker (the zone list's, an index build's, an export's): the index kept, one row per asset at
 // the first zone defining it, each name in lower case for the search, its display name after it
 // when the index has one ("sat_camo_prestige_183 (rosette)": a camo found by either)
-void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix)
+void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vector<DiskGame::CdnAsset> Cdn)
 {
     std::shared_ptr<const DiskGame::ZoneIndex> Shared(std::move(Ix));
     std::shared_ptr<AssetRows> Rows;
@@ -79,6 +79,13 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix)
                 Rows->Rows.emplace_back((uint32_t)Z, (uint32_t)I);
                 Rows->Lower.push_back(Lower(Labelled ? Shared->Shown(Defined[I]) : Defined[I].Name));
             }
+        }
+        // then the models of the zones only the game's CDN holds, as their names tell
+        Rows->Cdn = std::move(Cdn);
+        for (uint32_t C = 0; C < (uint32_t)Rows->Cdn.size(); C++)
+        {
+            Rows->Rows.emplace_back(AssetRows::OnCdn, C);
+            Rows->Lower.push_back(Lower(Rows->Cdn[C].Id.Name));
         }
         Day = FileDay(Shared->File);
     }
@@ -163,20 +170,21 @@ void LoadGamePanel::Search()
     for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size(); R++)
     {
         if (!Query.empty() && Rows->Lower[R].find(Query) == std::string::npos) continue;
-        const auto [Z, I] = Rows->Rows[R];
-        const DiskGame::AssetId& A = Ix->Defined(Z)[I];
+        const uint32_t Z = Rows->Rows[R].first;
+        const DiskGame::AssetId& A = Rows->Id(*Ix, R);
         if (AssetPickedOnly && !AssetPicks.Has(R)) continue;
         AssetHitKinds[A.K]++;
         if (AssetKindsOff.count(A.K)) continue;
         AssetHitsTotal++;
         AssetMatches.push_back(R);
-        if (!ZoneSeen[Z]) { ZoneSeen[Z] = 1; AssetHitZones++; }
+        if (Z == AssetRows::OnCdn) AssetHitZones++;   // a zone of its own each
+        else if (!ZoneSeen[Z]) { ZoneSeen[Z] = 1; AssetHitZones++; }
         if (AssetHits.size() < ShownAtMost) AssetHits.push_back(R);
     }
     // by kind (models first, as DiskGame::Kinds orders them), then by name
     std::sort(AssetHits.begin(), AssetHits.end(), [&](uint32_t A, uint32_t B) {
-        const DiskGame::Kind Ka = Ix->Defined(Rows->Rows[A].first)[Rows->Rows[A].second].K;
-        const DiskGame::Kind Kb = Ix->Defined(Rows->Rows[B].first)[Rows->Rows[B].second].K;
+        const DiskGame::Kind Ka = Rows->Id(*Ix, A).K;
+        const DiskGame::Kind Kb = Rows->Id(*Ix, B).K;
         if (Ka != Kb) return Ka < Kb;
         return Rows->Lower[A] < Rows->Lower[B];
     });
@@ -352,8 +360,8 @@ void LoadGamePanel::DrawAssetTab()
                     for (int Row = Clipper.DisplayStart; Row < Clipper.DisplayEnd; Row++)
                     {
                         const uint32_t R = AssetHits[Row];
-                        const auto [Z, I] = Rows->Rows[R];
-                        const DiskGame::AssetId& A = Ix->Defined(Z)[I];
+                        const DiskGame::AssetId& A = Rows->Id(*Ix, R);
+                        const DiskGame::CdnAsset* Cdn = Rows->CdnOf(R);
                         ImGui::PushID((int)R);
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);
@@ -361,17 +369,23 @@ void LoadGamePanel::DrawAssetTab()
                         PickList::Item(Row);
                         ImGui::Checkbox("##pick", &Picked);   // the scope applies it
                         ImGui::TableSetColumnIndex(1);
-                        if (ImGui::Selectable(Ix->Shown(A).c_str(), AssetFocus == (int)R,
+                        if (ImGui::Selectable(Cdn ? A.Name.c_str() : Ix->Shown(A).c_str(), AssetFocus == (int)R,
                                               ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick))
                         {
                             AssetFocus = (int)R;
                             // a double click previews it
-                            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && A.K != DiskGame::Kind::Anim) StartPreview(A);
+                            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && A.K != DiskGame::Kind::Anim)
+                                StartPreview(A, Cdn ? Cdn->Zone : std::string());
                         }
                         ImGui::TableSetColumnIndex(2);
                         ImGui::TextDisabled("%s", DiskGame::KindName(A.K));
                         ImGui::TableSetColumnIndex(3);
-                        ImGui::TextDisabled("%s", Ix->Zones()[Z].c_str());
+                        // a zone only the game's CDN holds: said so, as the zone list does
+                        if (Cdn) ImGui::TextDisabled("CDN  %s", Cdn->Zone.c_str());
+                        else ImGui::TextDisabled("%s", Rows->Zone(*Ix, R).c_str());
+                        if (Cdn && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            ImGui::SetTooltip("%s", "Only on the game's server: its zone is downloaded when exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
+                                                    "if \"Full-size images from the game's server\" allows it (asked once). Named after its zone.");
                         ImGui::PopID();
                     }
             });
@@ -393,15 +407,26 @@ void LoadGamePanel::DrawAssetTab()
         ImGui::TextDisabled("Click an asset to see where it is and preview it.");
     else
     {
-        const auto [Z, I] = Rows->Rows[AssetFocus];
-        const DiskGame::AssetId A = Ix->Defined(Z)[I];
+        const DiskGame::AssetId A = Rows->Id(*Ix, (uint32_t)AssetFocus);
+        const DiskGame::CdnAsset* Cdn = Rows->CdnOf((uint32_t)AssetFocus);
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(Ix->Shown(A).c_str());
+        ImGui::TextUnformatted(Cdn ? A.Name.c_str() : Ix->Shown(A).c_str());
         ImGui::PopTextWrapPos();
         ImGui::TextDisabled("%s", DiskGame::KindName(A.K));
         ImGui::Spacing();
-        const auto In = Ix->DefinedIn(A);
-        ImGui::TextDisabled(In.size() == 1 ? "Stored in" : "Stored in %zu zones", In.size());
+        const auto In = Cdn ? std::vector<size_t>() : Ix->DefinedIn(A);
+        if (Cdn)
+        {
+            ImGui::TextDisabled("Stored in");
+            ImGui::BulletText("%s (%s)", Cdn->Zone.c_str(), DiskGame::Sizes::Text(Cdn->Bytes).c_str());
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("Only on the game's server: the zone is downloaded when exported, if \"Full-size images from the game's "
+                                "server\" allows it (asked once). Its model is named after the zone%s.",
+                                Cdn->Cut ? ", whose name was cut: the '*' stands for the rest" : "");
+            ImGui::PopTextWrapPos();
+        }
+        else
+            ImGui::TextDisabled(In.size() == 1 ? "Stored in" : "Stored in %zu zones", In.size());
         {
             std::lock_guard<std::mutex> Lock(Mutex);
             for (size_t k = 0; k < In.size() && k < 6; k++)
@@ -416,7 +441,7 @@ void LoadGamePanel::DrawAssetTab()
         if (ImGui::Button(Picked ? "Unpick" : "Pick", ImVec2(ImGui::GetFontSize() * 6.0f, 0))) AssetPicks.Set((uint32_t)AssetFocus, !Picked);
         ImGui::SameLine();
         ImGui::BeginDisabled(A.K == DiskGame::Kind::Anim);
-        if (ImGui::Button("Preview", ImVec2(ImGui::GetFontSize() * 6.0f, 0))) StartPreview(A);
+        if (ImGui::Button("Preview", ImVec2(ImGui::GetFontSize() * 6.0f, 0))) StartPreview(A, Cdn ? Cdn->Zone : std::string());
         ImGui::EndDisabled();
         if (A.K == DiskGame::Kind::Anim && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("An animation is not previewed: exported alone, it has no model to play on");
@@ -452,10 +477,11 @@ void LoadGamePanel::DrawAssetTab()
     ImGui::EndChild();
 }
 
-void LoadGamePanel::StartPreview(const DiskGame::AssetId& A)
+void LoadGamePanel::StartPreview(const DiskGame::AssetId& A, const std::string& Zone)
 {
     if (Busy.load()) return;
     PreviewWanted = A;
+    PreviewZone = Zone;
     DiskCancel.store(false);
     DiskStartedAt = ImGui::GetTime();
     StartWork(PreviewLabel, &LoadGamePanel::DoPreview);
@@ -493,7 +519,8 @@ void LoadGamePanel::Script(const std::string& StepJson)
             if (Rows->Lower[R] == Want || Rows->Lower[R].rfind(Want + " (", 0) == 0) return (int)R;
         return -1;
     };
-    const auto Asset = [&](int R) { return Ix->Defined(Rows->Rows[R].first)[Rows->Rows[R].second]; };
+    const auto Asset = [&](int R) { return Rows->Id(*Ix, (uint32_t)R); };
+    const auto ZoneOf = [&](int R) { const DiskGame::CdnAsset* C = Rows->CdnOf((uint32_t)R); return C ? C->Zone : std::string(); };
     if (St.contains("focus")) AssetFocus = Row(St["focus"].get<std::string>());
     if (St.contains("pick"))
         for (const auto& N : St["pick"])
@@ -503,7 +530,7 @@ void LoadGamePanel::Script(const std::string& StepJson)
                 AssetPicks.Set((uint32_t)R, true);
             }
     if (St.contains("preview"))
-        if (const int R = Row(St["preview"].get<std::string>()); R >= 0) StartPreview(Asset(R));
+        if (const int R = Row(St["preview"].get<std::string>()); R >= 0) StartPreview(Asset(R), ZoneOf(R));
     if (St.contains("export") && St["export"].get<bool>()) StartExport();
     if (St.contains("options")) OpenOptions = St["options"].get<bool>();
     if (St.contains("languages")) SettingsManager::SetSetting(Languages::SettingKey, St["languages"].get<std::string>());
@@ -542,11 +569,13 @@ void LoadGamePanel::DoPreview()
         LastRun.Headline = "The preview of " + A.Name + " was not written";
         LastRun.ZoneErrors = { Why };
     };
-    const auto In = Ix ? Ix->DefinedIn(A) : std::vector<size_t>();
-    if (In.empty()) return Failed("no zone of the install index holds it");
+    // its zone: the index's, or one only the game's CDN holds (downloaded as an export would)
+    const std::string Named = PreviewZone;
+    const auto In = Ix && Named.empty() ? Ix->DefinedIn(A) : std::vector<size_t>();
+    if (In.empty() && Named.empty()) return Failed("no zone of the install index holds it");
     std::vector<std::string> Zones;
     std::string Error;
-    if (!Game.ResolveZones(Install, { Ix->Zones()[In.front()] }, Options, Zones, Error)) return Failed(Error);
+    if (!Game.ResolveZones(Install, { Named.empty() ? Ix->Zones()[In.front()] : Named }, Options, Zones, Error)) return Failed(Error);
 
     DiskGame::Context C;
     std::error_code Ec;
@@ -582,7 +611,8 @@ void LoadGamePanel::DoPreview()
     {
         std::lock_guard<std::mutex> Lock(Mutex);
         PreviewDir = C.OutRoot;
-        PreviewName = A.Name;
+        // (a name cut short: its first characters, which the Assets browser finds the file by)
+        PreviewName = A.Name.ends_with('*') ? A.Name.substr(0, A.Name.size() - 1) : A.Name;
         Status = "preview of " + A.Name + " written to " + C.OutRoot;
     }
     PreviewReady.store(true);

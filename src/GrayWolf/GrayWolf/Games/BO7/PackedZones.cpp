@@ -19,6 +19,7 @@
 #include "Games/IW/IwctxReaders.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -27,6 +28,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 using ExportNaming::Lower;
@@ -277,6 +279,102 @@ bool BO7Family::Game::IndexedZones(const std::string& Install, const DiskGame::E
     // (indexing them would download them all: Warzone's 46 066, about 2 GB)
     std::erase_if(Names, [&](const std::string& N) { return ::PackedZones::ListedOnCdn(Install, N); });
     return true;
+}
+
+namespace
+{
+    // The packed zones named after the model they hold, mp_<kind>_<model>_tr: weapon and attachment
+    // view (av) and world (aw) models, bodies (bd), heads (hd), arms (vh, vl), ww, wv. Not mp_em_
+    // (emotes) nor mp_ex_ (executions): animations. Checked on wz26_tr's and common26_tr's 19 364
+    // zones the index reads: every model name the rule gives (or its first characters, cut) is one
+    // its zone defines, but 4 mp_em_.
+    constexpr const char* ModelZones[] = { "mp_av_", "mp_aw_", "mp_bd_", "mp_hd_", "mp_vh_", "mp_vl_", "mp_ww_", "mp_wv_" };
+    // a zone's name keeps 48 characters of the model's (57 with mp_av_ and _tr), and _01, _02...
+    // after them when two cut names were the same
+    constexpr size_t NameKept = 48;
+
+    // The model a packed zone's name gives ("" for a zone of another kind), Cut when it is only
+    // the model's first characters. A camo or variant model, <variant>_<base model>, is named
+    // <variant>__<base model>: sat_vm_pi_atlas_bar_traitor__sat_vm_pi_atlas_bar_tr holds
+    // sat_vm_pi_atlas_bar_traitor_sat_vm_pi_atlas_bar.
+    std::string ModelOfZone(const std::string& Zone, bool& Cut, std::string* Variant = nullptr, std::string* Base = nullptr)
+    {
+        const std::string N = Lower(Zone);
+        Cut = false;
+        if (N.size() < 10 || !N.ends_with("_tr")) return std::string();
+        if (std::none_of(std::begin(ModelZones), std::end(ModelZones), [&](const char* P) { return N.starts_with(P); })) return std::string();
+        std::string Body = N.substr(6, N.size() - 9);
+        if (Body.size() == NameKept + 3 && Body[NameKept] == '_' && std::isdigit((unsigned char)Body[NameKept + 1]) &&
+            std::isdigit((unsigned char)Body[NameKept + 2]))
+            Body.resize(NameKept);
+        Cut = Body.size() >= NameKept;
+        std::string Model = Body;
+        if (const size_t Twice = Body.find("__"); Twice != std::string::npos && Twice > 0)
+        {
+            Model.erase(Twice, 1);
+            if (Variant) *Variant = Body.substr(0, Twice);
+            if (Base) *Base = Body.substr(Twice + 2);
+        }
+        return Model;
+    }
+
+    // The one name of Known starting with Prefix, "" for none or several
+    std::string OnlyOneWith(const std::set<std::string>& Known, const std::string& Prefix)
+    {
+        if (Prefix.empty()) return std::string();
+        auto It = Known.lower_bound(Prefix);
+        if (It == Known.end() || !It->starts_with(Prefix)) return std::string();
+        const std::string& One = *It;
+        return ++It != Known.end() && It->starts_with(Prefix) ? std::string() : One;
+    }
+}
+
+std::vector<DiskGame::CdnAsset> BO7Family::Game::AssetsOnCdn(const std::string& Install, const DiskGame::ExportOptions& Options,
+                                                             const std::set<std::string>& Models) const
+{
+    std::vector<DiskGame::CdnAsset> Out;
+    const auto Packed = PackedZones(Install, Options);
+    if (!Packed) return Out;
+    // the CDN packages' zones and each one's size (the package's index)
+    std::map<std::string, std::unordered_map<uint64_t, uint32_t>> Sizes;
+    std::vector<const PackedZone*> OnCdn;
+    for (const auto& Z : Packed->Zones)
+    {
+        if (!::PackedZones::ListedOnCdn(Install, Z.Listed())) continue;
+        OnCdn.push_back(&Z);
+        if (Sizes.count(Z.Package)) continue;
+        auto& Of = Sizes[Z.Package];
+        std::vector<::PackedZones::Object> Objects;
+        std::string Why;
+        if (::PackedZones::Objects((fs::path(Install) / Z.Package).string(), Objects, Why))
+            for (const auto& O : Objects) Of[O.Key] = O.Size;
+    }
+    // the whole names, the index's and those of the zones not cut, complete the cut ones when one alone fits
+    std::set<std::string> Known = Models;
+    for (const PackedZone* Z : OnCdn)
+    {
+        bool Cut;
+        if (std::string M = ModelOfZone(Z->Name, Cut); !M.empty() && !Cut) Known.insert(std::move(M));
+    }
+    for (const PackedZone* Z : OnCdn)
+    {
+        bool Cut;
+        std::string Variant, Base;
+        std::string M = ModelOfZone(Z->Name, Cut, &Variant, &Base);
+        if (M.empty()) continue;
+        if (Cut)
+        {
+            std::string Whole = OnlyOneWith(Known, M);
+            // a variant whose base model's name is cut: <variant>_<the one base model so named>
+            if (Whole.empty() && !Variant.empty())
+                if (const std::string B = OnlyOneWith(Known, Base); !B.empty()) Whole = Variant + "_" + B;
+            if (!Whole.empty()) M = std::move(Whole), Cut = false;
+        }
+        const auto& Of = Sizes[Z->Package];
+        const auto Size = Of.find(Z->Key);
+        Out.push_back({ { DiskGame::Kind::Model, Cut ? M + "*" : M }, Z->Listed(), Size != Of.end() ? Size->second : 0u, Cut });
+    }
+    return Out;
 }
 
 std::string BO7Family::Game::InstallOfZone(const std::string& Zone) const

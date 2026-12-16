@@ -79,6 +79,9 @@ public:
         // three floats per vertex written as the custom attribute _BAKED_LIGHT (a level's baked
         // light, linear); none when null
         const std::vector<float>* bakedLight = nullptr;
+        // one float per vertex written as the custom attribute _PROBE_EXPOSURE (the level's
+        // exposure reference there, beside its baked light); none when null
+        const std::vector<float>* probeExposure = nullptr;
     };
     int AddMesh(const std::string& name, const std::vector<Part>& parts);
 
@@ -113,7 +116,7 @@ private:
     struct Accessor { int bufferView, componentType, count; std::string type; bool normalized;
                       std::vector<double> min, max; bool hasBounds; };
     struct Primitive { int posAcc, normAcc, uvAcc, colAcc, idxAcc, material; std::vector<int> moreUvAcc; int weightsAcc = -1;
-                       int lightmapUvAcc = -1, lightmap = -1, lightAcc = -1; };
+                       int lightmapUvAcc = -1, lightmap = -1, lightAcc = -1, exposureAcc = -1; };
     struct Mesh { std::string name; std::vector<Primitive> prims; };
     struct Material { std::string name; int baseColorImage; float rgba[4]; Alpha alpha; float cutoff; };
     struct Image { std::string name; int bufferView; std::string uri; };

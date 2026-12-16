@@ -12,7 +12,8 @@ each one. The command line and the GUI's **Load Game** panel run the same export
 GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder> --out <dir> --type model,image
 ```
 
-- `--game`: the ids in [Games](games.md).
+- `--game`: the ids in [Games](games.md). `--game warzone` is the game holding Warzone this
+  season (`mw4` today: [Warzone](games.md)).
 - Shared options, before or after the command: `--install`, `--out`, `--cache`, `--threads`,
   `--limit`, `--type`, `--languages`, `--report <file>` (a run's counts, as `key=value` lines),
   `--name-filter`, and the format options ([Export formats](export-formats.md)). A format given
@@ -23,8 +24,12 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   ([Maps](maps.md#geometry-only); `--map-navmesh`, Black Ops III and 4: [AI navigation mesh](maps.md#ai-navigation-mesh)).
 - Black Ops III's baked lighting is in every map's `.glb` (`--map-lighting on`, the default);
   `--map-lighting off` leaves it out, `raw` also writes the game's volumes as DDS (command line only,
-  the GUI always bakes: [Baked lighting](maps.md#baked-lighting-black-ops-iii)). In Blender,
-  `-- --baked-light off` keeps Black Ops II's and III's baked light unwired.
+  the GUI always bakes: [Baked lighting](maps.md#baked-lighting-black-ops-iii)).
+  `--map-lighting-state <n>|all` (default 0) chooses the lighting state baked (zm_factory has 0 and
+  1); `all` writes `<map>_state<n>.glb` beside `<map>.glb` for each other state with data. In
+  Blender, `-- --baked-light off` keeps Black Ops II's and III's baked light unwired, and
+  `-- --exposure local|median|off` chooses how Black Ops III's is exposed
+  ([Exposure](maps.md#exposure-black-ops-iii)).
 
 ## Other commands
 

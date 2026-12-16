@@ -86,6 +86,7 @@ struct CliOptions
     std::string MapCollision;// --map-collision: on|off, the map's collision also as <map>_collision.json (off)
     std::string MapNavmesh;  // --map-navmesh: on|off, the map's AI navigation mesh also as <map>_navmesh.json (off)
     std::string MapLighting; // --map-lighting: off|on|raw, the map's baked lighting in the .glb (BO3), raw: also its volumes (on)
+    std::string MapLightingState; // --map-lighting-state: 0-3|all, the lighting state baked (BO3: zm_factory has 0 and 1), all: a .glb per state
     std::string MapSurfaces; // --map-surfaces: models|patches, the Radiant source's drawn world (models)
     std::string MapProps;    // --map-props: all|no_foliage|large, the Radiant source's placements (all)
     std::string MapFit;      // --map-fit: fit|strict|off, a mod tools level fitted to BO3's tools' limits (fit)

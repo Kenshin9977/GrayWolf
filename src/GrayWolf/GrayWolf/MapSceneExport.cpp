@@ -13,6 +13,7 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <execution>
 #include <filesystem>
 #include <memory>
@@ -24,9 +25,10 @@ namespace Maps
 namespace
 {
     // map_lighting: the level's baked light (MapScene::Lighting) at each world vertex (its position
-    // and normal) and, for each placed model, as an ambient cube at its bounds' centre; raw: the
-    // game's data also written under RawDir
-    void BakeLight(MapScene& Scene, const std::string& RawDir, const std::string& Zone, DiskGame::Totals& T,
+    // and normal) and, for each placed model, as an ambient cube at its bounds' centre, with the
+    // probes' exposure there when the game has one; raw: the game's data also written under
+    // RawDir. False when it could not be read (a warning)
+    bool BakeLight(MapScene& Scene, const std::string& RawDir, const std::string& Zone, DiskGame::Totals& T,
                    std::map<std::string, size_t>& Counters)
     {
         const auto Start = std::chrono::steady_clock::now();
@@ -35,14 +37,19 @@ namespace
         {
             T.Warnings.push_back(Zone + ": map " + Scene.Name + " baked lighting not read: " + Why);
             Counters["map_light_unread"]++;
-            return;
+            return false;
         }
         const BakedLight& L = *Scene.Lighting;
+        // the probes' exposure beside the light, when the game gives one (BakedLight::Exposure)
+        const float Origin[3] = { 0, 0, 0 };
+        const bool Exposed = L.Exposure(Origin) > 0;
         std::vector<Surface*> Surfaces;
         for (Mesh& M : Scene.Objects)
             for (Surface& Sf : M.Surfaces) Surfaces.push_back(&Sf);
         std::for_each(std::execution::par, Surfaces.begin(), Surfaces.end(), [&](Surface* Sf) {
             Sf->Light.resize(Sf->Vertices.size() * 3);
+            if (Exposed) Sf->Exposure.resize(Sf->Vertices.size());
+            else Sf->Exposure.clear();
             for (size_t V = 0; V < Sf->Vertices.size(); V++)
             {
                 const Vertex& X = Sf->Vertices[V];
@@ -50,6 +57,7 @@ namespace
                 const float Len = std::sqrt(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
                 if (Len > 0) for (float& C : N) C /= Len;
                 L.Irradiance(X.Pos, N, &Sf->Light[V * 3]);
+                if (Exposed) Sf->Exposure[V] = L.Exposure(X.Pos);
             }
         });
         for (const Surface* Sf : Surfaces) Counters["map_light_vertices"] += Sf->Vertices.size();
@@ -79,11 +87,14 @@ namespace
                 N[F / 2] = F % 2 ? -1.0f : 1.0f;
                 L.Irradiance(P, N, &In->LightCube[F * 3]);
             }
+            if (Exposed) In->LightExposure = { L.Exposure(P), P[0], P[1], P[2] };
+            else In->LightExposure.clear();
         });
         Counters["map_light_instances"] += Placed.size();
         if (!RawDir.empty()) Scene.Lighting->WriteRaw(RawDir, Counters);
         for (const auto& [Key, N] : L.Counters) Counters[Key] = N;
         Counters["map_light_ms"] += (size_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Start).count();
+        return true;
     }
 
     // Each baked lightmap's three pages (MapScene's Lightmap) as images in Dir, <map>_lightmap<N>_
@@ -146,9 +157,29 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
             Mat.Textures.clear();
         }
     }
-    // map_lighting: the level's baked light into the scene (the writers carry it), when its game reads it
-    if (const std::string Lighting = DiskGame::MapLighting.Of(C.Settings); Lighting != "off" && Scene.Lighting)
+    // map_lighting: the level's baked light into the scene (the writers carry it), when its game reads it;
+    // map_lighting_state: which of its lighting states (all: the first here, the others after the
+    // writers, each its own .glb <map>_state<n>)
+    const std::string Lighting = DiskGame::MapLighting.Of(C.Settings);
+    std::vector<int> MoreStates;
+    if (Lighting != "off" && Scene.Lighting)
+    {
+        const std::vector<int> Real = Scene.Lighting->States();
+        std::string RealText;
+        for (const int S : Real) RealText += (RealText.empty() ? "" : ", ") + std::to_string(S);
+        const std::string Want = DiskGame::MapLightingState.Of(C.Settings);
+        if (Want == "all")
+        {
+            if (!Real.empty()) Scene.Lighting->Select(Real.front());
+            MoreStates.assign(Real.begin() + (Real.empty() ? 0 : 1), Real.end());
+            const size_t Dummies = 4 - (std::min)((size_t)4, Real.size());
+            if (Dummies) Counters["map_light_states_dummy"] += Dummies;
+        }
+        else if (int S = std::atoi(Want.c_str()); !Scene.Lighting->Select(S))
+            T.Warnings.push_back(Zone + ": map " + Scene.Name + " has no lighting state " + Want + " (its states with data: " + RealText +
+                                 "): state " + std::to_string(Scene.Lighting->State()) + " exported");
         BakeLight(Scene, Lighting == "raw" ? Stem + "_lighting" : std::string(), Zone, T, Counters);
+    }
     else
         Scene.Lighting.reset();
     // The sidecar and the .glb name the image kind's files (the import script reads DDS). With the
@@ -256,6 +287,31 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
         for (const auto& [Key, V] : Result.Counters) Counters[Key] += V;
         for (const std::string& Warning : Result.Warnings) T.Warnings.push_back(Zone + ": map " + Scene.Name + " " + W->Extension() + ": " + Warning);
         const std::string LaterWhat = Writing + ": " + (Result.LaterWhat.empty() ? std::string("once the dependencies are written") : Result.LaterWhat);
+        if (Result.Later) C.After([Later = Result.Later, Key = Result.LaterCounter, &T]() { T.Counters[Key] += Later(); }, LaterWhat);
+        if (Result.LaterCounters) C.After([Later = Result.LaterCounters, &T]() { Later(T.Counters); }, LaterWhat);
+    }
+    // map_lighting_state all: each other lighting state with data baked again and written as its own
+    // .glb (and import script), <map>_state<n>; the other formats carry no baked light
+    for (const int S : MoreStates)
+    {
+        if (!Written || C.Cancelled() || !Scene.Lighting->Select(S)) break;
+        const std::string StateStem = Stem + "_state" + std::to_string(S);
+        if (!BakeLight(Scene, Lighting == "raw" ? StateStem + "_lighting" : std::string(), Zone, T, Counters)) continue;
+        const Maps::ISceneWriter& W = Maps::GlbWriter();
+        Maps::SceneWriteResult Result;
+        std::string Error;
+        const Maps::WriteProgress Progress = [&](const std::string& Stage, size_t Done, size_t Count) {
+            return C.Working("writing lighting state " + std::to_string(S) + (Stage.empty() ? std::string() : ": " + Stage), Done, Count);
+        };
+        const bool Ok = W.Write(Scene, StateStem + W.Extension(), Adapter, Result, Error, Progress);
+        C.Working(std::string());
+        if (!Ok)
+        {
+            if (!C.Cancelled()) T.Fail(Zone, Kind::Map, Scene.Name + "_state" + std::to_string(S), Error);
+            continue;
+        }
+        Counters["map_light_states_written"]++;   // the scene's own counters stay the first .glb's
+        const std::string LaterWhat = "writing lighting state " + std::to_string(S);
         if (Result.Later) C.After([Later = Result.Later, Key = Result.LaterCounter, &T]() { T.Counters[Key] += Later(); }, LaterWhat);
         if (Result.LaterCounters) C.After([Later = Result.LaterCounters, &T]() { Later(T.Counters); }, LaterWhat);
     }

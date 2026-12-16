@@ -10,6 +10,7 @@
 #include "DiskGame.Monitor.h"
 #include "ExportNaming.h"
 #include "FastFile.h"
+#include "GameInstalls.h"
 #include "Games/GameModule.h"
 #include "MaterialDescription.h"
 #include "MaterialGdt.h"
@@ -145,6 +146,10 @@ const Setting MapNavmesh{ "map_navmesh", "Map navmesh", { { "off", "None" }, { "
 const Setting MapLighting{ "map_lighting", "Map baked lighting",
                            { { "off", "None" }, { "on", "+ baked light (vertices, models)" }, { "raw", "+ baked light and the game's volumes (DDS)" } },
                            "on", { Kind::Map } };
+const Setting MapLightingState{ "map_lighting_state", "Map lighting state",
+                                { { "0", "State 0 (as the level loads)" }, { "1", "State 1" }, { "2", "State 2" }, { "3", "State 3" },
+                                  { "all", "Each state with data (<map>_state<n>)" } },
+                                "0", { Kind::Map } };
 
 const Setting MapContent{ "map_content", "Map content", { { "all", "Everything" }, { "terrain", "Terrain only" } },
                           "all", { Kind::Map } };
@@ -294,8 +299,9 @@ bool Advanced(const Setting& S)
 
 bool Hidden(const Setting& S)
 {
-    // map_lighting: always on in the GUI (its default), off and raw only on the command line
-    return std::string(S.Key) == Bo3UsermapDebug.Key || std::string(S.Key) == MapLighting.Key;
+    // map_lighting: always on in the GUI (its default), off and raw only on the command line; its
+    // map_lighting_state too (state 0 in the GUI)
+    return std::string(S.Key) == Bo3UsermapDebug.Key || std::string(S.Key) == MapLighting.Key || std::string(S.Key) == MapLightingState.Key;
 }
 
 std::string Inconsistent(const std::map<std::string, std::string>& Values)
@@ -378,7 +384,13 @@ struct Context::Limited
 bool Context::Wants(Kind K, const std::string& Name) const
 {
     bool Yes = false;
-    if (Only) Yes = Only->count({ K, Name }) != 0;
+    if (Only)
+    {
+        Yes = Only->count({ K, Name }) != 0;
+        // a name cut short, "<its first characters>*" (CdnAsset): looked up by each of Name's
+        // prefixes, those long enough to be one (a cut name keeps 40 characters and more)
+        for (size_t L = Name.size(); !Yes && L >= CutNameAtLeast; L--) Yes = Only->count({ K, Name.substr(0, L) + "*" }) != 0;
+    }
     else if (NameFilter.empty()) Yes = true;
     else
     {
@@ -510,6 +522,11 @@ bool IDiskGame::IndexedZones(const std::string& Install, const ExportOptions& Op
     return true;
 }
 
+std::vector<CdnAsset> IDiskGame::AssetsOnCdn(const std::string&, const ExportOptions&, const std::set<std::string>&) const
+{
+    return {};
+}
+
 bool IDiskGame::ResolveZones(const std::string& Install, const std::vector<std::string>& Names, const ExportOptions&,
                              std::vector<std::string>& Out, std::string& Error) const
 {
@@ -570,6 +587,8 @@ const std::vector<const IDiskGame*>& Games()
 const IDiskGame* Find(const std::string& IdOrAlias)
 {
     const std::string Want = ExportNaming::Lower(IdOrAlias);
+    // Warzone: the game whose packages hold it this season (GameInstalls::WarzoneDiskId)
+    if (Want == GameInstalls::WarzoneId) return Find(GameInstalls::WarzoneDiskId);
     for (const IDiskGame* G : Registry())
     {
         if (ExportNaming::Lower(G->Id()) == Want) return G;

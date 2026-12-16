@@ -442,8 +442,10 @@ void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGa
     if (Ix)
         AppLog::Log().info("load game: {} install index {}: {} assets in {} zones ({} listed)", Game.Id(), Counted ? "read" : "not used",
                            Ix->Entries, Ix->Zones().size(), Listed.size());
-    // the asset tab searches it
-    KeepIndex(Counted ? std::move(Ix) : nullptr);
+    // the asset tab searches it, and what the zones only the game's CDN hold define (as their names tell)
+    std::vector<DiskGame::CdnAsset> Cdn;
+    if (Counted) Cdn = Ix->OnCdn(Game, Options, Install);
+    KeepIndex(Counted ? std::move(Ix) : nullptr, std::move(Cdn));
 }
 
 // Worker: the picked zones' kinds sampled (the ticked ones and those exported by default, so that
@@ -1455,6 +1457,12 @@ void LoadGamePanel::StartExport()
         std::string Why;
         if (!DiskGame::RunLanguages(*Disk, Options, std::string(), Spoken, Why)) Spoken = Languages::Choice();
         std::set<size_t> Zones;
+        // a pick of a zone only the game's CDN holds: that zone (downloaded by the run, as an
+        // export of the zone is)
+        std::set<std::string> OnCdn;
+        for (uint32_t R = 0; R < (uint32_t)AssetPicks.On.size(); R++)
+            if (AssetPicks.On[R])
+                if (const DiskGame::CdnAsset* C = AssetPicks.Rows->CdnOf(R)) OnCdn.insert(C->Zone);
         auto Assets = std::make_shared<DiskGame::Selection>(AssetPicks.Assets());
         for (const auto& A : *Assets)
         {
@@ -1464,6 +1472,7 @@ void LoadGamePanel::StartExport()
             if (!In.empty()) Zones.insert(Kept != In.end() ? *Kept : In.front());
         }
         for (const size_t Z : Zones) DiskZonesToExport.push_back(Ix->Zones()[Z]);
+        DiskZonesToExport.insert(DiskZonesToExport.end(), OnCdn.begin(), OnCdn.end());
         ExportOnly = std::move(Assets);
     }
     else

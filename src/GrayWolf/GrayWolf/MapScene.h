@@ -36,6 +36,9 @@ namespace Maps
         // the level's baked light at each vertex (map_lighting: BakeLight), three linear floats a
         // vertex; empty when none
         std::vector<float> Light;
+        // the probes' exposure at each vertex (map_lighting: BakeLight, BakedLight::Exposure), one
+        // float a vertex; empty when none
+        std::vector<float> Exposure;
         // the baked lightmap each vertex's triangles sample (a MapScene::Lightmaps entry's Index, -1:
         // none) and its UV in it (two floats per vertex, in one page); both empty when the game has none
         std::vector<int16_t> Lightmaps;
@@ -64,6 +67,9 @@ namespace Maps
         // reaching a surface facing +X, -X, +Y, -Y, +Z, -Z (world axes), three linear floats each;
         // empty when none
         std::vector<float> LightCube;
+        // the probes' exposure there (BakedLight::Exposure) and where it was taken (world space):
+        // four floats, empty when none
+        std::vector<float> LightExposure;
     };
 
     // A node grouping instances (a scriptable, one of its states): placed in world space like an
@@ -279,6 +285,15 @@ namespace Maps
         // the light (irradiance, linear, the game's HDR scale) reaching a surface at P (world space)
         // whose unit normal is N
         virtual void Irradiance(const float P[3], const float N[3], float Rgb[3]) const = 0;
+        // the game's exposure reference at P (Black Ops III: its probes' exposures, weighted as the
+        // light is): the light a camera there would expose for, before the map's EV limits; 0: none
+        virtual float Exposure(const float P[3]) const { (void)P; return 0; }
+        // the lighting states the level has data for (Black Ops III: a volume's four, the others
+        // dummies), the one read (Load) and choosing another (before Load or after: read again);
+        // false when it is not one of them
+        virtual std::vector<int> States() const { return { 0 }; }
+        virtual int State() const { return 0; }
+        virtual bool Select(int State) { return State == 0; }
         // what the .glb's scene extras say of it (JSON object text)
         virtual std::string Describe() const = 0;
         // the raw data as files under Dir (map_lighting raw); how many were written

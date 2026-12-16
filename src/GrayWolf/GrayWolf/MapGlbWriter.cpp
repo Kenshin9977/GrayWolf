@@ -77,6 +77,7 @@ namespace
                         S.LightmapUvs.insert(S.LightmapUvs.end(), Sf.LightmapUvs.begin() + I * 2, Sf.LightmapUvs.begin() + I * 2 + 2);
                         if (More) S.MoreUvs.insert(S.MoreUvs.end(), Sf.MoreUvs.begin() + I * More * 2, Sf.MoreUvs.begin() + (I + 1) * More * 2);
                         if (Sf.Light.size() == Nv * 3) S.Light.insert(S.Light.end(), Sf.Light.begin() + I * 3, Sf.Light.begin() + I * 3 + 3);
+                        if (Sf.Exposure.size() == Nv) S.Exposure.push_back(Sf.Exposure[I]);
                     }
                     S.Indices.push_back(Local[I]);
                 }
@@ -281,7 +282,7 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
             Stats.LightmappedSurfaces += Lit;
             Refs.push_back({ &P.V, &P.I, P.Material, More ? &S.MoreUvs : nullptr, More ? S.UvSets - 1 : 0,
                              P.Weights.empty() ? nullptr : &P.Weights, Lit ? &S.LightmapUvs : nullptr, Lit ? Lightmap : -1,
-                             S.Light.empty() ? nullptr : &S.Light });
+                             S.Light.empty() ? nullptr : &S.Light, S.Exposure.empty() ? nullptr : &S.Exposure });
         }
         return W.AddMesh(MeshName, Refs);
     };
@@ -360,6 +361,8 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
             const int Node = W.AddNode(In.Name, Mesh, Matrix, Kind("model"), Parent);
             // map_lighting: its ambient cube (+X, -X, +Y, -Y, +Z, -Z, game axes, linear RGB)
             if (!In.LightCube.empty()) W.SetNodeFloats(Node, "baked_light_cube", In.LightCube);
+            // and the probes' exposure there, where it was taken (game space)
+            if (!In.LightExposure.empty()) W.SetNodeFloats(Node, "baked_light_exposure", In.LightExposure);
             Stats.InstanceNodes++;
             Stats.Instances++;
         }

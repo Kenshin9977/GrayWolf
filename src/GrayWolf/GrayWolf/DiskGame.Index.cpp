@@ -692,6 +692,21 @@ std::string ZoneIndex::Shown(const AssetId& A) const
     return L.empty() ? A.Name : A.Name + " (" + L + ")";
 }
 
+const std::vector<CdnAsset>& ZoneIndex::OnCdn(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install) const
+{
+    std::call_once(*CdnOnce, [&] {
+        // the index's models complete the names cut short; an asset the index finds in a zone of
+        // the install is taken from there, never downloaded
+        std::set<std::string> Models;
+        for (size_t Z = 0; Z < Zones().size(); Z++)
+            for (const AssetId& A : Defined(Z))
+                if (A.K == Kind::Model) Models.insert(ExportNaming::Lower(A.Name));
+        Cdn = Game.AssetsOnCdn(Install, Options, Models);
+        std::erase_if(Cdn, [&](const CdnAsset& C) { return !C.Cut && !DefinedIn(C.Id).empty(); });
+    });
+    return Cdn;
+}
+
 const std::vector<AssetId>& ZoneIndex::Defined(size_t Zone) const
 {
     std::lock_guard<std::mutex> G(*Lock);

@@ -4,6 +4,7 @@
 #include "DiskGameSizes.h"
 #include "ExportFormats.h"
 #include "ExportNaming.h"
+#include "GameInstalls.h"
 #include "ModToolsTree.h"
 #include "PackedZones.h"
 
@@ -58,6 +59,7 @@ namespace
         { "map_collision", "--map-collision", &CliOptions::MapCollision },
         { "map_navmesh", "--map-navmesh", &CliOptions::MapNavmesh },
         { "map_lighting", "--map-lighting", &CliOptions::MapLighting },
+        { "map_lighting_state", "--map-lighting-state", &CliOptions::MapLightingState },
         { "map_content", "--map-content", &CliOptions::MapContent },
         { "language", "--language", &CliOptions::Language },
         { "decompile", "--decompile", &CliOptions::Decompile },
@@ -297,9 +299,15 @@ namespace
                 if (std::string(F.Key) == S->Key) Row["flag"] = F.Flag;
             Settings.push_back(std::move(Row));
         }
-        return { { "id", Game.Id() }, { "title", Game.Title() }, { "engine", Game.Engine() }, { "aliases", Game.Aliases() },
-                 { "kinds", Kinds }, { "settings", Settings }, { "filters_by_name", Game.FiltersByName() },
-                 { "cdn_images", Game.ImagesFromCdn() } };
+        // the game holding Warzone this season answers --game warzone too (Find)
+        std::vector<std::string> Aliases = Game.Aliases();
+        const bool Warzone = std::string(Game.Id()) == GameInstalls::WarzoneDiskId;
+        if (Warzone) Aliases.push_back(GameInstalls::WarzoneId);
+        nlohmann::json Info = { { "id", Game.Id() }, { "title", Game.Title() }, { "engine", Game.Engine() }, { "aliases", Aliases },
+                                { "kinds", Kinds }, { "settings", Settings }, { "filters_by_name", Game.FiltersByName() },
+                                { "cdn_images", Game.ImagesFromCdn() } };
+        if (Warzone) Info["also"] = "Warzone (its content is this game's, in the same Call of Duty HQ install)";
+        return Info;
     }
 
     int RunGameInfo(const CliOptions& Options, const std::string& Which)
@@ -566,11 +574,35 @@ namespace
                          (Ix->Label(A).empty() ? std::string() : "\t" + Ix->Label(A)) + "\n",
                     Rows++;
         }
+        // then those of the zones only the game's CDN holds, as their names tell (never indexed:
+        // ZoneIndex::OnCdn), a sixth column "cdn" ("cdn_cut": the name is the model's first
+        // characters and a '*', as the zone's name cut it; disk-export --assets takes it so)
+        size_t OnCdn = 0;
+        for (const CdnAsset& C : Ix->OnCdn(*Game, O, Install))
+        {
+            if (!Kinds.empty() && !Kinds.count(C.Id.K)) continue;
+            const std::string N = ExportNaming::Lower(C.Cut ? C.Id.Name.substr(0, C.Id.Name.size() - 1) : C.Id.Name);
+            bool Wanted = false;
+            for (const auto& W : Names)
+                if (C.Cut ? W.starts_with(N) : W == N)
+                {
+                    Wanted = true;
+                    Seen.insert(W);
+                }
+            for (size_t P = 0; !Wanted && P < Parts.size(); P++) Wanted = N.find(Parts[P]) != std::string::npos;
+            if (!Wanted) continue;
+            Lines += std::string("asset=") + KindName(C.Id.K) + "\t" + C.Id.Name + "\t" + C.Zone + "\t" + std::to_string(C.Bytes) + "\t\t" +
+                     (C.Cut ? "cdn_cut" : "cdn") + "\n";
+            Rows++;
+            OnCdn++;
+        }
         for (const auto& N : Names)
             if (!Seen.count(N)) Lines += "missing=" + N + "\n";
-        CliReport(Options, std::string("result=ok\ngame=") + Game->Id() + "\nassets=" + std::to_string(Found.size()) + "\nrows=" +
-                               std::to_string(Rows) + "\nindex=" + Ix->File + "\nbuilt=" + (Ix->Built ? "1" : "0") +
-                               "\n# asset=<kind>\\t<name>\\t<zone>\\t<zone footprint, bytes>[\\t<display name>], the smallest zone first\n" + Lines);
+        CliReport(Options, std::string("result=ok\ngame=") + Game->Id() + "\nassets=" + std::to_string(Found.size() + OnCdn) + "\nrows=" +
+                               std::to_string(Rows) + (OnCdn ? "\nassets_on_cdn=" + std::to_string(OnCdn) : std::string()) + "\nindex=" + Ix->File +
+                               "\nbuilt=" + (Ix->Built ? "1" : "0") +
+                               "\n# asset=<kind>\\t<name>\\t<zone>\\t<zone footprint, bytes>[\\t<display name>[\\tcdn|cdn_cut]], the smallest zone first, "
+                               "then those only the game's CDN holds (downloaded when exported)\n" + Lines);
         return 0;
     }
 
@@ -723,6 +755,7 @@ void AddDiskExportCommands(CliCommandBuilders& B)
     B["disk-export"] = [](CLI::App& App, CliOptions& Options) {
         std::string Ids, KindNames;
         for (const DiskGame::IDiskGame* G : DiskGame::Games()) Ids += std::string(Ids.empty() ? "" : ", ") + G->Id();
+        Ids += std::string(", ") + GameInstalls::WarzoneId + " (= " + GameInstalls::WarzoneDiskId + ")";
         for (const DiskGame::KindInfo& K : DiskGame::Kinds) KindNames += std::string(KindNames.empty() ? "" : ", ") + K.Folder;
         auto* Sub = App.add_subcommand("disk-export",
             "Read zones from disk and export " + KindNames + " to <out>/<game>/<kind>/ (--type; games: " + Ids + ")");

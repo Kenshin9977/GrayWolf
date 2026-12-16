@@ -10,6 +10,13 @@
 // folder) and which disk reader (DiskGame id) reads it.
 namespace GameInstalls
 {
+    // Warzone has no install of its own: it is in Call of Duty HQ, its content under the current
+    // season's game (Modern Warfare 4's cod26 and its wz26_tr packages; Black Ops 7's cod25 the
+    // season before). The disk reader of that game: listed as "<its title> / Warzone", and what
+    // --game warzone reads with (DiskGame::Find). A new season moves Warzone: change this line.
+    inline constexpr const char* WarzoneDiskId = "mw4";
+    inline constexpr const char* WarzoneId = "warzone";
+
     struct Install
     {
         std::string Path;       // the install folder

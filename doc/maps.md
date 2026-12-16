@@ -197,28 +197,63 @@ the command line leaves it out):
 
 - every world vertex gets `_BAKED_LIGHT`, a FLOAT VEC3 attribute: the irradiance its normal
   receives, linear RGB, in the game's own units: their scale differs from map to map (zm_prototype's
-  floors 2 to 25, zm_factory's about a thousand times less), so a viewer scales them (the Blender
-  script below divides by the world's median);
+  floors 2 to 25, zm_factory's about a thousand times less), so a viewer exposes them (the
+  Blender script below does it as the game's camera would, see [Exposure](#exposure-black-ops-iii));
+- every world vertex also gets `_PROBE_EXPOSURE`, a FLOAT scalar: the probes' exposure there (the
+  game's exposure reference, weighted as the light is);
 - every placed model's node gets `extras.baked_light_cube`: 18 floats, the ambient cube at the
   centre of its bounds (+X, -X, +Y, -Y, +Z, -Z of the map's Z-up frame, RGB each). A model's own
-  vertices have no attribute: its light is `Σ n_k² · face(sign n_k)` for a world normal n;
-- the scene's `extras.baked_light` says where it came from (volume, state, atlas size, probes).
+  vertices have no attribute: its light is `Σ n_k² · face(sign n_k)` for a world normal n; and
+  `extras.baked_light_exposure`: the probes' exposure there, then that point (x, y, z, game units);
+- the scene's `extras.baked_light` says where it came from (volume, the lighting `state` read and
+  the `states` the map has data for, atlas size, probes) and, under `exposure`, the state's EV
+  values (`evcmp`, `evmin`, `evmax`), each probe's exposure (`probe_exposure`, the global probe
+  first) and the map's `volume_exposure` boxes (`volumes`: origin, planes, the EV values they set,
+  priority, banks, blend distances).
+
+**Lighting states.** A level's lighting volume has four states; most maps have data for state 0
+only (the light as the level loads), zm_factory (The Giant) for states 0 and 1, which its script
+switches between. `--map-lighting-state <n>` (command line, default 0) bakes state n (a state
+without data: a warning, and state 0); `--map-lighting-state all` writes one `.glb` per state
+with data, `<map>.glb` for the first and `<map>_state<n>.glb` (with its import script) for the
+others, and skips the states without data (`map_light_states_dummy` in the report).
 
 `--map-lighting raw` also writes `<map>_lighting/`: the game's own volumes
 (`probe_volume_x.dds`, `_y`, `_z`: 3D BC6H, the positive directions in the first half of the depth,
 the negative ones in the second), the reflection probes (`reflection_probes.dds`, a BC6H cube array, all
 levels) and `probes.json` (each probe's box, axes, atlas placement, exposure and attenuation boxes:
-what is needed to sample them). It is for the command line only; `on` writes none of it.
+what is needed to sample them; the state read, the states with data and the exposure data as in
+the scene's extras). It is for the command line only; `on` writes none of it.
 
 The Blender import script shows the light: each material's emission becomes its colour times the
-baked light (the world's `BakedLight` colour attribute, a model's `baked_*` attributes), scaled so
-the world's median is 1 (`BAKED_LIGHT_SCALE` in the script sets another scale; `BAKED_LIGHT = False`,
-or `-- --baked-light off` on Blender's command line, keeps the data without wiring it, for Black
-Ops II's lightmaps too). The map's sun adds its direct light on top: see [The sun](#the-sun).
+baked light (the world's `BakedLight` colour attribute, a model's `baked_*` attributes), exposed
+as below (`BAKED_LIGHT = False`, or `-- --baked-light off` on Blender's command line, keeps the
+data without wiring it, for Black Ops II's lightmaps too). The map's sun adds its direct light on
+top: see [The sun](#the-sun).
 
-What it leaves out: the volume's default state only (state 0; a second state some maps have,
-zm_factory's, which its script switches to, is not read), the shader's second probe pass, the
-reflection probes' specular part, and dynamic lights. A model is lit at one point, its centre.
+### Exposure (Black Ops III)
+
+The baked light spans a huge range (on Kino der Toten the street is about 600 times brighter than
+the theatre's inside); the game's camera adapts to where it stands. The import script's `EXPOSURE`
+(or `blender -P <map>_import.py -- --exposure local|median|off`) chooses:
+
+- `local` (the default): each place is exposed as the game's camera would expose it there. The
+  key `A = clamp(2^evcmp · L, 0.18 · 2^(evmin − 3), 0.18 · 2^(evmax − 3))` is taken at each vertex
+  (a model: at its centre) from the probes' exposure `L` there and the state's EV values, or those
+  of the `volume_exposure` box holding it (bank `EXPOSURE_BANK`, default 1, the highest priority
+  last, blended over its blend distances); the light is shown as `0.18 · light / A`. Dark rooms
+  stay dark and bright streets bright, within the map's EV limits, as in the game;
+- `median`: the light divided by the world's median (one exposure for the whole map; a map
+  exported before this data existed falls back to it);
+- `off`: the light as stored.
+
+`BAKED_LIGHT_SCALE` multiplies the result (with `median`, it replaces the median's scale). `local`
+approximates the game: no frame metering (the game nudges the exposure by up to 1 EV from what is
+on screen), no adaptation over time, no dynamic lights, and the probes' exposure stands for the
+game's exposure grids (their cells, about 1, and the view direction are left out).
+
+What it leaves out: the shader's second probe pass, the reflection probes' specular part, and
+dynamic lights. A model is lit at one point, its centre.
 The probes hold no direct sunlight: the game adds the sun at run time, as the import script's sun
 lamp does. Other games write nothing for this option.
 

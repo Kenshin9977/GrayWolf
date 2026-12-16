@@ -146,6 +146,11 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    "vertex's light as _BAKED_LIGHT, each placed model's ambient cube in its extras; raw also writes the "
                    "volumes and reflection probes as DDS with probes.json")
         ->group("Shared options");
+    App.add_option("--map-lighting-state", Options.MapLightingState,
+                   "0|1|2|3|all (0): which of the map's lighting states --map-lighting reads (Black Ops III: most maps "
+                   "have data for state 0 only, zm_factory for 0 and 1); all: one .glb per state with data, "
+                   "<map>_state<n>.glb beside <map>.glb, the states without data skipped")
+        ->group("Shared options");
     App.add_option("--map-content", Options.MapContent,
                    "all|terrain: the whole map, or its terrain alone (meshes and their materials; no models, "
                    "lights or entities)")
