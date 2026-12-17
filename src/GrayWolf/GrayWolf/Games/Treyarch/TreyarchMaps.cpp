@@ -3,6 +3,7 @@
 #include "Games/Treyarch/TreyarchMaps.h"
 
 #include "ExportNaming.h"
+#include "MapLive.h"
 #include "Games/Common/MeshDecode.h"
 #include "Games/IW/IwctxReaders.h"
 
@@ -65,31 +66,29 @@ void Lights(ByteView Img, int64_t List, uint32_t Count, const LightFields& F, Ma
         for (int J = 0; J < 3; J++)
         {
             Out.Origin[J] = At<float>(Img, L + F.Origin + J * 4);
-            Out.Dir[J] = At<float>(Img, L + F.Dir + J * 4);
+            Out.Dir[J] = At<float>(Img, L + F.Dir + J * 4) * (F.DirShines ? -1.0f : 1.0f);
             Out.Color[J] = At<float>(Img, L + F.Color + J * 4);
         }
         Out.CosHalfFovOuter = At<float>(Img, L + F.CosHalfFov);
         Out.Radius = At<float>(Img, L + F.Radius);
+        // the feather: the part of the cone (0..1) the light fades over, from an inner cone of
+        // (1 - feather) times the outer one's angle (as Blender's spot blend)
+        const float Feather = F.Feather >= 0 ? At<float>(Img, L + F.Feather) : -1.0f;
+        if (Out.Kind == Maps::Light::Type::Spot && Feather >= 0.0f && Feather <= 1.0f)
+            Out.CosHalfFovInner = std::cos(Out.OuterHalfAngle() * (1.0f - Feather));
+        const uint32_t Quality = F.ShadowQuality >= 0 ? At<uint32_t>(Img, L + F.ShadowQuality) : 0;
+        if (Quality == 1) Out.Shadows = 0;
+        else if (Quality == 3) Out.Shadows = 1;   // the only two values mp_sector's 254 lights hold
+        if (FILE* Dbg = Maps::DebugFile())
+            std::fprintf(Dbg, "[light] %u type %u radius %g cos %g feather %g shadow quality %u\n", K, Type, Out.Radius,
+                         Out.CosHalfFovOuter, Feather, Quality);
         Scene.Lights.push_back(Out);
     }
 }
 
 void SunFromLights(Maps::MapScene& Scene)
 {
-    if (Scene.Sky.Sun[0] || Scene.Sky.Sun[1] || Scene.Sky.Sun[2]) return;
-    for (const Maps::Light& L : Scene.Lights)
-    {
-        if (L.Kind != Maps::Light::Type::Sun) continue;
-        const float Len = std::sqrt(L.Dir[0] * L.Dir[0] + L.Dir[1] * L.Dir[1] + L.Dir[2] * L.Dir[2]);
-        const float Bright = std::max(L.Color[0], std::max(L.Color[1], L.Color[2]));
-        if (!(Len > 1e-4f)) continue;
-        for (int J = 0; J < 3; J++)
-        {
-            Scene.Sky.Sun[J] = L.Dir[J] / Len;
-            Scene.Sky.SunColor[J] = Bright > 1e-4f ? L.Color[J] / Bright : 1.0f;
-        }
-        return;
-    }
+    Maps::SunFromLights(Scene);
 }
 
 std::string EntityText(ByteView Img, int64_t Array, uint64_t Count, const std::function<int64_t(uint64_t)>& Off,

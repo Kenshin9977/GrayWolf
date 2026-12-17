@@ -5,6 +5,7 @@
 #include "ExportNaming.h"
 #include "ExportWriters.h"
 
+#include <algorithm>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -28,6 +29,20 @@ std::string UpgradeOf(const std::string& Name, const Weapons& All)
     if (Up == std::string::npos) return std::string();
     const std::string Base = Name.substr(0, Up) + Name.substr(Up + 9);
     return All.count(Base) ? Base : std::string();
+}
+
+bool PatchZone(const std::string& Zone) { return ExportNaming::Lower(Zone).find("patch") != std::string::npos; }
+
+bool PatchWins(const std::vector<std::string>& Kept, const std::string& Zone)
+{
+    return Kept.empty() || (PatchZone(Zone) && std::none_of(Kept.begin(), Kept.end(), PatchZone));
+}
+
+void Keep(Weapons& All, const std::string& Name, const Json& Facts, const std::string& Zone)
+{
+    auto& Slot = All[Name];
+    if (PatchWins(Slot.second, Zone)) Slot.first = Facts;
+    Slot.second.push_back(Zone);
 }
 
 std::string ZoneList(const std::vector<std::string>& Zones)

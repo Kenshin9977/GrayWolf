@@ -1599,7 +1599,7 @@ namespace
                         for (int I = 0; I < 3; I++)
                         {
                             Scene.Sky.Sun[I] = Axis[I];   // toward the sun
-                            Sun.Dir[I] = -Axis[I];
+                            Sun.Dir[I] = Axis[I];
                             Sun.Color[I] = Color[I] * Light;
                         }
                         Scene.Lights.push_back(Sun);

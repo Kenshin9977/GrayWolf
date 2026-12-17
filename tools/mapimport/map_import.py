@@ -5,6 +5,8 @@
 GLB = "map.glb"
 MATERIALS = ""
 SKY = ""
+SKY_IMAGE = ""
+SKY_HIDES_MODEL = False
 SUN = None
 ATMOSPHERE = False
 PROPS = "fast"
@@ -81,6 +83,9 @@ def read_glb(path):
 DOC, BIN = read_glb(os.path.join(DIR, GLB))
 DTYPE = {5126: np.float32, 5121: np.uint8, 5123: np.uint16, 5125: np.uint32}
 WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+# the most UV sets a primitive has: a blended surface's layer k is drawn on its TEXCOORD_k, a mesh's
+# UV map "UVMap<k>" (the sidecar layer's "uv_set")
+UV_SETS = max([1] + [sum(k.startswith("TEXCOORD_") for k in p["attributes"]) for m in DOC.get("meshes", []) for p in m["primitives"]])
 
 
 def accessor(i):
@@ -245,12 +250,12 @@ def is_decal(index):
 
 # ---- meshes: a glTF mesh read as arrays (every primitive, its triangles numbering their glTF
 # material), then one Blender mesh with a material slot per material used
-ARRAYS = ("pos", "nrm", "uv", "col", "wts", "lgt", "lmuv", "lm")
+ARRAYS = ("pos", "nrm", "uv", "xuv", "col", "wts", "lgt", "lmuv", "lm")
 
 
 def gather(index):
     src = DOC["meshes"][index]
-    pos, nrm, uv, col, wts, lgt, lmuv, lm, idx, tmat, lift = [], [], [], [], [], [], [], [], [], [], []
+    pos, nrm, uv, xuv, col, wts, lgt, lmuv, lm, idx, tmat, lift = [], [], [], [], [], [], [], [], [], [], [], []
     base = 0
     for p in src["primitives"]:
         a = p["attributes"]
@@ -258,6 +263,12 @@ def gather(index):
         pos.append(P)
         nrm.append(accessor(a["NORMAL"]) if "NORMAL" in a else np.zeros_like(P))
         uv.append(accessor(a["TEXCOORD_0"]) if "TEXCOORD_0" in a else np.zeros((len(P), 2), np.float32))
+        # the other UV sets (TEXCOORD_1..), zero where a primitive has fewer
+        x = np.zeros((len(P), UV_SETS - 1, 2), np.float32)
+        for k in range(1, UV_SETS):
+            if "TEXCOORD_%d" % k in a:
+                x[:, k - 1] = accessor(a["TEXCOORD_%d" % k])
+        xuv.append(x)
         col.append(accessor(a["COLOR_0"]) if "COLOR_0" in a else np.full((len(P), 4), 255, np.uint8))
         # a layered material's blend weights (G the second layer's, B the third's, A the fourth's)
         wts.append(accessor(a["_LAYER_WEIGHTS"]) if "_LAYER_WEIGHTS" in a else np.full((len(P), 4), 255, np.uint8))
@@ -277,7 +288,7 @@ def gather(index):
         lift.append(np.full(len(P), DECAL_LIFT if is_decal(m) else 0.0, np.float32))
         base += len(P)
     g = {"pos": np.concatenate(pos).astype(np.float32) * np.float32(SCALE),
-         "nrm": np.concatenate(nrm).astype(np.float32), "uv": np.concatenate(uv),
+         "nrm": np.concatenate(nrm).astype(np.float32), "uv": np.concatenate(uv), "xuv": np.concatenate(xuv),
          "col": np.concatenate(col), "wts": np.concatenate(wts), "lgt": np.concatenate(lgt).astype(np.float32),
          "lmuv": np.concatenate(lmuv), "lm": np.concatenate(lm)}
     lift = np.concatenate(lift)
@@ -324,20 +335,27 @@ def make_mesh(name, g, origin=None):
     uvs = g["uv"][idx]
     uvs[:, 1] = 1.0 - uvs[:, 1]
     me.uv_layers.new(name="UVMap").uv.foreach_set("vector", uvs.astype(np.float32).ravel())
+    for k in range(1, UV_SETS):   # a blended surface's other layers' UV sets
+        if g["xuv"][:, k - 1].any():
+            xs = g["xuv"][:, k - 1][idx]
+            xs[:, 1] = 1.0 - xs[:, 1]
+            me.uv_layers.new(name="UVMap%d" % k).uv.foreach_set("vector", xs.astype(np.float32).ravel())
     if (g["lm"] > 0).any():
         lmuvs = g["lmuv"][idx]
         lmuvs[:, 1] = 1.0 - lmuvs[:, 1]
         me.uv_layers.new(name="Lightmap").uv.foreach_set("vector", lmuvs.astype(np.float32).ravel())
-        me.uv_layers.active_index = 0
         me.attributes.new("graywolf_lightmap", "INT", "POINT").data.foreach_set("value", g["lm"].astype(np.int32))
+    me.uv_layers.active_index = 0
     c = g["col"]
     if (c != 255).any():
         me.color_attributes.new("Col", "BYTE_COLOR", "POINT").data.foreach_set(
             "color_srgb", (c.astype(np.float32) / 255.0).ravel())
     w = g["wts"]
     if (w != 255).any():
-        me.color_attributes.new("LayerWeights", "BYTE_COLOR", "POINT").data.foreach_set(
-            "color_srgb", (w.astype(np.float32) / 255.0).ravel())   # the bytes as they are
+        # the bytes as they are (float: a Color Attribute node reads them unconverted, the layers'
+        # weights in the materials)
+        me.color_attributes.new("LayerWeights", "FLOAT_COLOR", "POINT").data.foreach_set(
+            "color", (w.astype(np.float32) / 255.0).ravel())
     L = g["lgt"]
     if L.any():
         me.color_attributes.new("BakedLight", "FLOAT_COLOR", "POINT").data.foreach_set(
@@ -523,11 +541,17 @@ for i in content:
         power = L.get("intensity", 1.0) / 683.0   # the glTF importer's photometric conversion
         ld.energy = power if kind == "SUN" else power * 4 * math.pi
         if kind == "SPOT":
-            ld.spot_size = 2 * L.get("spot", {}).get("outerConeAngle", math.pi / 4)
-            ld.spot_blend = 1.0
+            # the game's cones: its full-intensity inner cone as the blend (as Blender's glTF
+            # importer does; inner 0, the game keeping none, fades over the whole cone)
+            outer = L.get("spot", {}).get("outerConeAngle", math.pi / 4)
+            inner = L.get("spot", {}).get("innerConeAngle", 0.0)
+            ld.spot_size = 2 * outer
+            ld.spot_blend = min(1.0, max(0.0, 1.0 - inner / outer)) if outer > 0 else 1.0
         if kind != "SUN" and L.get("range"):
             ld.use_custom_distance = True
-            ld.cutoff_distance = L["range"] * SCALE
+            ld.cutoff_distance = L["range"]   # metres, as the glTF spec gives it
+        if L.get("extras", {}).get("shadows") is False:
+            ld.use_shadow = False   # the game casts no shadow from it
         ld.shadow_soft_size = 0
         ob = bpy.data.objects.new(name, ld)
         lights_col.objects.link(ob)
@@ -1058,7 +1082,11 @@ def sun_and_atmosphere():
 
 sun_and_atmosphere()
 
-if SKY:
+# the world's background: SKY, the sky cube made an equirectangular panorama (a linear .hdr in the
+# game's axes, as Blender's environment texture reads them: no turn needed), else SKY_IMAGE, the
+# sky's image as the game keeps it (a script written before SKY_IMAGE names it in SKY)
+SKY_FILE = next((f for f in (SKY, globals().get("SKY_IMAGE", "")) if f and os.path.exists(os.path.join(DIR, f))), "")
+if SKY_FILE:
     w = scene.world or bpy.data.worlds.new("World")
     scene.world = w
     w.use_nodes = True
@@ -1067,10 +1095,13 @@ if SKY:
         nt.nodes.remove(nd)
     bg = nt.nodes.new("ShaderNodeBackground")
     env = nt.nodes.new("ShaderNodeTexEnvironment")
-    env.image = bpy.data.images.load(os.path.join(DIR, SKY))
+    env.image = bpy.data.images.load(os.path.join(DIR, SKY_FILE))
     out = nt.nodes.new("ShaderNodeOutputWorld")
     nt.links.new(env.outputs["Color"], bg.inputs["Color"])
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
+    if SKY_FILE == SKY and globals().get("SKY_HIDES_MODEL"):   # the sky model drawing that cube (Black Ops) would hide it
+        for o in SKY_OBJECTS:
+            o.hide_render = o.hide_viewport = True
 
 
 def setup_views():

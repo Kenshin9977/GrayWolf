@@ -234,6 +234,16 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
             }
             Li.Radius = At<float>(Img, P + 0x2c);
             Li.CosHalfFovOuter = At<float>(Img, P + 0x30);
+            // OAT's T5/T6 ComPrimaryLight: canUseShadowMap 1, cosHalfFovInner 0x34, defName last
+            Li.CosHalfFovInner = At<float>(Img, P + 0x34);
+            Li.Shadows = Img[(size_t)P + 1] != 0;
+            Li.Def = StringAt(PointerAt(P + L.LightSize - 4));
+            if (L.LightAttenuation >= 0 && L.LightFalloff >= 0 && Li.Kind != Maps::Light::Type::Sun)
+            {
+                Li.HasFalloff = true;
+                Li.Attenuation = At<float>(Img, P + L.LightAttenuation);
+                for (int J = 0; J < 4; J++) Li.Falloff[J] = At<float>(Img, P + L.LightFalloff + J * 4);
+            }
             Scene.Lights.push_back(Li);
         }
     }

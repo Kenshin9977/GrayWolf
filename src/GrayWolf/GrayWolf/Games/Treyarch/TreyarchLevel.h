@@ -61,6 +61,8 @@ public:
         int64_t SurfaceSize = 0x50, SurfaceFirstVertex = 0, SurfaceTris = 0, SurfaceBaseIndex = 0, SurfaceMaterial = 0;
         // ComWorld: the primary light count and array, a light's size
         int64_t LightCount = 8, Lights = 0xc, LightSize = 0;
+        // a light's dAttenuation and falloff[4] (Black Ops II 0x48, 0x60; -1: not read)
+        int64_t LightAttenuation = -1, LightFalloff = -1;
         // Baked lighting (-1: the title's is not read): GfxSurface's lightmap index (u8, NoLightmap:
         // none), a packed vertex's lightmap UV (two UNORM16), GfxWorldDraw's lightmap count and
         // GfxLightmapArray array (8 bytes: primary, secondary image) in GfxWorld, the secondary

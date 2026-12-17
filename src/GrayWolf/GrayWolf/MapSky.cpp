@@ -1,0 +1,291 @@
+#include "stdafx.h"
+
+#include "MapSky.h"
+
+#include "CoDAssetType.h"
+#include "ExportNaming.h"
+#include "ExportWriters.h"
+#include "MapLive.h"
+#include "MapScene.h"
+#include "Strings.h"
+
+#include "DirectXTex.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <mutex>
+#include <vector>
+
+namespace Maps
+{
+    namespace
+    {
+        constexpr float Pi = 3.14159265358979f;
+
+        std::mutex ResultLock;
+        std::map<std::string, SkyPanorama>& Results()
+        {
+            static std::map<std::string, SkyPanorama> All;
+            return All;
+        }
+
+        // An image (a cube's face) as linear RGB floats (RGBA: four a texel)
+        struct Face
+        {
+            uint32_t W = 0, H = 0;
+            std::vector<float> Rgba;
+            void Sample(float S, float T, float* Out) const
+            {
+                // bilinear, clamped to the face (the seam between faces is one texel)
+                const float X = std::clamp(S * W - 0.5f, 0.0f, (float)W - 1), Y = std::clamp(T * H - 0.5f, 0.0f, (float)H - 1);
+                const uint32_t X0 = (uint32_t)X, Y0 = (uint32_t)Y;
+                const uint32_t X1 = (std::min)(X0 + 1, W - 1), Y1 = (std::min)(Y0 + 1, H - 1);
+                const float Fx = X - X0, Fy = Y - Y0;
+                const float* A = &Rgba[((size_t)Y0 * W + X0) * 4];
+                const float* B = &Rgba[((size_t)Y0 * W + X1) * 4];
+                const float* C = &Rgba[((size_t)Y1 * W + X0) * 4];
+                const float* D = &Rgba[((size_t)Y1 * W + X1) * 4];
+                for (int K = 0; K < 3; K++)
+                    Out[K] = (A[K] * (1 - Fx) + B[K] * Fx) * (1 - Fy) + (C[K] * (1 - Fx) + D[K] * Fx) * Fy;
+            }
+        };
+
+        // The image's faces, mip 0, as linear floats (SkyTexels): a cube's six (D3D's order: +X,
+        // -X, +Y, -Y, +Z, -Z) for Cube, a 2D image's one for Dome; false when it is not that
+        bool Faces(const void* Dds, size_t Size, const SkyLook& Look, std::vector<Face>& Out, SkyPanorama& R)
+        {
+            using namespace DirectX;
+            TexMetadata Meta;
+            ScratchImage Img;
+            if (FAILED(LoadFromDDSMemory(static_cast<const uint8_t*>(Dds), Size, DDS_FLAGS_NONE, &Meta, Img))) return false;
+            R.Format = std::to_string((int)Meta.format);
+            const bool Cube = Meta.IsCubemap() && Meta.arraySize >= 6 && Meta.width == Meta.height;
+            R.Fits = Look.Mapping == SkyMapping::Cube ? Cube : !Cube && Meta.dimension == TEX_DIMENSION_TEXTURE2D && Meta.depth == 1;
+            if (!R.Fits) return false;
+            R.Size = (uint32_t)Meta.width;
+            const bool Float = FormatDataType(Meta.format) == FORMAT_TYPE_FLOAT;
+            R.Hdr = Float || Look.Texels == SkyTexels::OverAlpha;
+            Out.resize(Cube ? 6 : 1);
+            for (size_t F = 0; F < Out.size(); F++)
+            {
+                const DirectX::Image* I = Img.GetImage(0, F, 0);
+                if (!I) return false;
+                ScratchImage Raw, Linear;
+                const DirectX::Image* From = I;
+                if (IsCompressed(I->format))
+                {
+                    if (FAILED(Decompress(*I, Float ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_UNKNOWN, Raw))) return false;
+                    From = Raw.GetImage(0, 0, 0);
+                }
+                // an 8-bit sky read as sRGB (Auto): sRGB in, linear out; the others as stored
+                const TEX_FILTER_FLAGS Filter = !Float && Look.Texels == SkyTexels::Auto ? TEX_FILTER_SRGB_IN : TEX_FILTER_DEFAULT;
+                if (From->format == DXGI_FORMAT_R32G32B32A32_FLOAT)
+                {
+                    if (FAILED(Linear.InitializeFromImage(*From))) return false;
+                }
+                else if (FAILED(Convert(*From, DXGI_FORMAT_R32G32B32A32_FLOAT, Filter | TEX_FILTER_FORCE_NON_WIC, TEX_THRESHOLD_DEFAULT, Linear)))
+                    return false;
+                const DirectX::Image* L = Linear.GetImage(0, 0, 0);
+                Face& Fc = Out[F];
+                Fc.W = (uint32_t)L->width, Fc.H = (uint32_t)L->height;
+                Fc.Rgba.resize((size_t)Fc.W * Fc.H * 4);
+                for (uint32_t Y = 0; Y < Fc.H; Y++)
+                    std::memcpy(&Fc.Rgba[(size_t)Y * Fc.W * 4], L->pixels + Y * L->rowPitch, (size_t)Fc.W * 16);
+                for (size_t K = 0; K < Fc.Rgba.size(); K += 4)
+                {
+                    float* T = &Fc.Rgba[K];
+                    float A = Look.Scale;
+                    if (Float) {}
+                    else if (Look.Texels == SkyTexels::Squared) T[0] *= T[0], T[1] *= T[1], T[2] *= T[2];
+                    else if (Look.Texels == SkyTexels::OverAlpha) A /= T[3] + 1e-6f;
+                    T[0] *= A, T[1] *= A, T[2] *= A;
+                }
+            }
+            return true;
+        }
+
+        // The cube's texel toward D (D3D's cube lookup: the major axis picks the face, the two
+        // others its s, t)
+        void Lookup(const std::vector<Face>& F, const float* D, float* Out)
+        {
+            const float X = D[0], Y = D[1], Z = D[2];
+            const float Ax = std::fabs(X), Ay = std::fabs(Y), Az = std::fabs(Z);
+            int I;
+            float Ma, Sc, Tc;
+            if (Ax >= Ay && Ax >= Az) I = X > 0 ? 0 : 1, Ma = Ax, Sc = X > 0 ? -Z : Z, Tc = -Y;
+            else if (Ay >= Az) I = Y > 0 ? 2 : 3, Ma = Ay, Sc = X, Tc = Y > 0 ? Z : -Z;
+            else I = Z > 0 ? 4 : 5, Ma = Az, Sc = Z > 0 ? X : -X, Tc = -Y;
+            F[I].Sample((Sc / Ma + 1) * 0.5f, (Tc / Ma + 1) * 0.5f, Out);
+        }
+
+        // WWII's dome toward D (a unit vector): sky_c's vertex shader turns the view a quarter
+        // (x, y) -> (-y, x), its pixel shader projects it
+        void Dome(const Face& F, const float* D, float* Out)
+        {
+            const float X = -D[1], Y = D[0], Z = D[2];
+            const float Q = 1 + std::fabs(0.919831f * Z + 0.080169f);
+            F.Sample(X * 0.5f / Q + 0.5f, Y * 0.5f / Q + 0.5f, Out);
+        }
+    }
+
+    WorldspawnSky SkyOfWorldspawn(const MapScene& Scene)
+    {
+        WorldspawnSky Out;
+        std::vector<Entity> Ents;
+        if (Scene.MapEnts.empty() || !ParseEntities(Scene.MapEnts, Ents)) return Out;
+        for (const Entity& E : Ents)
+        {
+            // the keys by name, a numbered one (MW3 on) named by the level's key table
+            Entity Named;
+            for (const auto& [K, V] : E)
+            {
+                const auto It = Scene.EntityKeys.find(K);
+                Named[It == Scene.EntityKeys.end() ? K : ExportNaming::Lower(It->second)] = V;
+            }
+            const auto Class = Named.find("classname");
+            if (Class == Named.end() || Class->second != "worldspawn") continue;
+            EntityFloats(Named, "skyrotation", &Out.Turn, 1);
+            if (float Angles[3]; EntityFloats(Named, "sundirection", Angles, 3))
+            {
+                float Axis[9];
+                AnglesToAxis(Angles, Axis);
+                Out.HasSun = true;
+                for (int K = 0; K < 3; K++) Out.Sun[K] = Axis[K];
+            }
+            break;
+        }
+        return Out;
+    }
+
+    std::string SkyCubeOfModel(const MapScene& Scene, SkyLook& Look)
+    {
+        const auto Model = Scene.Models.find(Scene.Sky.Model);
+        if (Scene.Sky.Model.empty() || Model == Scene.Models.end()) return std::string();
+        for (const Surface& S : Model->second.Surfaces)
+        {
+            const auto M = Scene.Materials.find(S.Material);
+            if (M == Scene.Materials.end()) continue;
+            const Material& Mat = M->second;
+            const std::string Techset = ExportNaming::Lower(Mat.Techset);
+            if (Techset.find("skycube") == std::string::npos && Techset.find("sky_cube") == std::string::npos) continue;
+            const std::string Cube = !Mat.ColorMap.empty() ? Mat.ColorMap : Mat.Textures.empty() ? std::string() : Mat.Textures.front().Image;
+            if (Cube.empty()) continue;
+            Look.Texels = SkyTexels::Squared;
+            Look.OfModel = true;
+            // MaterialConstantDef: name hash u32, name char[12], float4
+            const std::vector<uint8_t> None;
+            const std::vector<uint8_t>& B = Mat.Constants.empty() ? None : Mat.Constants[0];
+            for (size_t At = 0; At + 0x20 <= B.size(); At += 0x20)
+            {
+                const std::string Name(reinterpret_cast<const char*>(B.data() + At + 4), 12);
+                float V[4];
+                std::memcpy(V, B.data() + At + 0x10, 16);
+                if (Name.compare(0, 12, "skyBoxRotati") == 0)
+                {
+                    // (sin, cos, -sin, size): the vertex shader turns the view by it, and reads the
+                    // cube upside down when the size is negative (a cube holding two skies)
+                    Look.Turn = -std::atan2(V[0], V[1]) * 180 / Pi;
+                    Look.Flip = V[3] < 0;
+                }
+                else if (Name.compare(0, 12, "skyColorParm") == 0)
+                {
+                    Look.Texels = V[0] > 0 ? SkyTexels::OverAlpha : SkyTexels::Squared;
+                    Look.Scale = V[1];
+                }
+            }
+            return Cube;
+        }
+        return std::string();
+    }
+
+    std::filesystem::path SkyPanoramaFile(const std::filesystem::path& MapDir, const std::string& Image)
+    {
+        return MapDir / "textures" / (ExportNaming::SafeFileName(Image) + "_sky.hdr");
+    }
+
+    SkyPanorama WriteSkyPanorama(const void* Dds, size_t Size, const std::string& Out, const SkyLook& Look)
+    {
+        SkyPanorama R;
+        std::vector<Face> F;
+        R.Seen = Dds != nullptr && Size > 0;
+        if (!R.Seen || !Faces(Dds, Size, Look, F, R)) return R;
+        // a cube: four faces around the horizon (the width four faces'); a dome: its rim (about
+        // three widths), two kept; at most 4096, the height half
+        R.Width = std::clamp(R.Size * (F.size() == 6 ? 4 : 2), 64u, 4096u);
+        const uint32_t W = R.Width, H = W / 2;
+        std::vector<float> Pixels((size_t)W * H * 4);
+        const float Cos = std::cos(Look.Turn * Pi / 180), Sin = std::sin(Look.Turn * Pi / 180);
+        for (uint32_t J = 0; J < H; J++)
+        {
+            // Blender's environment texture: u = 0.5 - azimuth / 2pi (azimuth from +X toward +Y),
+            // v = 0.5 + elevation / pi (the file's first row is v = 1, straight up)
+            const float Elevation = (0.5f - (J + 0.5f) / H) * Pi;
+            for (uint32_t I = 0; I < W; I++)
+            {
+                const float Azimuth = (0.5f - (I + 0.5f) / W) * 2 * Pi;
+                const float G[3] = { std::cos(Elevation) * std::cos(Azimuth), std::cos(Elevation) * std::sin(Azimuth), std::sin(Elevation) };
+                // the sky turned by Turn: what is seen toward G is the image's toward G turned back
+                const float Back[3] = { Cos * G[0] + Sin * G[1], -Sin * G[0] + Cos * G[1], Look.Flip ? -G[2] : G[2] };
+                float* P = &Pixels[((size_t)J * W + I) * 4];
+                if (F.size() == 6) Lookup(F, Back, P);
+                else Dome(F[0], Back, P);
+                P[3] = 1;
+            }
+        }
+        // the brightest region above the horizon (a sky mirrored below it has the sun there too):
+        // the mean direction of the texels within 10% of the brightest
+        const auto Lum = [&](size_t K) { return Pixels[K * 4] * 0.2126f + Pixels[K * 4 + 1] * 0.7152f + Pixels[K * 4 + 2] * 0.0722f; };
+        float Top = 0;
+        for (size_t K = 0; K < (size_t)W * (H / 2); K++) Top = (std::max)(Top, Lum(K));
+        double Sum[3] = { 0, 0, 0 };
+        for (uint32_t J = 0; J < H / 2; J++)
+        {
+            const float E = (0.5f - (J + 0.5f) / H) * Pi;
+            for (uint32_t I = 0; I < W; I++)
+                if (Lum((size_t)J * W + I) >= 0.9f * Top)
+                {
+                    const float A = (0.5f - (I + 0.5f) / W) * 2 * Pi;
+                    // (each texel weighs its solid angle)
+                    Sum[0] += std::cos(E) * std::cos(E) * std::cos(A), Sum[1] += std::cos(E) * std::cos(E) * std::sin(A), Sum[2] += std::cos(E) * std::sin(E);
+                }
+        }
+        const double Len = std::sqrt(Sum[0] * Sum[0] + Sum[1] * Sum[1] + Sum[2] * Sum[2]);
+        for (int K = 0; K < 3 && Len > 0; K++) R.Bright[K] = (float)(Sum[K] / Len);
+        std::error_code Ec;
+        std::filesystem::create_directories(std::filesystem::path(Out).parent_path(), Ec);
+        R.Written = ExportWriters::WritePixels(Pixels.data(), W, H, true, Out);
+        return R;
+    }
+
+    void WatchSky(const std::string& ImageFile, const std::string& Out, const SkyLook& Look)
+    {
+        ExportWriters::WatchImage(ImageFile, [Out, Look](const XImageDDS& Dds) {
+            const SkyPanorama R = WriteSkyPanorama(Dds.DataBuffer, Dds.DataSize, Out, Look);
+            std::lock_guard<std::mutex> G(ResultLock);
+            Results()[ExportNaming::Lower(Out)] = R;
+        });
+    }
+
+    SkyPanorama SkyResult(const std::string& Out)
+    {
+        std::lock_guard<std::mutex> G(ResultLock);
+        const auto It = Results().find(ExportNaming::Lower(Out));
+        return It == Results().end() ? SkyPanorama() : It->second;
+    }
+
+    SkyPanorama SkyFromFile(const std::string& ImageFile, const std::string& Out, const SkyLook& Look)
+    {
+        if (SkyPanorama Done = SkyResult(Out); Done.Seen) return Done;
+        if (ExportNaming::Lower(std::filesystem::path(ImageFile).extension().string()) != ".dds") return SkyPanorama();
+        std::ifstream In(std::filesystem::path(ImageFile), std::ios::binary);
+        const std::vector<char> Bytes((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+        const SkyPanorama R = WriteSkyPanorama(Bytes.data(), Bytes.size(), Out, Look);
+        std::lock_guard<std::mutex> G(ResultLock);
+        Results()[ExportNaming::Lower(Out)] = R;
+        return R;
+    }
+}

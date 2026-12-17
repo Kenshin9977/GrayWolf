@@ -82,6 +82,9 @@ public:
         int64_t Size = 0, Color = 0, Dir = 0, Origin = 0, Radius = 0, CosHalfFov = 0, Def = -1;
         int64_t Count = 0xc, Array = 0x10;   // ComWorld's count (u32) and array
         int64_t TypeAt = 0;                  // the type byte (Modern Warfare 2019: 1, after the spawn flags)
+        // canUseShadowMap's byte (-1: not read). cosHalfFovInner follows cosHalfFovOuter in every
+        // title's record (OAT's IW3-IW5 structs, C2M's later ComPrimaryLights)
+        int64_t Shadow = -1;
     };
 
     // A dynamic entity's pose (a quaternion, the origin) and its model in its record

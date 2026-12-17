@@ -47,7 +47,7 @@ install is never written to and no game is started. One export runs at a time. W
 keeps the server running, GrayWolf cannot update itself: close the client first.
 
 The server changes none of your settings but one, and only with your answer: full-size images.
-For Modern Warfare 2019, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4, an export follows
+For Modern Warfare 2019, Modern Warfare II, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4, an export follows
 the `cdn_images` setting the GUI uses ([Updates and network](updates-and-network.md#full-size-images-from-the-games-cdn)).
 When it is `ask`, the server asks you once, through your client, before the export; your answer
 is saved as `cdn_images`, and neither the GUI nor the server asks again. With a client that cannot

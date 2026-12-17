@@ -59,6 +59,10 @@ const XMaterial_t GameBlackOps::ReadXMaterial(uint64_t MaterialPointer)
     // The blend mode (src/dst RGB blend factors) as a material setting, exported to
     // "<name>_settings.txt"
     AddBlendMode(Result, MaterialData.StateBitsTablePtr, MaterialData.StateBitsCount);
+    // a sky box's constants (skyBoxRotation: how its cube is turned, for a map's sky panorama,
+    // MapSky.h); the other materials' are not read
+    if (Result.TechsetName.find("sky_cubemap") != std::string::npos)
+        GameReaders::AddIwMaterialConstants(Result, MaterialData.ConstantTablePtr, MaterialData.ConstantCount);
     return Result;
 }
 

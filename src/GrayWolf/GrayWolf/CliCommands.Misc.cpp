@@ -43,6 +43,8 @@
 #include "WraithModel.h"
 #include "Games/Common/MeshDecode.h"
 #include "DiskGame.h"
+#include "NameDbUpdater.h"
+#include "Games/Treyarch/TreyarchHashNames.h"
 
 // Assertions that need neither game files nor a window, so they can run anywhere.
 // Returns the number of failures and appends each one to Failures.
@@ -564,6 +566,22 @@ static int SelfTest(std::string& Failures)
 
         std::filesystem::remove(BinPath, Ec);
         std::filesystem::remove(Path, Ec);
+    }
+
+    // hash-slinging-slasher's rows: each name checked against its key under its game's rule
+    {
+        uint64_t H = 0;
+        bool Iw = false;
+        // BO4's FNV-1a 64 from 0xCBF29CE484222325, kept on 63 bits (its top bit set here)
+        Check(NameDbUpdater::HashSlingerVerifies("blkops04", "fx", 0x36a9dd505e78aull, "zm_ai/fx8_dog_tail_glow", H, Iw) && !Iw &&
+              H == 0x36a9dd505e78aull, "HashSlinger BO4 fx", std::format("{:x}", H));
+        Check(NameDbUpdater::HashSlingerVerifies("blkops04", "fx", 0x36a9dd505e78aull, "ZM_AI/FX8_DOG_TAIL_GLOW", H, Iw), "HashSlinger case", "");
+        Check(!NameDbUpdater::HashSlingerVerifies("blkops04", "fx", 0x36a9dd505e78bull, "zm_ai/fx8_dog_tail_glow", H, Iw), "HashSlinger wrong key", "");
+        // the same name under an IW game's basis does not give it
+        Check(!NameDbUpdater::HashSlingerVerifies("blackop6", "fx", 0x36a9dd505e78aull, "zm_ai/fx8_dog_tail_glow", H, Iw), "HashSlinger family", "");
+        Check(!NameDbUpdater::HashSlingerVerifies("unknown", "fx", 0x36a9dd505e78aull, "zm_ai/fx8_dog_tail_glow", H, Iw), "HashSlinger game", "");
+        const auto Alias = Treyarch::HashedAliases(DiskGame::Kind::Fx, "zm_ai/fx8_dog_tail_glow");
+        Check(Alias.size() == 1 && Alias[0] == "fx_36a9dd505e78a", "Treyarch::HashedAliases", Alias.empty() ? "" : Alias[0]);
     }
 
     // The mesh decoder every model reader shares

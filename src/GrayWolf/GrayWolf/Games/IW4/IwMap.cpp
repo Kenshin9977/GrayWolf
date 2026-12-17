@@ -192,7 +192,7 @@ namespace Iw64
         LightLayout Lights;
         Lights.Size = M.LightSize, Lights.Color = LightColor, Lights.Dir = LightDir, Lights.Origin = M.LightOrigin;
         Lights.Radius = M.LightRadius, Lights.CosHalfFov = M.LightCosOuter, Lights.Def = M.LightSize - Game.Readers->PointerSize;
-        Lights.Count = M.LightCount, Lights.Array = M.Lights;
+        Lights.Count = M.LightCount, Lights.Array = M.Lights, Lights.Shadow = 1;
         AddPrimaryLights(Scene, Lights);
 
         // ---- the sky: the first sky's image

@@ -115,9 +115,12 @@ namespace
                     Z.ReadMaterials(C, Materials());
                     Vfx::Counts N;
                     ExportEffects(C, T, "particlesystem", [&](int64_t Pos, const std::string& Name, std::string& J) {
-                        // an asset another zone defines: its name hash (bit 63), named as that zone names it
-                        return Vfx::ReadSystem(Z, BO6::VfxLayout(), Pos, Name, J, &N, [](uint64_t A) {
-                            return A >> 63 ? GameBlackOps6::HashedName("asset", A) : std::string();
+                        // an asset another zone defines: its name hash (bit 63), named as that zone names it; a
+                        // sound alias's (FNV-1a 64 of its name) also by the string names' keys (KnownHash)
+                        return Vfx::ReadSystem(Z, BO6::VfxLayout(), Pos, Name, J, &N, [this](uint64_t A) {
+                            if (!(A >> 63)) return std::string();
+                            if (std::string K = KnownHash(A & 0x7FFFFFFFFFFFFFFFull); !K.empty()) return K;
+                            return GameBlackOps6::HashedName("asset", A);
                         });
                     });
                     for (const auto& [K, V] : N.Named()) Counter(K) += V;
@@ -933,6 +936,10 @@ namespace
                 auto [G, New] = Group.emplace(Material, Mesh.Surfaces.size());
                 if (New) Mesh.Surfaces.push_back({ Material, {}, {} });
                 Maps::Surface& Out = Mesh.Surfaces[G->second];
+                // a blended surface's other UV sets (Layers pairs a vertex in a row, the first its
+                // Uv), as many as the material's first surface has (Maps::WorldBuilder's rule)
+                const uint32_t More = std::min(Layers - 1, Maps::WorldBuilder::MaxMoreUvs);
+                if (New) Out.UvSets = 1 + More;
                 const uint32_t Base = (uint32_t)Out.Vertices.size();
                 const float Ox = At<float>(Img, Rec), Oy = At<float>(Img, Rec + 4), Oz = At<float>(Img, Rec + 8), Scale = At<float>(Img, Rec + 12);
                 for (uint32_t V = 0; V < Vertices; V++)
@@ -946,6 +953,9 @@ namespace
                     Vx.Normal[0] = Normal.X, Vx.Normal[1] = Normal.Y, Vx.Normal[2] = Normal.Z;
                     for (int J = 0; J < 2; J++) Vx.Uv[J] = ExportNaming::At<float>(Tz, Pos + Uv + (int64_t)V * 8 * Layers + J * 4);
                     if (Cl != 0) std::memcpy(Vx.Color, Tz.data() + Pos + Cl + (int64_t)V * 4, 4);
+                    for (uint32_t L = 1; L < Out.UvSets; L++)
+                        for (int J = 0; J < 2; J++)
+                            Out.MoreUvs.push_back(L <= More ? ExportNaming::At<float>(Tz, Pos + Uv + ((int64_t)V * Layers + L) * 8 + J * 4) : 0.0f);
                     Out.Vertices.push_back(Vx);
                 }
                 const uint16_t Faces = At<uint16_t>(Img, Sf + L.SfFaces), Tables = At<uint16_t>(Img, Sf + L.SfTables);
@@ -965,6 +975,10 @@ namespace
                 }
             }
             std::erase_if(Mesh.Surfaces, [](const Maps::Surface& One) { return One.Indices.empty(); });
+            // a blended surface's vertex colours are its layers' weights (Maps::BuildWorld's rule)
+            for (const Maps::Surface& One : Mesh.Surfaces)
+                if (One.UvSets > 1)
+                    if (const auto It = Scene.Materials.find(One.Material); It != Scene.Materials.end()) It->second.Colors = Maps::VertexColors::LayerWeights;
             if (!Mesh.Surfaces.empty()) Scene.Objects.push_back(std::move(Mesh));
         }
 
@@ -1079,6 +1093,7 @@ namespace
                     }
                     Out.Radius = At<float>(Img, L + 100);
                     Out.CosHalfFovOuter = At<float>(Img, L + 136);
+                    Out.CosHalfFovInner = At<float>(Img, L + 140);
                     Scene.Lights.push_back(Out);
                     Counter(std::format("map_lights_type{}", Type))++;
                 }
@@ -1107,7 +1122,7 @@ namespace
                     const uint8_t Kind = Img[(size_t)(Rec + 141)];
                     Out.Kind = Kind == 2 ? Maps::Light::Type::Spot : Maps::Light::Type::Point;
                     Out.Radius = At<float>(Img, Rec + 80);
-                    if (Kind == 2) Out.CosHalfFovOuter = At<float>(Img, Rec + 116);
+                    if (Kind == 2) Out.CosHalfFovOuter = At<float>(Img, Rec + 116), Out.CosHalfFovInner = At<float>(Img, Rec + 120);
                     Scene.Lights.push_back(Out);
                     Counter(std::format("map_lights_type{}", Kind))++;
                 }
@@ -1169,6 +1184,11 @@ namespace
     class BlackOps6Game final : public DiskGame::IDiskGame
     {
     public:
+        // an asset named since the install index was built: the hash name it keeps (IwctxReaders)
+        std::vector<std::string> IndexAliases(DiskGame::Kind K, const std::string& Name) const override
+        {
+            return IwctxReaders::HashedAliases(K, Name);
+        }
         explicit BlackOps6Game(bool Campaign) : Campaign(Campaign) {}
         const char* Id() const override { return Campaign ? "bo6sp" : "bo6"; }
         const char* Title() const override { return Campaign ? "Call of Duty: Black Ops 6 (campaign)" : "Call of Duty: Black Ops 6"; }

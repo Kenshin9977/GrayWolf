@@ -205,7 +205,33 @@ namespace PackedXAnim
         {
             auto StreamInfo = CoDAssets::GameInstance->Read<TStreamInfo>(animHeader.DataInfo.StreamInfoPtr + i * 16);
 
-            animBuffers.push_back(CoDAssets::GamePackageCache->ExtractPackageObject(StreamInfo.StreamKey, StreamInfo.Size, bufferSize));
+            // the data info's flag bit 0 clear: the buffers are in the zone, the key a pointer to
+            // them (the tables read u32 size bytes there; MWII's and MWIII's facial anims)
+            if ((animHeader.DataInfo.Flags & 1) == 0)
+            {
+                auto Held = std::make_unique<uint8_t[]>((size_t)StreamInfo.Size + 16);
+                if (StreamInfo.StreamKey != 0 && StreamInfo.Size != 0 &&
+                    CoDAssets::GameInstance->Read(Held.get(), StreamInfo.StreamKey, StreamInfo.Size) != StreamInfo.Size)
+                    throw std::runtime_error(std::format("anim buffer {} of {} ({} bytes in the zone) not read", i, Offsets, StreamInfo.Size));
+                animBuffers.push_back(std::move(Held));
+            }
+            // an unset entry (key 0, 0 bytes): a buffer the anim lists but has no data in (MWII's
+            // facial_death_*, 54 of ingame_base_mp's 1 874: 4 listed, only the first set); usable
+            // only when no random data points into it
+            else if (StreamInfo.StreamKey == 0 && StreamInfo.Size == 0 && i > 0)
+            {
+                const auto A = CoDAssets::GameInstance->Read<uint32_t>(animHeader.DataInfo.OffsetPtr2 + i * 4);
+                const auto B = CoDAssets::GameInstance->Read<uint32_t>(animHeader.DataInfo.OffsetPtr + i * 4);
+                if (A != (uint32_t)-1 || B != (uint32_t)-1)
+                    throw std::runtime_error(std::format("anim buffer {} of {} unset, its data at {:x} / {:x}", i, Offsets, A, B));
+                animBuffers.push_back(std::make_unique<uint8_t[]>(16));
+            }
+            else
+                animBuffers.push_back(CoDAssets::GamePackageCache->ExtractPackageObject(StreamInfo.StreamKey, StreamInfo.Size, bufferSize));
+            // a buffer no package holds: the keys cannot be read (an exception, not a read at null)
+            if (!animBuffers.back())
+                throw std::runtime_error(std::format("anim buffer {} of {} (key {:x}, {} bytes, flags {:x}) not in a package", i, Offsets, StreamInfo.StreamKey,
+                                                     StreamInfo.Size, (uint64_t)animHeader.DataInfo.Flags));
 
             if (i == 0)
             {

@@ -19,6 +19,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <format>
 #include <map>
@@ -73,13 +74,18 @@ int RunRenderFxCli(const CliOptions& Options)
     if (Frames > 1) std::memset(Sheet.GetPixels(), 0, Sheet.GetPixelsSize());
 
     size_t Particles = 0, Effects = 0;
+    double SimMs = 0;   // the slowest frame's simulation
+    float Shake = 0;
     bool Ok = true;
     std::map<std::string, int> Types;
     for (int K = 0; K < Frames && Ok; K++)
     {
         const double Ms = StartMs + K * StepMs;
         FxPreview::Frame F;
+        const auto T0 = std::chrono::steady_clock::now();
         Scene.Sim->Evaluate(Ms, F);
+        SimMs = std::max(SimMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count());
+        Shake = std::max(Shake, F.Shake);
         Particles = std::max(Particles, F.Particles.size() + F.Trails.size());
         Effects = std::max(Effects, F.Effects);
         for (const auto& P : F.Particles) Types[P.El ? P.El->TypeName : "?"]++;
@@ -104,10 +110,25 @@ int RunRenderFxCli(const CliOptions& Options)
     std::string Drawn;
     for (const auto& [Name, N] : Types)
         if (N) Drawn += (Drawn.empty() ? "" : ",") + Name + ":" + std::to_string(N);
+    // the forces on the root effect's particles (a name-guessed field marked), its mesh shapes
+    std::string Fields;
+    size_t MeshTriangles = 0;
+    const auto AddField = [&](const FxPreview::ForceField& F) {
+        Fields += (Fields.empty() ? "" : ",") + (F.Name.empty() ? std::string("field") : F.Name) + (F.Guessed ? "(guessed)" : "");
+    };
+    for (const auto& F : Scene.Fx->Fields) AddField(F);
+    for (const auto& E : Scene.Fx->Elements)
+    {
+        for (const auto& F : E.Fields) AddField(F);
+        MeshTriangles += E.MeshArea.size();
+    }
+    if (MeshTriangles) Fields += (Fields.empty() ? "" : ",") + std::format("mesh:{}", MeshTriangles);
     CliReport(Options, std::format("result={}\nout={}\neffect={}\nelements={}\nduration_ms={:.0f}\ntime_ms={:.0f}\nframes={}\n"
-                                   "particles_max={}\neffects_max={}\ndrawn={}\nradius={:.1f}\nimages_indexed={}\ntextures_missing={}\n",
+                                   "particles_max={}\neffects_max={}\ndrawn={}\nradius={:.1f}\nimages_indexed={}\ntextures_missing={}\n"
+                                   "sim_ms_max={:.2f}\nfields={}\nshake_max={:.2f}\n",
                                    Ok ? "ok" : "error", Out, Scene.Fx->Name, Scene.Fx->Elements.size(), Scene.DurationMsec, StartMs,
-                                   Frames, Particles, Effects, Drawn, Scene.Radius, Scene.Textures->Size(), R.TexturesMissing()));
+                                   Frames, Particles, Effects, Drawn, Scene.Radius, Scene.Textures->Size(), R.TexturesMissing(), SimMs,
+                                   Fields, Shake));
     return Ok ? 0 : 5;
 }
 

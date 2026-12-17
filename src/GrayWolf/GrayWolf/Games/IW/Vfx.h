@@ -37,6 +37,7 @@ namespace Vfx
         Vec4,       // float4
         Curve,      // {keys pointer, i32 count, float scale}; a key {time, value, invTimeDelta, pad}
         CurveArray, // a pointer to Count curves {keys pointer, i32 count, pad} (BO6/BO7), their scales apart (Field::Scale)
+        Bytes,      // a pointer to bytes, their u32 count at Field::Scale (-1: Count bytes): written as hex
     };
     struct Field
     {
@@ -44,7 +45,7 @@ namespace Vfx
         int64_t Offset = 0;
         FieldType Type = FieldType::F32;
         int Count = 1;       // an array of Count values (curves 16 bytes apart)
-        int64_t Scale = -1;  // CurveArray: the f32[Count] scales in the data (-1: none, scale 1)
+        int64_t Scale = -1;  // CurveArray: the f32[Count] scales in the data (-1: none, scale 1); Bytes: the u32 count
         int64_t Via = -1;    // read through the pointer at this offset of the parent (-1: in the parent)
     };
 
@@ -56,7 +57,8 @@ namespace Vfx
     }
 
     // What a module's linked asset list holds (one entry per Layout::AssetSize bytes)
-    enum class AssetKind { None, Material, Model, Effect, Sound, VectorField, LightDef, ParticleSim, Physics, Decal };
+    // (SoundHash: the sound alias's name hash at the entry's 0, named by ReadSystem's Outside)
+    enum class AssetKind { None, Material, Model, Effect, Sound, VectorField, LightDef, ParticleSim, Physics, Decal, SoundHash };
 
     struct Module
     {
@@ -91,6 +93,9 @@ namespace Vfx
         int64_t AssetSize = 0x20;       // ParticleLinkedAssetDef
         // a material's atlas: its u8 row and column counts in the Material (-1: not read)
         int64_t MaterialAtlasRows = -1, MaterialAtlasCols = -1;
+        // the particle sim and vector field assets written whole when the zone holds them: the
+        // sim's size (0: its name only) and the field's sub field size (0: its name only)
+        int64_t ParticleSimSize = 0, VectorFieldSub = 0;
         std::vector<const char*> ElementTypes;
         std::vector<Module> Modules;
 
@@ -101,12 +106,15 @@ namespace Vfx
     struct Counts
     {
         size_t Emitters = 0, States = 0, Modules = 0, Unknown = 0;
+        // linked asset lists the zone does not hold, entries no name was read for
+        size_t AssetListsOutside = 0, AssetsUnnamed = 0;
         std::map<int, size_t> UnknownIds;   // unknown type id -> modules
         std::set<std::string> Images;       // the images the materials read list ("$" ones left out)
         // the kind's counters by name (vfx_emitters, vfx_modules, vfx_modules_unknown)
         std::map<std::string, size_t> Named() const
         {
-            return { { "vfx_emitters", Emitters }, { "vfx_modules", Modules }, { "vfx_modules_unknown", Unknown } };
+            return { { "vfx_emitters", Emitters }, { "vfx_modules", Modules }, { "vfx_modules_unknown", Unknown },
+                     { "vfx_asset_lists_outside", AssetListsOutside }, { "vfx_assets_unnamed", AssetsUnnamed } };
         }
     };
 

@@ -10,6 +10,8 @@
 #include "PackedZones.h"
 #include "ZonekitZone.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <format>
@@ -433,5 +435,27 @@ namespace IWMaterialBooks
     {
         if (!Booked.empty()) T.Counters[Filled] += Booked.size();
         if (!NotBooked.empty()) T.Counters[Unfilled] += NotBooked.size();
+    }
+
+    void AddEffectDetails(std::string& Json, Lookup& Books)
+    {
+        auto J = nlohmann::ordered_json::parse(Json, nullptr, false);
+        if (J.is_discarded()) return;
+        bool Changed = false;
+        const std::function<void(nlohmann::ordered_json&)> Visit = [&](nlohmann::ordered_json& V) {
+            if (V.is_array())
+                for (auto& E : V) Visit(E);
+            if (!V.is_object()) return;
+            Extra X;
+            if (const auto M = V.find("material"); M != V.end() && M->is_string() && Books.Details(M->get<std::string>(), X))
+            {
+                if (!V.contains("atlas") && X.Rows > 0 && X.Cols > 0) V["atlas"] = { X.Rows, X.Cols };
+                if (V.value("techset", std::string()).empty() && !X.Techset.empty()) V["techset"] = X.Techset;
+                Changed = true;
+            }
+            for (auto& [K, E] : V.items()) Visit(E);
+        };
+        Visit(J);
+        if (Changed) Json = J.dump(1, '\t', false, nlohmann::ordered_json::error_handler_t::replace) + "\n";
     }
 }

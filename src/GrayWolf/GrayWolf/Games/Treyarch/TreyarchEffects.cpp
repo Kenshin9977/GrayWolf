@@ -946,6 +946,90 @@ namespace
 
 namespace
 {
+    // Cold War's visual graphs, read as the game samples them (BlackOpsColdWar.exe 0x97f9cd0,
+    // its callers 0x9837e40, 0x98347c3, 0xc2d3c00, 0x981c660, 0x982f23e): twelve graphs at
+    // 0x80, 12 bytes each {u32 first, u32 second, u16 first count, u16 second count}, the
+    // indices into a float pool the element points to at 0x138 (u32@0x2ec floats, one pool a
+    // zone). A graph's sample i is the curve's entry min(i, count - 1), Dim floats wide (graph
+    // 1: 2, graph 4: 3, else 1); a curve of count 0 gives its default (graph 0 0xffffffff,
+    // graph 4's and 6's first curve 1.0, else 0). The particle's value is first + random *
+    // second, the colour (graph 0, packed RGBA bytes) between first and second by one random;
+    // the samples u8@0x337 + 1, lerped over the normalized life.
+    struct ColdWarGraphs
+    {
+        const ByteView& Img;
+        int64_t O = -1, Pool = -1;
+        uint32_t PoolCount = 0;
+
+        static int Dim(int G) { return G == 1 ? 2 : G == 4 ? 3 : 1; }
+        // graph G's curve C (0 first, 1 second) at sample I: Dim(G) values as their raw words
+        bool At(int G, int C, int I, uint32_t* Out) const
+        {
+            using ExportNaming::At;
+            const int64_t D = O + 0x80 + 12 * G;
+            const uint32_t Index = At<uint32_t>(Img, D + 4 * C);
+            const uint16_t Count = At<uint16_t>(Img, D + 8 + 2 * C);
+            const int N = Dim(G);
+            if (Count == 0)
+            {
+                const float One = 1.0f;
+                uint32_t Def = 0;
+                if (G == 0) Def = 0xffffffffu;
+                else if (C == 0 && (G == 4 || G == 6)) std::memcpy(&Def, &One, 4);
+                for (int K = 0; K < N; K++) Out[K] = Def;
+                return true;
+            }
+            const uint64_t K0 = (uint64_t)Index + (uint64_t)std::min<int>(I, Count - 1) * N;
+            if (Pool < 0 || K0 + N > PoolCount || Pool + (int64_t)(K0 + N) * 4 > (int64_t)Img.size()) return false;
+            for (int K = 0; K < N; K++) Out[K] = At<uint32_t>(Img, Pool + (int64_t)(K0 + K) * 4);
+            return true;
+        }
+        float F(uint32_t W) const
+        {
+            float V;
+            std::memcpy(&V, &W, 4);
+            return V;
+        }
+    };
+
+    // the visual samples as Black Ops III's (base: the first curves, amplitude: the second), the
+    // graphs the code names: colour 0, rotation 1 (delta, total), size 2 and 3 (3 read only with
+    // nonUniformScale, 0x9837e5d), scale 4 (three: a model's, a cloud's), and 5, 7, 8 sampled
+    // together by the light code (0x982f23e), written as intensity, radius and fov (their order
+    // in Black Ops III's visual state and their values: radius 25-150, fov 90); graphs 6, 9, 10
+    // and 11 by number
+    Json ColdWarVisualSamples(const Reader& R, int64_t O)
+    {
+        using ExportNaming::At;
+        const auto& Img = *R.Z.Image;
+        ColdWarGraphs G{ Img, O, R.Z.Off(R.PointerAt(O + 0x138)), At<uint32_t>(Img, O + 0x2ec) };
+        Json Out = Json::array();
+        if (G.Pool < 0 || G.PoolCount == 0) return Out;
+        const auto Used = [&](int Gi) { return At<uint16_t>(Img, O + 0x80 + 12 * Gi + 8) != 0 || At<uint16_t>(Img, O + 0x80 + 12 * Gi + 10) != 0; };
+        const int Count = At<uint8_t>(Img, O + 0x337) + 1;
+        for (int I = 0; I < Count; I++)
+        {
+            Json S;
+            for (int C = 0; C < 2; C++)
+            {
+                uint32_t W[12][3] = {};
+                for (int Gi = 0; Gi < 12; Gi++)
+                    if (!G.At(Gi, C, I, W[Gi])) return Json::array();
+                const uint32_t Col = W[0][0];
+                Json P{ { "color", Json::array({ Col & 0xff, (Col >> 8) & 0xff, (Col >> 16) & 0xff, Col >> 24 }) },
+                        { "rotationDelta", G.F(W[1][0]) }, { "rotationTotal", G.F(W[1][1]) },
+                        { "size", Json::array({ G.F(W[2][0]), G.F(W[3][0]) }) }, { "scale", G.F(W[4][0]) },
+                        { "scale3", Json::array({ G.F(W[4][0]), G.F(W[4][1]), G.F(W[4][2]) }) },
+                        { "lightIntensity", G.F(W[5][0]) }, { "lightRadius", G.F(W[7][0]) }, { "lightFov", G.F(W[8][0]) } };
+                for (int Gi : { 6, 9, 10, 11 })
+                    if (Used(Gi)) P["graph" + std::to_string(Gi)] = G.F(W[Gi][0]);
+                S[C == 0 ? "base" : "amplitude"] = std::move(P);
+            }
+            Out.push_back(std::move(S));
+        }
+        return Out;
+    }
+
     // a Cold War element as far as its tables say: its type (BO3's names, 17 a vector field), its
     // visuals (one asset, a list of 0x40, or a decal's list of material pairs) and four effects
     Json ColdWarElement(const Reader& R, int64_t O, bool Looping)
@@ -954,7 +1038,8 @@ namespace
         const auto& Img = *R.Z.Image;
         const uint8_t Type = At<uint8_t>(Img, O + 0x328), Count = At<uint8_t>(Img, O + 0x332);
         Json E;
-        E["type"] = Type < std::size(Bo3Types) ? Json(Bo3Types[Type]) : Type == 17 ? Json("vectorField") : Json(std::to_string(Type));
+        // 11 a lens flare, its klf at 0x110 (the table; Black Ops 4's number)
+        E["type"] = Type == 11 ? Json("lensFlare") : Type < std::size(Bo3Types) ? Json(Bo3Types[Type]) : Type == 17 ? Json("vectorField") : Json(std::to_string(Type));
         const char* Key = Type == 7 ? "model" : Type == 14 ? "effect" : Type == 17 ? "vectorField" : "material";
         const bool Drawn = Type <= 7 || Type == 12 || Type == 13 || Type == 14 || Type == 17;
         Json V = Json::array();
@@ -995,6 +1080,65 @@ namespace
             E["spawn"] = IntRange(0x188);
         E["spawnDelayMsec"] = IntRange(0x1a4);
         E["lifeSpanMsec"] = IntRange(0x1ac);
+        // the rest of Black Ops 4's element in its order, 0x84 on from BO4's spawn delay up to its
+        // reflection factor and 0x8c on for its collision box, placed by their values on
+        // mp_sm_central's 356 elements (graywolf-tools docs/games/T9.md, FX): the distance ranges
+        // 0x1b4, the spawn origin, offset and angles (radians), the angular velocity, the
+        // rotation, gravity and elasticity, the collision box; the flags as they are (BO4's bits
+        // not proven here)
+        const auto FRange = [&](int64_t P) { return Range(FxFloatRange{ At<float>(Img, O + P), At<float>(Img, O + P + 4) }); };
+        const auto FRanges = [&](int64_t P) { return Json::array({ FRange(P), FRange(P + 8), FRange(P + 16) }); };
+        const auto Hex = [](uint32_t V) {
+            char B[16];
+            std::snprintf(B, sizeof(B), "0x%08x", V);
+            return std::string(B);
+        };
+        E["flagsHex"] = Hex(At<uint32_t>(Img, O + 0x198));
+        E["extraFlagsHex"] = Hex(At<uint32_t>(Img, O + 0x19c));
+        E["spawnRange"] = FRange(0x1b4);
+        E["fadeInRange"] = FRange(0x1bc);
+        E["fadeOutRange"] = FRange(0x1c4);
+        E["spawnOrigin"] = FRanges(0x1cc);
+        E["spawnOffsetRadius"] = FRange(0x1e4);
+        E["spawnOffsetHeight"] = FRange(0x1ec);
+        E["spawnAngles"] = FRanges(0x1f4);
+        E["angularVelocity"] = FRanges(0x20c);
+        E["initialRotation"] = FRange(0x224);
+        E["gravity"] = FRange(0x22c);
+        E["elasticity"] = FRange(0x234);
+        float Box[6];
+        for (int I = 0; I < 6; I++) Box[I] = At<float>(Img, O + 0x264 + 4 * I);
+        E["collision"] = Json{ { "mins", Vec(Box, 3) }, { "maxs", Vec(Box + 3, 3) } };
+        // the atlas (BO4's FxElemAtlas, right after the type as there: 8 bytes at 0x329)
+        FxElemAtlas A{};
+        std::memcpy(&A, Img.data() + O + 0x329, sizeof(A));
+        E["atlas"] = Json{ { "behavior", A.Behavior }, { "index", A.Index }, { "fps", A.Fps }, { "loopCount", A.LoopCount },
+                           { "colIndexBits", A.ColIndexBits }, { "rowIndexBits", A.RowIndexBits },
+                           { "entryCount", 1 << ((A.ColIndexBits + A.RowIndexBits) & 15) } };
+        // the sounds by their 60-bit name hashes at 0x148 (spawn) and 0x150 (follow), BO4's order
+        const auto Sound = [&](int64_t P) {
+            const uint64_t H = At<uint64_t>(Img, O + P);
+            return H != 0 && R.Z.Hashed ? R.Z.Hashed(H, "sound") : std::string();
+        };
+        E["spawnSound"] = Sound(0x148);
+        E["followSound"] = Sound(0x150);
+        // a lens flare's (type 11) klf, behind the pointer at 0x110; a trail's (5) and a light's (8)
+        // records there are not read
+        if (const int64_t Q = R.Z.Off(R.PointerAt(O + 0x110)); Type == 11 && Q >= 0)
+            if (std::string N = R.Asset(R.PointerAt(Q)); !N.empty()) E["lensFlare"] = N;
+        // the velocity samples (0x118, 0x60 each, their interval count at 0x333): Black Ops III's.
+        E["velocitySamples"] = VelocitySamples(R, R.PointerAt(O + 0x118), At<uint8_t>(Img, O + 0x333) + 1);
+        // the visual samples, built from the graphs as the game samples them (the pointer at
+        // 0x140, Black Ops III's visual samples, is null in the zones)
+        E["visualSamples"] = ColdWarVisualSamples(R, O);
+        // the flag bits the game's code is seen testing on 0x198: the velocity graphs (local
+        // 24, world 25: 0xc2d38f2, 0xc2d39ff) and a second size graph (28: 0x9837e5d)
+        Json Flags = Json::array();
+        const uint32_t Fl = At<uint32_t>(Img, O + 0x198);
+        if (Fl & 0x1000000) Flags.push_back("hasVelocityGraphLocal");
+        if (Fl & 0x2000000) Flags.push_back("hasVelocityGraphWorld");
+        if (Fl & 0x10000000) Flags.push_back("nonUniformScale");
+        E["flags"] = std::move(Flags);
         return E;
     }
 }
@@ -1064,7 +1208,7 @@ MaterialKind(decltype(EffectZone::Material) Read, std::function<void(uint64_t Ad
         {
             auto J = Json::parse(Out);
             Extra(A, J);
-            Out = J.dump(1, '\t') + "\n";
+            Out = J.dump(1, '\t', false, Json::error_handler_t::replace) + "\n";
         }
         for (const auto& I : M.Images) Images.insert(I.Name);
         return true;

@@ -138,6 +138,9 @@ namespace IwctxReaders
     // '/' (Black Ops 7's HashIWAsset; a Black Ops 6 weapon's and a Modern Warfare III mapinfo's hash
     // at 0 are their names' too)
     uint64_t AssetHash(const std::string& Name);
+    // the <type>_<hex> names (63 bits, MWIII's 60) an install index built before a name was known
+    // keeps the asset under (IDiskGame::IndexAliases)
+    std::vector<std::string> HashedAliases(DiskGame::Kind K, const std::string& Name);
     // package_index's name indexes for these games (assets, strings, bones by their FNV-1a 64),
     // loaded once
     void LoadNameIndexes();

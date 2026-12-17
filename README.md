@@ -70,9 +70,14 @@ Every PC Call of Duty from 2003 to 2026, by its `--game` id:
 | 2003-2008 | `cod1`, `cod2`, `cod4`, `waw` |
 | 2009-2014 | `mw2`, `bo1`, `mw3`, `bo2`, `ghosts`, `codol` (Call of Duty Online), `aw` |
 | 2015-2019 | `bo3`, `iw` (Infinite Warfare), `mwr`, `ww2`, `bo4`, `mw2019` |
-| 2020-2026 | `coldwar`, `mw2cr` (Modern Warfare 2 Campaign Remastered), `vanguard`, `mwiii` / `mwiii_sp`, `bo6` / `bo6sp`, `bo7`, `mw4` / `mw4sp` |
+| 2020-2026 | `coldwar`, `mw2cr` (Modern Warfare 2 Campaign Remastered), `vanguard`, `mwii` / `mwii_sp` (Modern Warfare II: multiplayer, co-op and DMZ / campaign), `mwiii` / `mwiii_sp`, `bo6` / `bo6sp`, `bo7`, `mw4` / `mw4sp` |
 
 What each one exports, kind by kind, and what it reads: [doc/games.md](doc/games.md).
+
+A few games were built and tested on part of the game only: their other modes may be incomplete
+([detail](doc/games.md#tested-on-part-of-the-game)), and a report with the export log is welcome.
+- `mw2019`: multiplayer and Warzone only (the campaign is untested).
+- `bo7`: multiplayer and zombies only (the campaign is untested).
 
 ## Documentation
 
@@ -97,7 +102,10 @@ It uses [OpenAssetTools](https://github.com/Laupetin/OpenAssetTools) for the `*-
 [acts](https://github.com/ate47/atian-cod-tools) and [gsc-tool](https://github.com/xensik/gsc-tool)
 to decompile scripts, [cod-luajit-decompiler](https://github.com/Nico-Posada/cod-luajit-decompiler)
 and [CoDLuaDecompiler](https://github.com/Nico-Posada/CoDLuaDecompiler) to decompile Lua files,
-and [FFmpeg](https://ffmpeg.org) to decode WMA sounds. The model preview's environments
+and [FFmpeg](https://ffmpeg.org) to decode WMA sounds. The names of hashed assets come from the
+community's [cod-name-db](https://github.com/echo000/cod-name-db) (echo000) and
+[hash-slinging-slasher](https://github.com/KingslayerKyle/hash-slinging-slasher) (KingslayerKyle and
+its contributors). The model preview's environments
 (`environments\`) are baked from [Poly Haven](https://polyhaven.com) HDRIs, CC0 (public domain):
 Studio Small 09 and Empty Warehouse 01 by Sergej Majboroda, Kloofendal Overcast and Kloofendal 48d
 Partly Cloudy by Greg Zaal (`environments\NOTICE.txt`). The model viewport's ambient occlusion is

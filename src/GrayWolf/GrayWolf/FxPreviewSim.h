@@ -4,7 +4,9 @@
 // from its spawn time, life and its own randoms (a hash of the run's seed, the element and the
 // particle's sequence), so a time can be shown in any order (a slider, a restart, a frame of a
 // sequence) and always gives the same picture. Effects started by particles (runners, on death,
-// emitted along a path) are evaluated the same way from where and when they start.
+// on impact, emitted along a path) are evaluated the same way from where and when they start.
+// A particle that forces move (vector fields, attractors) or that bounces is integrated from its
+// birth each time instead (at most MaxSteps steps), still the same for the same time.
 
 #include "FxPreviewModel.h"
 
@@ -52,6 +54,7 @@ namespace FxPreview
         std::vector<TrailStrip> Trails;
         size_t Effects = 0;                      // effect instances evaluated (the root included)
         bool Capped = false;                     // the particle cap was reached
+        float Shake = 0;                         // the camera shakes living now, summed (CoD2's: 0..1 each)
     };
 
     struct SimOptions
@@ -67,6 +70,9 @@ namespace FxPreview
         // the ground colliding elements stop on (or die on): the effect's origin when its forward
         // is up (an impact on the ground) or its bounds stand on it, else this far below it
         float GroundBelow = 64;
+        // an integrated particle's steps (StepMsec each, fewer and longer past MaxSteps)
+        float StepMsec = 10;
+        int MaxSteps = 128;
     };
 
     class Simulator
@@ -85,8 +91,11 @@ namespace FxPreview
         float GroundZ() const;
 
     private:
+        // the vector fields placed so far, acting on the particles that use them (FxPreviewSim.cpp)
+        struct Fields;
         struct Instance
         {
+            std::shared_ptr<const Fields> Placed;   // its parents' fields and its own
             const Effect* Fx = nullptr;
             double StartMsec = 0;
             double LoopStopMsec = 1e300;        // looping elements spawn until then (effect time)

@@ -57,6 +57,9 @@ namespace Maps
         size_t EntitiesLeftOut = 0, OriginsAsStructs = 0, ModelsLeftOut = 0;
         // its vehicles kept as script_models (their shape, not their driving: BO3 has no such vehicle)
         size_t VehiclesAsModels = 0;
+        // the scene's primary lights made light entities (the sun left out; one beyond the sky box
+        // then counted in BeyondSkyBoxEntities)
+        size_t Lights = 0;
         // the drawn triangles and placements beyond the target's world (RadiantTarget.h), left out
         size_t BeyondWorld = 0;
         // drawn triangles another of the same sort key covers exactly (CoveredTriangles), left out

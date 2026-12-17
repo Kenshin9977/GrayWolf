@@ -7,6 +7,7 @@
 
 #include "Bo4Camos.h"
 #include "Bo4DiskExport.h"
+#include "Bo4EffectNames.h"
 #include "DBGameAssets.h"
 #include "DiskGame.h"
 #include "DiskGameSizes.h"
@@ -14,6 +15,7 @@
 #include "GameBlackOps4.h"
 #include "Games/Treyarch/TreyarchAnimOwners.h"
 #include "Games/Treyarch/TreyarchEffects.h"
+#include "Games/Treyarch/TreyarchHashNames.h"
 #include "Games/Treyarch/TreyarchLevelNames.h"
 #include "Games/Treyarch/TreyarchMaps.h"
 #include "Games/Treyarch/TreyarchPackages.h"
@@ -47,6 +49,18 @@ namespace
     std::string KnownName(uint64_t Hash);
     std::string NameOf(uint64_t Hash, bool Full);
     std::string FullName(uint64_t Hash) { return NameOf(Hash, true); }
+
+    // An effect's name: the asset name cache's, else Black Ops III's name of the same hash (its
+    // folders kept, as Black Ops III names it: Bo4EffectNames.h), else fx_<hash>. The effects'
+    // files and the references to them both, so a reference finds its file.
+    std::string EffectName(uint64_t Hash)
+    {
+        Hash &= HashMask;
+        const auto& Names = GameBlackOps4::AssetNameCache.NameDatabase;
+        if (Names.find(Hash) != Names.end()) return Bo4DiskExport::LiveName(Hash, "fx");
+        if (const char* N = Bo4EffectNames::Find(Hash)) return N;
+        return Bo4DiskExport::LiveName(Hash, "fx");
+    }
 
     using DiskGame::ExportOptions;
 
@@ -113,7 +127,14 @@ namespace
             // material's (common zones' through their books) and those images
             Exports(Kind::Fx, [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
-                Z.Hashed = [](uint64_t H, const char* Prefix) { return Bo4DiskExport::LiveName(H & HashMask, Prefix); };
+                // names: an effect as the effects are named (EffectName); a sound by the asset name
+                // cache, else the string hashes (its alias: pfx_spark_med); the others by the cache
+                Z.Hashed = [](uint64_t H, const char* Prefix) {
+                    if (std::strcmp(Prefix, "fx") == 0) return EffectName(H);
+                    if (std::strcmp(Prefix, "sound") == 0)
+                        if (std::string N = KnownName(H & HashMask); !N.empty()) return N;
+                    return Bo4DiskExport::LiveName(H & HashMask, Prefix);
+                };
                 std::set<std::string> Images;
                 auto Read = Treyarch::MaterialReader([](uint64_t A) { return GameBlackOps4::ReadXMaterial(A); }, [this](uint64_t A) { return Off(A); });
                 if (C.Kinds.count(Kind::Image))
@@ -505,12 +526,15 @@ namespace
                 return false;
             });
         }
+        // the effects named from Black Ops III's names (EffectName): an index of before lists them
+        // as fx_<hash>
+        std::string IndexKey() const override { return ZonekitZone::IndexKey() + "+fxnames1"; }
         std::string AssetName(DiskGame::Kind K, int64_t Pos) const override
         {
             if (K == DiskGame::Kind::Anim)
                 return Bo4DiskExport::LiveName(At<uint64_t>(Zone(), Pos + offsetof(BO4XAnim, NamePtr)) & HashMask, "xanim");
             if (K == DiskGame::Kind::Script) return HashedName(At<uint64_t>(Zone(), Pos) & HashMask, "script");
-            if (K == DiskGame::Kind::Fx) return Bo4DiskExport::LiveName(At<uint64_t>(Zone(), Pos) & HashMask, "fx");
+            if (K == DiskGame::Kind::Fx) return EffectName(At<uint64_t>(Zone(), Pos));
             if (K == DiskGame::Kind::Material) return Bo4DiskExport::LiveName(At<uint64_t>(Zone(), Pos) & HashMask, "xmaterial");
             if (K == DiskGame::Kind::Rawfile || K == DiskGame::Kind::Data)
             {
@@ -873,7 +897,7 @@ namespace
                                           DynSize, "dynent_" + std::to_string(List) + "_", Model, Scene, Models);
         if (const int64_t Com = Root("comworld"); Com >= 0)
             Treyarch::Lights(Img, Off(At<uint64_t>(Img, Com + ComLights)), At<uint32_t>(Img, Com + ComLightCount),
-                             { 600, 168, 84, 188, 200 }, Scene);
+                             { 600, 168, 84, 188, 204, 72, 192, true }, Scene);   // radius 204 (200: cut_on, 0.0001), fov_feather 192
 
         // ---- the entities as the map_ents text: { "key" "value" ... } per entity; a brush model's
         // its model index as "*N". The trigger_list's entities after them, the first ones each
@@ -936,6 +960,12 @@ namespace
     class Bo4Game final : public DiskGame::IDiskGame
     {
     public:
+        // an asset named since the install index was built (hash-slinging-slasher's, cod-name-db's):
+        // the index keeps it under the <prefix>_<60-bit hash> its readers gave it then
+        std::vector<std::string> IndexAliases(DiskGame::Kind K, const std::string& Name) const override
+        {
+            return Treyarch::HashedAliases(K, Name);
+        }
         const char* Id() const override { return "bo4"; }
         const char* Title() const override { return "Call of Duty: Black Ops 4"; }
         const char* Engine() const override { return "T8"; }

@@ -194,10 +194,35 @@ namespace
         return Same;
     }
 
+    // WatchImage's watches, by lower-case path
+    std::mutex WatchLock;
+    std::atomic<size_t> Watching{ 0 };
+    std::unordered_map<std::string, std::vector<std::function<void(const XImageDDS&)>>>& Watches()
+    {
+        static std::unordered_map<std::string, std::vector<std::function<void(const XImageDDS&)>>> All;
+        return All;
+    }
+
+    void Seen(const XImageDDS& Dds, const std::string& Path)
+    {
+        if (Watching.load() == 0) return;
+        std::vector<std::function<void(const XImageDDS&)>> Due;
+        {
+            std::lock_guard<std::mutex> G(WatchLock);
+            const auto It = Watches().find(ExportNaming::Lower(Path));
+            if (It == Watches().end()) return;
+            Due = std::move(It->second);
+            Watches().erase(It);
+            Watching--;
+        }
+        for (const auto& F : Due) F(Dds);
+    }
+
     // WriteImage, but a DDS already there with the very same bytes is not rewritten (the other
     // formats are encoded straight to the file, so theirs are not known before writing).
     bool Put(const XImageDDS& Dds, const std::string& Path, const std::string& Format)
     {
+        Seen(Dds, Path);
         if (Format == "DDS" && Dds.DataBuffer && Dds.DataSize &&
             Holds(Path, reinterpret_cast<const uint8_t*>(Dds.DataBuffer), Dds.DataSize))
         {
@@ -306,6 +331,14 @@ int ImageAlpha(const std::string& Path)
     uint8_t Head[148] = {};
     In.read(reinterpret_cast<char*>(Head), sizeof(Head));
     return DdsAlpha(Head, (size_t)In.gcount());
+}
+
+void WatchImage(const std::string& Path, std::function<void(const XImageDDS&)> Seen)
+{
+    std::lock_guard<std::mutex> G(WatchLock);
+    auto& List = Watches()[ExportNaming::Lower(Path)];
+    if (List.empty()) Watching++;
+    List.push_back(std::move(Seen));
 }
 
 bool WriteImage(const XImageDDS& Dds, const std::string& Path, const std::string& Format)
@@ -837,13 +870,20 @@ size_t UnsignedDdsCopies(const std::vector<std::pair<std::string, std::string>>&
     std::error_code Ec;
     for (const auto& [Source, Target] : SourceTarget)
     {
+        // its header first: only a signed format's file is read whole (a map's every texture is
+        // listed: mp_rew_sierra's 15 516 files, 8.6 GB read a byte at a time for 1 signed one, took
+        // 582 s in Dev, 39 s now)
         std::ifstream In(Source, std::ios::binary);
-        std::vector<char> Data((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
-        if (Data.size() < Header || std::memcmp(Data.data(), "DDS ", 4) != 0 || std::memcmp(Data.data() + 84, "DX10", 4) != 0)
+        const uint64_t Size = In ? (uint64_t)fs::file_size(Source, Ec) : 0;
+        if (Ec || Size == 0)
         {
-            if (Data.empty()) Failed++;   // not written (a dependency not found)
+            Ec.clear();
+            Failed++;   // not written (a dependency not found)
             continue;
         }
+        std::vector<char> Data((size_t)std::min<uint64_t>(Size, Header));
+        In.read(Data.data(), (std::streamsize)Data.size());
+        if (!In || Data.size() < Header || std::memcmp(Data.data(), "DDS ", 4) != 0 || std::memcmp(Data.data() + 84, "DX10", 4) != 0) continue;
         uint32_t Format = 0;
         std::memcpy(&Format, Data.data() + 128, 4);
         const auto R = std::find_if(Remaps.begin(), Remaps.end(), [&](const Remap& M) { return M.From == Format; });
@@ -851,6 +891,13 @@ size_t UnsignedDdsCopies(const std::vector<std::pair<std::string, std::string>>&
         if (fs::exists(Target, Ec))
         {
             Done++;
+            continue;
+        }
+        Data.resize((size_t)Size);
+        In.read(Data.data() + Header, (std::streamsize)(Size - Header));
+        if (!In)
+        {
+            Failed++;
             continue;
         }
         std::memcpy(Data.data() + 128, &R->To, 4);

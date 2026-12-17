@@ -6,6 +6,8 @@
 // by name and the images they use, the sky, the ambient colour and the entity string. Positions
 // stay in the game's space (Z up, inches); triangles keep the game's winding.
 
+#include "MapSky.h"
+
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -132,10 +134,36 @@ namespace Maps
         enum class Type { Sun, Spot, Point };
         Type Kind = Type::Point;
         float Origin[3] = { 0, 0, 0 };
-        float Dir[3] = { 0, 0, -1 };
+        // toward the light, as the games' ComPrimaryLight keeps it: a spot shines along -Dir, the sun
+        // stands along Dir (seen on Black Ops, Black Ops II, Cold War, Ghosts, Advanced Warfare, Infinite
+        // Warfare, Modern Warfare 2019 and III, Black Ops 6: what a spot's fixture hangs from lies along it)
+        float Dir[3] = { 0, 0, 1 };
         float Color[3] = { 1, 1, 1 };   // as the game gives it (HDR: its brightness is its intensity)
         float Radius = 0.0f;
         float CosHalfFovOuter = 0.0f;
+        // a spot's full-intensity cone: the cosine of its half angle (the game fades the light from it
+        // to the outer cone); NoInner when the game keeps none (Black Ops III and later Treyarch titles)
+        static constexpr float NoInner = 2.0f;
+        float CosHalfFovInner = NoInner;
+        bool HasInner() const { return CosHalfFovInner <= 1.0f; }
+        // whether the light casts shadows (the game's canUseShadowMap): -1 unknown
+        int Shadows = -1;
+        std::string Def;   // its light definition's name ("" none read)
+        // Black Ops II's distance fade, as the game keeps it (HasFalloff): dAttenuation (the radius squared
+        // on every light seen) and falloff (inches: where the light starts, its radius, where its fade in
+        // ends, where its fade out starts, as Black Ops' renderer reads the same four)
+        bool HasFalloff = false;
+        float Attenuation = 0.0f;
+        float Falloff[4] = { 0, 0, 0, 0 };
+
+        // a spot's cones as half angles (radians): the outer one, and the inner one within it (at most
+        // the outer one; 0, glTF's default, a fade over the whole cone, when the game keeps none)
+        float OuterHalfAngle() const { return std::acos(std::fmin(1.0f, std::fmax(-1.0f, CosHalfFovOuter))); }
+        float InnerHalfAngle() const
+        {
+            if (!HasInner()) return 0.0f;
+            return std::fmin(OuterHalfAngle(), std::acos(std::fmin(1.0f, std::fmax(-1.0f, CosHalfFovInner))));
+        }
     };
 
     // A texture a material uses: the game's semantic hash (0 when it has none) and the image.
@@ -210,6 +238,8 @@ namespace Maps
         float Sun[3] = { 0, 0, 0 };   // unit vector toward the sun, game space (zero: unknown)
         float SunColor[3] = { 1, 1, 1 };   // the sun's hue, linear (its brightest channel 1)
         bool Atmosphere = false;      // the game draws the sky by scattering (no texture): a physical sky
+        SkyLook Look;                 // how the game reads Image toward a view (MapSky.h)
+        std::string Panorama;         // Image's cube as an equirectangular .hdr (MapSky.h), "" none
     };
 
     // A brush of the clip map: the convex volume its sides bound. Each side is a plane whose normal
@@ -383,5 +413,24 @@ namespace Maps
         if (I < Name.size() && Name[I] == ',') I++;
         if (I < Name.size() && Name[I] == '*') I++;
         return I > 0 && I < Name.size() && Name[I] >= '0' && Name[I] <= '9';
+    }
+    // The sky's sun (Sky.Sun, Sky.SunColor) from the scene's first sun light, when the sky has none:
+    // its Dir points toward the light (Black Ops II's GfxLight, the IW engine's primary lights)
+    inline void SunFromLights(MapScene& Scene)
+    {
+        if (Scene.Sky.Sun[0] || Scene.Sky.Sun[1] || Scene.Sky.Sun[2]) return;
+        for (const Light& L : Scene.Lights)
+        {
+            if (L.Kind != Light::Type::Sun) continue;
+            const float Len = std::sqrt(L.Dir[0] * L.Dir[0] + L.Dir[1] * L.Dir[1] + L.Dir[2] * L.Dir[2]);
+            const float Bright = (std::max)(L.Color[0], (std::max)(L.Color[1], L.Color[2]));
+            if (!(Len > 1e-4f)) continue;
+            for (int J = 0; J < 3; J++)
+            {
+                Scene.Sky.Sun[J] = L.Dir[J] / Len;
+                Scene.Sky.SunColor[J] = Bright > 1e-4f ? L.Color[J] / Bright : 1.0f;
+            }
+            return;
+        }
     }
 }

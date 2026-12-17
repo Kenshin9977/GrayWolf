@@ -61,6 +61,7 @@ int RunUpdateNameDb(const CliOptions& Options);
 int RunUpdate(const CliOptions& Options);
 int RunApplyUpdate(const CliOptions& Options);
 int RunImportHashCsv(const CliOptions& Options);
+int RunImportHashSlinger(const CliOptions& Options);
 
 int RunBo3Images(const CliOptions& Options);
 int RunBo3DumpXpakEntries(const CliOptions& Options);

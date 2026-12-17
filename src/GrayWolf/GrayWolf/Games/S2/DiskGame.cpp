@@ -829,7 +829,7 @@ namespace
         M.SurfaceSize = 0x38, M.SurfaceMaterial = 0x20, M.SurfaceFirstVertex = 4, M.SurfaceTris = 0xa, M.SurfaceBaseIndex = 0x18;
         M.Clip = "col_map_mp", M.DynCounts = 0x338, M.DynLists = 0x340, M.DynSize = 0x78;
         M.Lights.Count = 0x10, M.Lights.Array = 0x18, M.Lights.Size = 0xa8;
-        M.Lights.Color = 12, M.Lights.Dir = 28, M.Lights.Origin = 52, M.Lights.Radius = 88, M.Lights.CosHalfFov = 92, M.Lights.Def = 0xa0;
+        M.Lights.Color = 12, M.Lights.Dir = 28, M.Lights.Origin = 52, M.Lights.Radius = 88, M.Lights.CosHalfFov = 92, M.Lights.Def = 0xa0, M.Lights.Shadow = 1;
         M.ImageNameAt = 0;
         M.ClipBrushes = ClipBrushes(0x10);
         M.ClipBrushes.ModelCount = 0x2e0, M.ClipBrushes.Models = 0x2e8;
@@ -933,6 +933,8 @@ namespace
         IWZone::MapLayout M = Level();
         M.MoreUvs = BlendLayers();
         if (!ReadLevel(Scene, Models, M, GameWorldWar2::ReadXMaterial)) return false;
+        // the sky image is a dome, not a cube (sky_c: MapSky.h)
+        Scene.Sky.Look.Mapping = Maps::SkyMapping::Dome;
         // addon_map_ents (0x88): its entity string (8), MapTriggers (0x18, numbered from 0), a
         // ClipInfo pointer (0x48) and the brush models it owns (count 0x50, array 0x58, numbered
         // after the clip map's). Its triangles are in its models' space: counted, not placed.

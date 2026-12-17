@@ -1,5 +1,6 @@
 #include "stdafx.h"
 
+#include "Games/IW/IwBlendLayers.h"
 #include "MaterialDescription.h"
 
 #include <filesystem>
@@ -56,6 +57,8 @@ namespace
             }
             else
                 D.Alpha = Materials::AlphaMode::Opaque;
+            // a map's composite: its layers' colour k and nog 8 + k (Games/IW/IwBlendLayers.h)
+            IwBlendLayers::Describe(M, D, [&](uint32_t K, bool N) { return M.BySemantic((N ? Nog : Color) + K); });
         }
     };
     const VanguardMaterials Adapter;

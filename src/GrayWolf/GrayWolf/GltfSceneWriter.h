@@ -94,9 +94,14 @@ public:
     // a node's extras[key]: floats (a placed model's baked light); the scene's extras[key]: JSON text
     void SetNodeFloats(int node, const std::string& key, const std::vector<float>& values);
     void SetSceneExtra(const std::string& key, const std::string& json);
+    // a punctual light: range in metres (KHR_lights_punctual: a node's scale changes neither it nor
+    // the intensity), a spot's cones as half angles (radians), the inner one kept below the outer
     int AddLightNode(const std::string& name, LightType type, float r, float g, float b,
-                     float intensityCandelaOrLux, float range, const std::array<float, 16>& matrix,
-                     float outerConeAngle = 0.7853982f);
+                     float intensityCandelaOrLux, float rangeMetres, const std::array<float, 16>& matrix,
+                     float outerConeAngle = 0.7853982f, float innerConeAngle = 0.0f);
+    // a light node's light's extras {"shadows": bool}: whether the game lets it cast shadows (glTF has
+    // no such flag: the map import script applies it)
+    void SetLightShadows(int node, bool shadows);
 
     // Wraps every node under one root carrying `matrix` (e.g. a CoD->glTF axis+scale convert), so all
     // content can stay in the source coordinate space and instancing is preserved. Optional.
@@ -122,7 +127,7 @@ private:
     struct Image { std::string name; int bufferView; std::string uri; };
     struct Node { std::string name; int mesh; int light; std::array<float, 16> matrix; std::string kind; int parent = -1; bool hidden = false;
                   std::vector<std::pair<std::string, std::vector<float>>> floats; };
-    struct Light { std::string name; LightType type; float color[3]; float intensity; float range; float outerCone; };
+    struct Light { std::string name; LightType type; float color[3]; float intensity; float range; float outerCone; float innerCone; int shadows = -1; };
 
     // Appends bytes to the binary blob (4-byte aligned start), returns a bufferView index.
     int PushView(const void* data, size_t bytes, int target);

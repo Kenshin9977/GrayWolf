@@ -1,5 +1,6 @@
 #include "stdafx.h"
 
+#include "Games/IW/IwBlendLayers.h"
 #include "Games/IW/IwMaterialAlpha.h"
 #include "MaterialDescription.h"
 
@@ -57,6 +58,8 @@ namespace
             else
                 D.Alpha = Materials::AlphaMode::Opaque;
             IwMaterialAlpha::ColourReflectance(D);
+            // a map's composite: its layers' colour k and nog 4 + k (Games/IW/IwBlendLayers.h)
+            IwBlendLayers::Describe(M, D, [&](uint32_t K, bool N) { return M.BySemantic((N ? Nog : Color) + K); });
         }
     };
     const ModernWarfare3Materials Adapter;

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "Bo4DiskExport.h"
+#include "NameDbUpdater.h"
 #include "Bo4SoundBanks.h"
 #include "DiskGame.h"
 #include "ICoDGame.h"
@@ -54,6 +55,7 @@ namespace
             for (const fs::path& Dir : {App / "package_index", App.parent_path() / "Release" / "package_index"})
                 if (fs::exists(Dir / "fnv1a_ximages.wni"))
                 {
+                    Index.LoadIndex((Dir / NameDbUpdater::HashSlingerTreyarch).string());
                     Index.LoadIndex((Dir / "fnv1a_ximages.wni").string());
                     break;
                 }

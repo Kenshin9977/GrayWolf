@@ -2486,7 +2486,8 @@ namespace
         return In;
     }
 
-    // ComWorld primary light: type 1 the sun, 2 a spot, the rest omni
+    // ComWorld primary light: type 1 the sun, 2 a spot, the rest omni (0, an empty slot such as
+    // slot 0, left out by the callers as the zonekit readers do)
     Maps::Light OatLight(unsigned char Type, const float Origin[3], const float Dir[3], const float Color[3],
                          float Radius, float CosHalfFovOuter)
     {
@@ -2495,6 +2496,26 @@ namespace
         for (int K = 0; K < 3; K++) { L.Origin[K] = Origin[K]; L.Dir[K] = Dir[K]; L.Color[K] = Color[K]; }
         L.Radius = Radius;
         L.CosHalfFovOuter = CosHalfFovOuter;
+        return L;
+    }
+
+    // the rest of a ComPrimaryLight the scene keeps (OAT's T5 and T6 structs alike)
+    template <typename PrimaryLight>
+    Maps::Light OatLight(const PrimaryLight& P, const float Origin[3], const float Dir[3], const float Color[3])
+    {
+        Maps::Light L = OatLight((unsigned char)P.type, Origin, Dir, Color, P.radius, P.cosHalfFovOuter);
+        L.CosHalfFovInner = P.cosHalfFovInner;
+        L.Shadows = P.canUseShadowMap != 0;
+        if (P.defName) L.Def = P.defName;
+        if constexpr (requires { P.dAttenuation; })   // T6's distance fade (T5 keeps another layout)
+        {
+            if (L.Kind != Maps::Light::Type::Sun)
+            {
+                L.HasFalloff = true;
+                L.Attenuation = P.dAttenuation;
+                for (int K = 0; K < 4; K++) L.Falloff[K] = P.falloff.v[K];
+            }
+        }
         return L;
     }
 
@@ -2882,8 +2903,7 @@ namespace
             for (unsigned i = 0; i < Cw->primaryLightCount; i++)
             {
                 const T6::ComPrimaryLight& L = Cw->primaryLights[i];
-                Scene.Lights.push_back(OatLight((unsigned char)L.type, Vec3Floats(L.origin), Vec3Floats(L.dir),
-                                                Vec3Floats(L.color), L.radius, L.cosHalfFovOuter));
+                if (L.type != 0) Scene.Lights.push_back(OatLight(L, Vec3Floats(L.origin), Vec3Floats(L.dir), Vec3Floats(L.color)));
             }
 
         Maps::WriteStats Stats;
@@ -3218,7 +3238,7 @@ bool OatExportMapGlb(const std::string& FastFilePath, const std::string& OutGlbP
         for (unsigned i = 0; i < Cw->primaryLightCount; i++)
         {
             const T5::ComPrimaryLight& L = Cw->primaryLights[i];
-            Scene.Lights.push_back(OatLight((unsigned char)L.type, L.origin, L.dir, L.color, L.radius, L.cosHalfFovOuter));
+            if (L.type != 0) Scene.Lights.push_back(OatLight(L, L.origin, L.dir, L.color));
         }
 
     // --- M5: skybox. glTF has no native sky: the sky texture goes beside the GLB and the writer's

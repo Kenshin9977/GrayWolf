@@ -204,6 +204,7 @@
     <ClCompile Include="VirtualGameSession.cpp" />
     <ClCompile Include="CoDIWIDecoder.cpp" />
     <ClCompile Include="MapSceneExport.cpp" />
+    <ClCompile Include="MapSky.cpp" />
     <ClCompile Include="CoDIWITranslator.cpp" />
     <ClCompile Include="CoDPackageCache.cpp" />
     <ClCompile Include="CoDQTangent.cpp" />
@@ -246,6 +247,7 @@
     <ClCompile Include="SoundAliasCsv.cpp" />
     <ClCompile Include="MapCollisionWriter.cpp" />
     <ClCompile Include="MapNavmeshWriter.cpp" />
+    <ClCompile Include="MapLightsWriter.cpp" />
     <ClCompile Include="MapMaterials.cpp" />
     <ClCompile Include="ModelViewport.cpp" />
     <ClCompile Include="CastReader.cpp" />
@@ -356,6 +358,7 @@
     <ClInclude Include="VirtualGameSession.h" />
     <ClInclude Include="CoDIWIDecoder.h" />
     <ClInclude Include="MapSceneExport.h" />
+    <ClInclude Include="MapSky.h" />
     <ClInclude Include="CoDIWITranslator.h" />
     <ClInclude Include="CoDPackageCache.h" />
     <ClInclude Include="CoDQTangent.h" />

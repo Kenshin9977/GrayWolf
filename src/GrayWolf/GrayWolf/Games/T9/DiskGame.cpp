@@ -13,6 +13,7 @@
 #include "Games/Treyarch/TreyarchAnimOwners.h"
 #include "Games/Treyarch/TreyarchEffects.h"
 #include "GameBlackOpsCW.h"
+#include "Games/Treyarch/TreyarchHashNames.h"
 #include "Games/Treyarch/TreyarchLevelNames.h"
 #include "Games/Treyarch/TreyarchMaps.h"
 #include "MapLive.h"
@@ -187,6 +188,12 @@ namespace
             Exports(Kind::Fx, [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
                 Z.AssetName = [this](int64_t P) { return NamedAsset("asset", P); };
+                // an element's sounds: 60-bit name hashes (Prefix_<hex> when no index names them)
+                Z.Hashed = [this](uint64_t H, const char* Prefix) {
+                    std::string N = HashName(H & HashMask);
+                    if (N.empty()) N = std::format("{}_{:x}", Prefix, H & HashMask);
+                    return N;
+                };
                 // with the images: each material's, for the preview to find among them
                 Z.ReadMaterials(C, Treyarch::MaterialReader([](uint64_t A) { return GameBlackOpsCW::ReadXMaterial(A); }, [this](uint64_t A) { return Off(A); }),
                                 false);
@@ -480,11 +487,25 @@ namespace
         std::string EntityString();
         // Each image of the zone with mip levels (a name-only header has none), named as the
         // materials name it, decoded by the live reader; identical names written once
+        // Without --install (no packages) an image whose pixels are all streamed (its loaded mip's
+        // pointer, 0x28, lands in no block: every image of core_bootstrap (43) and mp_sm_central
+        // (1 473), 2026-12-17) is left out and told once, not written as a bare DDS header
         void ExportImages(const Context& C, Totals& T)
         {
             ImageList L;
+            size_t NotInstalled = 0;
             for (const auto& I : Walk().Instances)
-                if (OwnerIs(I, "image") && At<uint8_t>(Image(), I.Pos + offsetof(BOCWGfxImage, GfxMipMaps)) != 0) L.Order.push_back(I.Pos);
+            {
+                if (!OwnerIs(I, "image") || At<uint8_t>(Image(), I.Pos + offsetof(BOCWGfxImage, GfxMipMaps)) == 0) continue;
+                if (ZonePackages() == nullptr && Off(PointerAt(I.Pos + offsetof(BOCWGfxImage, LoadedMipPtr))) < 0)
+                {
+                    NotInstalled += C.Wants(Kind::Image, AssetName(Kind::Image, I.Pos)) ? 1 : 0;
+                    continue;
+                }
+                L.Order.push_back(I.Pos);
+            }
+            if (NotInstalled > 0)
+                T.Fail(Name(), Kind::Image, "", std::to_string(NotInstalled) + " images not written: their pixels are in the install's packages, add --install <Black Ops Cold War folder>");
             L.KeyOf = [this](int64_t Pos, const std::string& Extension) {
                 ExportWriters::ContentKey Key;
                 return Key.Mix(At<uint64_t>(Image(), Pos) & HashMask).Mix(Extension).Key();
@@ -1098,9 +1119,10 @@ namespace
                 Models.emplace(Name, Model);
             }
         }
-        // ComPrimaryLight (0x2b0): type 64, origin 104, direction 116, colour 200, cosHalfFov 220, radius 228
+        // ComPrimaryLight (0x2b0): type 64, origin 104, direction 116, colour 200, cosHalfFov 220, fov_feather
+        // 224, radius 232 (228 is 0.9 or 1 on mp_sm_central, 232 its spots' 310 to 2560)
         if (const int64_t Com = Root("com_map"); Com >= 0)
-            Treyarch::Lights(Img, Off(PointerAt(Com + ComLights)), At<uint32_t>(Img, Com + ComLightCount), { LightSize, 200, 116, 220, 228, 104 }, Scene);
+            Treyarch::Lights(Img, Off(PointerAt(Com + ComLights)), At<uint32_t>(Img, Com + ComLightCount), { LightSize, 200, 116, 220, 232, 104, 224 }, Scene);
 
         // ---- the entities as the map_ents text, a brush entity naming its brush model ("*N")
         Scene.MapEnts = EntityString();
@@ -1137,6 +1159,12 @@ namespace
     class ColdWarGame final : public DiskGame::IDiskGame
     {
     public:
+        // an asset named since the install index was built (hash-slinging-slasher's, cod-name-db's):
+        // the index keeps it under the <prefix>_<60-bit hash> its readers gave it then
+        std::vector<std::string> IndexAliases(DiskGame::Kind K, const std::string& Name) const override
+        {
+            return Treyarch::HashedAliases(K, Name);
+        }
         const char* Id() const override { return "coldwar"; }
         const char* Title() const override { return "Call of Duty: Black Ops Cold War"; }
         const char* Engine() const override { return "T9"; }

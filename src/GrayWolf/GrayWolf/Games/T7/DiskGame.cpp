@@ -948,7 +948,7 @@ namespace
                                           DynSize, "dynent_" + std::to_string(List) + "_", Model, Scene, Models);
         if (const int64_t Com = Root("com_map"); Com >= 0)
             Treyarch::Lights(Img, Off(At<uint64_t>(Img, Com + ComLights)), At<uint32_t>(Img, Com + ComLightCount),
-                             { 564, 88, 156, 268, 108 }, Scene);
+                             { .Size = 564, .Color = 88, .Dir = 156, .CosHalfFov = 268, .Radius = 108, .ShadowQuality = 132 }, Scene);
         AddMapEnts(Scene);
         // clipMap_t's brushes (the t7 tables' col_map):
         // the world's ClipInfo at 0x10 (0x90: ClipMaterial 0x10 at 0x10/0x18, name, surface 8, contents

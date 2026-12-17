@@ -56,6 +56,9 @@ public:
         MapLayout Level;
         // its live material reader's lookup of the images a name-only header's material has elsewhere
         GameReaders::ImagesElsewhereFn& (*ImagesElsewhere)() = nullptr;
+        // and of its techset's name and sort key (the books' layout reading them); null: none
+        using DetailsElsewhereFn = std::function<bool(const std::string&, std::string&, int&)>;
+        DetailsElsewhereFn& (*DetailsElsewhere)() = nullptr;
     };
 
     // Where the install's image and sound packages are: the folder holding imagefile<N>.pak and the
@@ -137,4 +140,5 @@ private:
     IWMaterialBooks::Lookup Books;
     // the readers' lookup into Books while the zone is served (after Books: it ends first)
     std::optional<CoDAssets::Scoped<GameReaders::ImagesElsewhereFn>> ImagesServed;
+    std::optional<CoDAssets::Scoped<Title::DetailsElsewhereFn>> DetailsServed;
 };

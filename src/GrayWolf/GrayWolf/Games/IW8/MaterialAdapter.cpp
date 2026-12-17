@@ -1,5 +1,6 @@
 #include "stdafx.h"
 
+#include "Games/IW/IwBlendLayers.h"
 #include "Games/IW/IwMaterialAlpha.h"
 #include "MaterialDescription.h"
 
@@ -34,7 +35,7 @@ namespace
                 if (I.Semantic != 0) return SemanticAdapter::TableFor(M);
             return {};
         }
-        void Refine(const Materials::Source&, Materials::Description& D, bool BySemantic) const override
+        void Refine(const Materials::Source& M, Materials::Description& D, bool BySemantic) const override
         {
             if (!BySemantic) return;
             if (!D.Normal.Empty()) D.NormalEnc = Materials::NormalEncoding::Oct;
@@ -45,6 +46,8 @@ namespace
             // the colour's alpha is the packed specular (cloth 1-30/255, brass 190): never a cutout
             D.Alpha = Materials::AlphaMode::Opaque;
             IwMaterialAlpha::ColourReflectance(D);
+            // a map's composite: its layers' colour k and nog 9 + k (Games/IW/IwBlendLayers.h)
+            IwBlendLayers::Describe(M, D, [&](uint32_t K, bool N) { return M.BySemantic((N ? Nog : Color) + K); });
         }
     };
     const ModernWarfare2019Materials Adapter;

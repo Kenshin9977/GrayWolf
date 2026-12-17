@@ -296,6 +296,8 @@ namespace
             PutMap(J, "mask", L.Mask, true);
             J["mask"]["uv_scale"] = Floats(L.MaskUVScale, 2);
         }
+        if (L.UVSet > 0) J["uv_set"] = L.UVSet;
+        if (L.Weight >= 1 && L.Weight <= 3) J["weight"] = std::string(1, "rgba"[L.Weight]);
         return J;
     }
     Layer LayerFromJson(const nlohmann::json& J)
@@ -311,6 +313,9 @@ namespace
         GetFloats(J, "tint", L.Tint, 3);
         GetMap(J, "mask", L.Mask);
         if (J.contains("mask")) GetFloats(J["mask"], "uv_scale", L.MaskUVScale, 2);
+        L.UVSet = J.value("uv_set", 0);
+        if (const std::string W = J.value("weight", std::string()); W.size() == 1 && std::string("gba").find(W[0]) != std::string::npos)
+            L.Weight = (int)std::string("rgba").find(W[0]);
         return L;
     }
 }
@@ -632,7 +637,7 @@ std::string SidecarText(const Sidecar& S)
         PutMap(J, "metalness", D.Metalness, true);
         if (!D.Metalness.Empty() && D.MetalEnc != Description::MetalEncoding::Linear)
             J["metalness"]["encoding"] = D.MetalEnc == Description::MetalEncoding::Reflectance ? "reflectance" : "reflectance_linear";
-        PutMap(J, "specular", D.Specular, false);
+        PutMap(J, "specular", D.Specular, D.SpecularMask);   // a mask names its channel
         if (!D.Specular.Empty() && D.LegacySpecular)
         {
             J["specular"]["legacy"] = true;

@@ -30,6 +30,7 @@ struct FxPreviewPanel::Impl
 
     // transport
     bool Playing = true, Loop = true, Grid = true, ForwardUp = false;
+    bool Shake = true;   // an effect's camera shakes jitter the view (the option shows only when it has one)
     double TimeMs = 0;
     float Speed = 1.0f;
     uint32_t Seed = 1;
@@ -97,7 +98,9 @@ bool FxPreviewPanel::IsEffectFile(const std::string& Path)
     if (Path.size() < 6) return false;
     std::string L = Path;
     for (char& C : L) C = (char)std::tolower((unsigned char)C), C = C == '/' ? '\\' : C;
-    return L.compare(L.size() - 5, 5, ".json") == 0 && L.find("\\fx\\") != std::string::npos;
+    // fx\vectorfields\<name>.json holds a vector field the effects name, not an effect.
+    return L.compare(L.size() - 5, 5, ".json") == 0 && L.find("\\fx\\") != std::string::npos
+        && L.find("\\fx\\vectorfields\\") == std::string::npos;
 }
 
 bool FxPreviewPanel::Load(const std::string& JsonPath)
@@ -220,6 +223,12 @@ void FxPreviewPanel::Draw()
                                                   "Off: as authored, Z up.");
     ImGui::SameLine();
     ImGui::Checkbox("Grid", &I.Grid);
+    if (std::any_of(S.Fx->Elements.begin(), S.Fx->Elements.end(), [](const FxPreview::Element& E) { return E.Type == FxPreview::ElemType::CameraShake; }))
+    {
+        ImGui::SameLine();
+        ImGui::Checkbox("Shake", &I.Shake);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shake the view while the effect's camera shake plays");
+    }
 
     float Sec = (float)(I.TimeMs / 1000.0);
     ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 14.0f);
@@ -259,7 +268,15 @@ void FxPreviewPanel::Draw()
     O.GridCenter[0] = S.Center[0];
     O.GridCenter[1] = S.Center[1];
     O.GridCenter[2] = S.Sim->GroundZ();
-    const PreviewCamera Cam = FxPreview::OrbitCamera(S, I.Yaw, I.Pitch, I.DistScale, I.Pan);
+    // a camera shake: the view jitters, at most 3% of what it frames a unit of shake (a guess:
+    // CoD2's shake gives only its strength over its life)
+    float Pan[3] = { I.Pan[0], I.Pan[1], I.Pan[2] };
+    if (I.Shake && F.Shake > 0)
+    {
+        const float A = std::min(F.Shake, 2.0f) * S.Radius * 0.03f, T = (float)I.TimeMs / 1000.0f;
+        Pan[0] += A * std::sin(T * 61.0f), Pan[1] += A * std::sin(T * 53.0f + 1.7f), Pan[2] += A * std::sin(T * 47.0f + 0.6f);
+    }
+    const PreviewCamera Cam = FxPreview::OrbitCamera(S, I.Yaw, I.Pitch, I.DistScale, Pan);
     I.Renderer.Render(I.Ctx.Get(), F, Cam, I.Target, O);
     ImGui::Image((ImTextureID)(intptr_t)I.Target.OutputSRV.Get(), ImVec2((float)W, (float)H));
     if (ImGui::IsItemHovered())

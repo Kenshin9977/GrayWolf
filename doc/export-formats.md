@@ -25,7 +25,12 @@
   of MW2, MW3, CoD Online, Black Ops, BO2 and Ghosts is gamma 2.0 (their shaders square it); Black
   Ops' and BO2's is the reflectance itself (F0 = map²), the other pre-PBR games' a reflection
   colour scaled to 0.2 (MW2, MW3 and CoD Online: by the material's envMapParms.x instead, up to 1,
-  where the material holds one). The metalness comes from the colour map's alpha on Infinite Warfare, MW2019, MWIII,
+  where the material holds one). MW2 Campaign Remastered's colour and specular maps are gamma 2.0
+  too (F0 = specular²); its materials whose technique set holds `os0` pack the specular map, red
+  the reflectance (F0 = red², grey), green the gloss, blue the occlusion: the sidecar names the
+  specular's channel (`"mask": true`, `"channel": "r"`, F0 = tint × channel^gamma), which the
+  preview, the Blender scripts and `--split-maps` read. Its weapon camos (`dc1` technique sets)
+  are a colour layer over the colour map, through the camo mask. The metalness comes from the colour map's alpha on Infinite Warfare, MW2019, MWIII,
   Black Ops 6 and 7 and Modern Warfare 4 (a reflectance: up to 0.1 a non-metal's F0, above it the
   metal; a colour map stored without alpha, such as BC1, gives no metalness), and from WWII's
   specular map.
@@ -62,12 +67,15 @@
   without its skeleton is written with a warning.
 - **Images**: PNG, TGA or DDS (`--image-format`).
 - **Sounds**: WAV (the default), FLAC or Opus (`--audio-format`, or **Settings > Sounds**). Opus
-  keeps the Opus of Cold War, Vanguard, MWIII, Black Ops 6/7, Modern Warfare 4 and MW2019 as it is
+  keeps the Opus of Cold War, Vanguard, Modern Warfare II, MWIII, Black Ops 6/7, Modern Warfare 4 and MW2019 as it is
   (repackaged in Ogg, not re-encoded); the other games' sounds are encoded (64 kb/s a channel,
   48 kHz).
-- **Maps**: a `.glb` with a Blender import script (instanced props, materials), or a Cast scene
-  (`--map-cast`); `--map-radiant` writes a Radiant `.map` with its models, `--map-textures
-  full|2k|1k` sizes the textures (`none`: the geometry alone, no texture). See [Maps](maps.md).
+- **Maps**: a `.glb` with a Blender import script (instanced props, materials, lights), or a Cast
+  scene (`--map-cast`); `--map-radiant` writes a Radiant `.map` with its models and lights,
+  `--map-textures full|2k|1k` sizes the textures (`none`: the geometry alone, no texture). Every
+  map export also writes its lights as `<map>_lights.json` (Cast has no light node). The `.glb`'s
+  lights follow `KHR_lights_punctual`: `range` in metres, a spot's inner cone kept. See
+  [Maps](maps.md#lights).
 
 ## Black Ops III Mod Tools
 

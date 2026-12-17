@@ -6,6 +6,7 @@
 #include "CoDAssets.h"
 #include "GameReaders.h"
 #include "ModernIwReaders.h"
+#include "NameDbUpdater.h"
 #include "PackedXAnim.h"
 #include "CoDXModelBonesHelper.h"
 #include "Strings.h"
@@ -237,6 +238,8 @@ void GameModernWarfare6::PerformInitialSetup()
     CoDAssets::StringCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_string.wni").string());
     CoDAssets::StringCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_bones.wni").string());
 
+    // hash-slinging-slasher's names first: every file loaded after it wins for a key both give
+    CoDAssets::AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index" / NameDbUpdater::HashSlingerIw).string());
     CoDAssets::AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_v2_xanims.wni").string());
     CoDAssets::AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_v2_ximages.wni").string());
     CoDAssets::AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_v2_xmaterials.wni").string());

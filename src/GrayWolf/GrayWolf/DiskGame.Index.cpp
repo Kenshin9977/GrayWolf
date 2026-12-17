@@ -746,7 +746,12 @@ std::vector<size_t> ZoneIndex::DefinedIn(const AssetId& A) const
         const auto It = SideWhere.find({ A.K, Lower(A.Name) });
         return It == SideWhere.end() ? std::vector<size_t>() : It->second;
     }
-    return Ix.DefinedIn((uint32_t)A.K, A.Name);
+    auto Zones = Ix.DefinedIn((uint32_t)A.K, A.Name);
+    // a name the index was built without: under the reader's hash name
+    if (Zones.empty() && Owner != nullptr)
+        for (const std::string& Alias : Owner->IndexAliases(A.K, A.Name))
+            if (Zones = Ix.DefinedIn((uint32_t)A.K, Alias); !Zones.empty()) break;
+    return Zones;
 }
 
 std::vector<size_t> ZoneIndex::PartIn(const std::string& Type, uint64_t Hash) const
@@ -835,6 +840,7 @@ std::unique_ptr<ZoneIndex> ZoneIndex::Kept(const IDiskGame& Game, const ExportOp
     std::string Error;
     if (!Game.IndexedZones(Install, Options, Names, Error)) return nullptr;
     auto Out = std::unique_ptr<ZoneIndex>(new ZoneIndex());
+    Out->Owner = &Game;
     Out->File = KeptFile(Game, Options, Install, ".gwi");
     if (!Out->Ix.LoadMapped(Out->File, std::string()) || Out->Ix.Zones() != Names)
     {
@@ -1048,6 +1054,7 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
 {
     const auto Start = std::chrono::steady_clock::now();
     auto Out = std::unique_ptr<ZoneIndex>(new ZoneIndex());
+    Out->Owner = &Game;
     std::vector<std::string> Names;
     if (!Game.IndexedZones(Install, Options, Names, Error)) return nullptr;
     Game.OodleFromInstall() ? Siren::AddSearchDir(fs::path(Install).wstring()) : Siren::NeverSearch(fs::path(Install).wstring());

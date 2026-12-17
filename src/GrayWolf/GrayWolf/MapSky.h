@@ -1,0 +1,93 @@
+#pragma once
+
+// A map's sky image made into what Blender's world background reads: an equirectangular panorama
+// (a Radiance .hdr, linear), in the game's axes (Z up, the panorama's centre toward +X, +Y a
+// quarter to its left: Blender's environment texture's mapping), so the import script puts it as
+// it is. The image kind writes the sky as the user's image format asks (a PNG of a cube holds one
+// face), so the panorama is made from its pixels as an image sink writes them (WatchSky), or from
+// the DDS file already there.
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+
+namespace Maps
+{
+    struct MapScene;
+
+    // How the game's sky shader reads the image toward a view direction D (game axes)
+    enum class SkyMapping
+    {
+        // a cube sampled with D as it is (D3D's cube lookup): CoD2's sky.hlsl, texCUBE(colorMap,
+        // position - eye), and the IW engine after it (CoD4 to MW2 Campaign Remastered); Black Ops
+        // II's mc_skycubemaphdr in its box model's space
+        Cube,
+        // a 2D image holding the upper hemisphere (WWII's sky_c): the view turned a quarter about
+        // Z, (x, y) / (|D| + |0.919831 z + 0.080169 |D||) * 0.5 + 0.5, the rim 5 degrees below the
+        // horizon (mirrored under it)
+        Dome,
+    };
+
+    // What a texel's RGB holds
+    enum class SkyTexels
+    {
+        Auto,           // a float format's linear values; 8 bits: sRGB (what Blender made of it before)
+        Squared,        // 8 bits squared (Black Ops II's skycubemaphdr without its HDR flag)
+        OverAlpha,      // rgb / (a + 1e-6) (Black Ops II's skycubemaphdr with it)
+    };
+
+    struct SkyLook
+    {
+        SkyMapping Mapping = SkyMapping::Cube;
+        SkyTexels Texels = SkyTexels::Auto;
+        float Turn = 0;   // degrees the game turns the sky about Z (worldspawn's skyrotation), counter-clockwise from above
+        float Scale = 1;  // the texels times this (Black Ops II's skyColorParm.y)
+        bool Flip = false;      // the cube read upside down (Black Ops: skyBoxRotation.w < 0)
+        bool OfModel = false;   // the image is the sky model's own (Black Ops): the panorama stands for the model
+    };
+
+    struct SkyPanorama
+    {
+        bool Seen = false;            // its pixels were read (as a sink wrote them, or a DDS file)
+        bool Written = false;
+        bool Fits = false;            // the image is what the mapping reads (a cube for Cube, 2D for Dome)
+        bool Hdr = false;             // the texels are floats, or OverAlpha
+        uint32_t Size = 0, Width = 0; // the image's (a face's) width, the panorama's (its height half)
+        std::string Format;           // the image's DXGI format, as a number
+        float Bright[3] = { 0, 0, 0 };   // toward the brightest region above the horizon (game axes): the sun's place
+    };
+
+    // What worldspawn says of the sky (a numbered key named by Scene.EntityKeys): skyrotation (the
+    // degrees the game turns the sky about Z), and sundirection (pitch, yaw, roll) as the unit
+    // vector toward the sun (HasSun false: none)
+    struct WorldspawnSky
+    {
+        float Turn = 0;
+        bool HasSun = false;
+        float Sun[3] = { 0, 0, 0 };
+    };
+    WorldspawnSky SkyOfWorldspawn(const MapScene& Scene);
+
+    // The cube a sky model's material samples toward the view (Black Ops II's mc_skycubemaphdr:
+    // a box around the camera showing a cube, as the IW engine's sky surfaces do), "" when its
+    // materials name none: the sky's image when the game draws its sky as that model. Look gets
+    // how the material reads it: its vertex shader turns the view by skyBoxRotation (sin, cos,
+    // -sin: the cube's direction is the view turned that way), its pixel shader decodes rgb / a
+    // when skyColorParm.x > 0 (else rgb squared), times skyColorParm.y.
+    std::string SkyCubeOfModel(const MapScene& Scene, SkyLook& Look);
+
+    // The panorama of the sky image Image: <maps>/textures/<image>_sky.hdr
+    std::filesystem::path SkyPanoramaFile(const std::filesystem::path& MapDir, const std::string& Image);
+
+    // The panorama of a sky image (its DDS bytes) written to Out
+    SkyPanorama WriteSkyPanorama(const void* Dds, size_t Size, const std::string& Out, const SkyLook& Look);
+
+    // When an image sink writes ImageFile (the sky image, any format), its panorama goes to Out
+    void WatchSky(const std::string& ImageFile, const std::string& Out, const SkyLook& Look);
+    // What the panorama at Out got this run (Seen false: not made)
+    SkyPanorama SkyResult(const std::string& Out);
+    // The panorama at Out from ImageFile when it is a DDS on disk (an image an earlier run or zone
+    // wrote, which no sink rewrote), and not made yet
+    SkyPanorama SkyFromFile(const std::string& ImageFile, const std::string& Out, const SkyLook& Look);
+}

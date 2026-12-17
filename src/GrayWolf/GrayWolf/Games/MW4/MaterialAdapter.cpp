@@ -1,5 +1,6 @@
 #include "stdafx.h"
 
+#include "Games/IW/IwBlendLayers.h"
 #include "MaterialDescription.h"
 #include "Games/IW/IwMaterialAlpha.h"
 #include "Games/IW/IwTerrain.h"
@@ -33,6 +34,8 @@ namespace
             IwMaterialAlpha::Apply(M, M.BySemantic(OpacityMap), D);
             IwTerrain::DescribeLayers(M, D);
             if (BySemantic) IwMaterialAlpha::ColourReflectance(D);
+            // a map's composite: layer k's colour 0x47 + 16 k and nog 0x48 + 16 k (Games/IW/IwBlendLayers.h)
+            if (BySemantic) IwBlendLayers::Describe(M, D, [&](uint32_t K, bool N) { return M.BySemantic((N ? Nog : Color) + 16 * K); });
         }
     };
     const ModernWarfare4Materials Adapter;

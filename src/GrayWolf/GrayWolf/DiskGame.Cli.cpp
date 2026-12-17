@@ -191,7 +191,9 @@ int Run(const IDiskGame& Game, const CliOptions& Options, const std::string& Inp
     const bool Ignored = !C.NameFilter.empty() && !Game.FiltersByName();
     const std::string LanguageLines = "languages=" + Spoken.Text() + "\n" +
                                   (Zones.size() < Named ? "zones_other_languages=" + std::to_string(Named - Zones.size()) + "\n" : "");
-    CliReport(Options, std::string("result=ok\ngame=") + Game.Id() + "\n" + (Ignored ? "name_filter=ignored\n" : "") + LanguageLines + Report(T));
+    // a game tested on part of it only says so (IDiskGame::PartlyTested)
+    const std::string Partly = Game.PartlyTested() ? std::string("partly_tested=") + Game.PartlyTested() + "\n" : std::string();
+    CliReport(Options, std::string("result=ok\ngame=") + Game.Id() + "\n" + Partly + (Ignored ? "name_filter=ignored\n" : "") + LanguageLines + Report(T));
     return 0;
 }
 
@@ -306,6 +308,7 @@ namespace
         nlohmann::json Info = { { "id", Game.Id() }, { "title", Game.Title() }, { "engine", Game.Engine() }, { "aliases", Aliases },
                                 { "kinds", Kinds }, { "settings", Settings }, { "filters_by_name", Game.FiltersByName() },
                                 { "cdn_images", Game.ImagesFromCdn() } };
+        if (Game.PartlyTested()) Info["partly_tested"] = Game.PartlyTested();
         if (Warzone) Info["also"] = "Warzone (its content is this game's, in the same Call of Duty HQ install)";
         return Info;
     }

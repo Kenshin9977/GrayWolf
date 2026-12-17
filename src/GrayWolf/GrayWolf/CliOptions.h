@@ -187,6 +187,7 @@ struct CliOptions
     bool ApplyRelaunch = false;  // apply-update --relaunch
     std::string ImportHashCsv;   // --import-hash-csv <csv>: convert a local "hash,name" CSV to .wni
     std::string ImportHashName;  // paired with the above - the output .wni stem (no extension)
+    std::string ImportHashSlinger; // import-hash-slinger <checkout>: hash-slinging-slasher's names into package_index
     std::string SabProbe;        // --sab-probe <file>: run SABSupport on a bank
     std::string Cache;
     std::string Out;

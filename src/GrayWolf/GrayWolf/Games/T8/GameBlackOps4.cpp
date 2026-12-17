@@ -11,6 +11,7 @@
 
 #include "FileSystems.h"
 #include "MemoryReader.h"
+#include "NameDbUpdater.h"
 #include "Games/Common/MeshDecode.h"
 #include "SettingsManager.h"
 #include "HalfFloats.h"
@@ -1311,6 +1312,8 @@ bool GameBlackOps4::ExportDiskRawStrings(ByteView Zone, const std::string& OutPa
 
 void GameBlackOps4::PerformInitialSetup()
 {
+    // hash-slinging-slasher's names first: every file loaded after it wins for a key both give
+    AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index" / NameDbUpdater::HashSlingerTreyarch).string());
     AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_xanims.wni").string());
     AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_ximages.wni").string());
     AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_xmaterials.wni").string());

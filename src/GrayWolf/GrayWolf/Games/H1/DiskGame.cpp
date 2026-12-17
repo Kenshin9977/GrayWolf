@@ -163,7 +163,7 @@ namespace
         M.SModelCount = 0x748, M.Surfaces = 0x9e0, M.SModels = 0x9f0, M.SModelSize = 0x50;
         M.SurfaceTris = 18, M.SurfaceBaseIndex = 20;
         M.Clip = "col_map_mp", M.DynSize = 0x88;
-        M.Lights.Size = 0x90, M.Lights.Color = 8, M.Lights.Dir = 20, M.Lights.Origin = 44, M.Lights.Radius = 80, M.Lights.CosHalfFov = 84;
+        M.Lights.Size = 0x90, M.Lights.Color = 8, M.Lights.Dir = 20, M.Lights.Origin = 44, M.Lights.Radius = 80, M.Lights.CosHalfFov = 84, M.Lights.Shadow = 1;
         M.ImageNameAt = ImageNameAt;
         M.EntityKeys = H1Keys::EntityKeys;
         // Advanced Warfare's shapes, its partitions and AABB tree too (h1 f377c40 and f377e90, the

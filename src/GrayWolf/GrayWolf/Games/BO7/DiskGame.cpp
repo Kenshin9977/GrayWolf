@@ -137,7 +137,11 @@ namespace
                 ExportEffects(C, T, "particlesystem", [&](int64_t Pos, const std::string& Name, std::string& J) {
                     // an asset another zone defines: its name hash (bit 63), or its hash at 0 in a zone served beside
                     return Vfx::ReadSystem(Z, Family.VfxLayout(), Pos, Name, J, &N, [this](uint64_t A) {
-                        if (A >> 63) return GameBlackOps7::HashName("xasset", A);
+                        if (A >> 63)
+                        {
+                            if (std::string K = KnownHash(A & 0x7FFFFFFFFFFFFFFFull); !K.empty()) return K;
+                            return GameBlackOps7::HashName("xasset", A);
+                        }
                         return Locate(A, 8) != nullptr ? GameBlackOps7::HashName("xasset", Get<uint64_t>(A)) : std::string();
                     });
                 });
@@ -1567,6 +1571,21 @@ namespace
             if (ColorAt != 0) Read(ColorAt + (uint64_t)I * 4, V.Color, 4);
             return true;
         };
+        // a blended surface's other UV sets: DtLayers pairs a vertex in a row, the first its Uv
+        const Maps::WorldBuilder::FetchUvs MoreUvs = [&](uint32_t Key, float* Out, uint32_t Max) -> uint32_t {
+            const auto It = std::upper_bound(FirstKey.begin(), FirstKey.end(), Key);
+            if (It == FirstKey.begin() || It == FirstKey.end()) return 0;
+            const uint32_t S = (uint32_t)(It - FirstKey.begin() - 1), I = Key - FirstKey[S];
+            const int64_t D = Data + (int64_t)At<uint32_t>(Img, Surfaces + (int64_t)S * SurfaceSize + SfData) * DataSize;
+            const auto Z = Zones.find((int32_t)At<uint32_t>(Img, D + DtZone));
+            if (Z == Zones.end() || !Z->second.Ok) return 0;
+            const uint32_t Layers = std::max(At<uint32_t>(Img, D + DtLayers), 1u);
+            const uint64_t Uv = At<uint32_t>(Img, D + DtUv) + (uint64_t)I * 8 * Layers;
+            const uint32_t N = std::min(Layers - 1, Max);
+            for (uint32_t L = 0; L < N; L++)
+                if (Uv + (L + 2) * 8 <= Z->second.PosSize) std::memcpy(Out + L * 2, Z->second.Pos + Uv + (L + 1) * 8, 8);
+            return N;
+        };
         std::unordered_map<uint32_t, std::string> Materials;
         const auto MaterialOf = [&](uint32_t Index) -> const std::string& {
             auto Found = Materials.find(Index);
@@ -1617,7 +1636,7 @@ namespace
                 }
                 if (!Mesh.Triangle(Material, FirstKey[S] + X[0], FirstKey[S] + X[1], FirstKey[S] + X[2])) Counter("map_triangles_unread") += 1;
             }
-        });
+        }, MoreUvs);
 
         // ---- the static models: an instance record names a model and a run of placements. A
         // model in this zone is read by ExportMap; one a transient zone defines is read here.
@@ -2331,6 +2350,8 @@ namespace
             BO7Family::Spec S;
             S.Id = "bo7", S.Title = "Call of Duty: Black Ops 7", S.Engine = "BO7", S.LiveGame = "BO7";
             S.Profile = "bo7", S.Folder = "cod25", S.Exe = "cod25/cod25-cod.exe";
+            // the install read holds no campaign zone (cod25: mp_, zm_ and their ingame zones only)
+            S.PartlyTested = "Tested on multiplayer and zombies only: campaign assets may be incomplete";
             // the package index's names, its bo7_names.wni among them: names found for the game's
             // hashes in its own strings and the index's (cod-hash-recovery; the hash packages)
             S.NamePackages = { "bo7_names.wni" };

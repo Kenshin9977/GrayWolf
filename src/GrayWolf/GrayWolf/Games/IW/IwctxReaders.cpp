@@ -10,6 +10,7 @@
 #include "Games/IW/IwEntityKeys.h"
 #include "FileSystems.h"
 #include "MapLive.h"
+#include "NameDbUpdater.h"
 #include "SABSupport.h"
 #include "SettingsManager.h"
 #include "Strings.h"
@@ -376,6 +377,24 @@ uint64_t IwctxReaders::AssetHash(const std::string& Name)
     return H & 0x7FFFFFFFFFFFFFFFull;
 }
 
+std::vector<std::string> IwctxReaders::HashedAliases(DiskGame::Kind K, const std::string& Name)
+{
+    using DiskGame::Kind;
+    const char* Prefix = K == Kind::Model ? "xmodel" : K == Kind::Anim ? "xanim" : K == Kind::Image ? "ximage" : K == Kind::Sound ? "xsound"
+                       : K == Kind::Material ? "xmaterial" : K == Kind::Fx ? "vfx" : K == Kind::Script ? "script"
+                       : K == Kind::Rawfile ? "rawfile" : K == Kind::Data ? "stringtable" : nullptr;
+    std::vector<std::string> Out;
+    if (Prefix == nullptr) return Out;
+    const uint64_t Hash = AssetHash(Name);
+    for (const char* P : { Prefix, "asset" })
+    {
+        if (Name.starts_with(std::string(P) + "_")) return {};
+        for (const uint64_t H : { Hash, Hash & 0x0FFFFFFFFFFFFFFFull })
+            if (std::string A = std::format("{}_{:x}", P, H); std::find(Out.begin(), Out.end(), A) == Out.end()) Out.push_back(std::move(A));
+    }
+    return Out;
+}
+
 void IwctxReaders::LoadNameIndexes()
 {
     static std::once_flag Once;
@@ -388,8 +407,9 @@ void IwctxReaders::LoadNameIndexes()
             for (const unsigned char Ch : Name) H = (H ^ Ch) * 0x100000001b3ull;
             return H;
         });
-        // fnv1a_localize.wni: localize key names, hashed as asset names are
-        for (const char* F : { "fnv1a_xmodels.wni", "fnv1a_v2_ximages.wni", "fnv1a_v2_xmaterials.wni", "fnv1a_v2_xanims.wni", "fnv1a_ximages.wni",
+        // fnv1a_localize.wni: localize key names, hashed as asset names are; hash-slinging-slasher's
+        // names first (the files after it win for a key both give)
+        for (const char* F : { NameDbUpdater::HashSlingerIw, "fnv1a_xmodels.wni", "fnv1a_v2_ximages.wni", "fnv1a_v2_xmaterials.wni", "fnv1a_v2_xanims.wni", "fnv1a_ximages.wni",
                                "fnv1a_xmaterials.wni", "fnv1a_xsounds.wni", "fnv1a_v2_xsounds.wni", "fnv1a_v2_animpkgs.wni", "fnv1a_localize.wni" })
             CoDAssets::AssetNameCache.LoadIndex((Index / F).string());
     });

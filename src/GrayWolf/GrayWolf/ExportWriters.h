@@ -51,6 +51,10 @@ namespace ExportWriters
     void NoteImageAlpha(const std::string& Path, const XImageDDS& Dds);
     void NoteImageAlpha(const std::string& Path, int Alpha);
     int ImageAlpha(const std::string& Path);
+    // A watch on a file an ImageSink writes: Seen runs once with the image's pixels when the sink
+    // writes Path (or finds it unchanged), on the thread that writes it, before the file is written
+    // (a map's sky cube, whose six faces a PNG of it would lose: MapSky.h). Paths compare case-blind.
+    void WatchImage(const std::string& Path, std::function<void(const XImageDDS&)> Seen);
 
     struct ImageSinkStats
     {

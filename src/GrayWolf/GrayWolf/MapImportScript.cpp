@@ -31,7 +31,10 @@ std::string ImportScript(const ImportScriptParams& P)
           "# 'models' (excluded from the view layer), placed by instances. Blender 4.0 or later.\n"
           "GLB = " << Quoted(P.Glb) << "\n"
           "MATERIALS = " << Quoted(P.Materials) << "\n"
+          "# the sky: its cube as an equirectangular panorama (game axes), else its image as the game keeps it\n"
           "SKY = " << Quoted(P.Sky) << "\n"
+          "SKY_IMAGE = " << Quoted(P.SkyImage) << "\n"
+          "SKY_HIDES_MODEL = " << (P.SkyHidesModel ? "True" : "False") << "\n"
           "# the direction toward the sun (game axes), None when unknown; ATMOSPHERE: the game draws\n"
           "# the sky by scattering (no texture), rebuilt as Blender's physical sky\n"
           "SUN = ";
@@ -495,13 +498,19 @@ def roughness_of(nt, m, value, y, vec=None, gloss_range=None, gloss_bias=2.0, gl
 
 
 def layered(nt, d, uv, base_rough):
-    """The layers: each colour tinted by its alpha, an upper layer over what is below by its mask,
-    detail normals adding their xy to the base normal's (the sidecar's "layers", described in
-    GrayWolf's MaterialDescription.h)."""
+    """The layers: each colour tinted by its alpha, on its UV set ("uv_set"), an upper layer over
+    what is below by its mask or its vertex weight ("weight"), detail normals adding their xy to the
+    base normal's (the sidecar's "layers", described in GrayWolf's MaterialDescription.h)."""
     color = rough = det = first = None
     for i, Ly in enumerate(d["layers"]):
         y = 900 - 700 * i
-        luv = layer_uv(nt, uv, Ly.get("uv_scale", [1, 1]), Ly.get("uv_rotation", 0.0), y)
+        own = uv
+        if Ly.get("uv_set", 0) > 0:   # its own UV set (a blended surface's TEXCOORD_k)
+            un = nt.nodes.new("ShaderNodeUVMap")
+            un.uv_map = "UVMap%d" % Ly["uv_set"]
+            un.location = (-1300, y)
+            own = un.outputs["UV"]
+        luv = layer_uv(nt, own, Ly.get("uv_scale", [1, 1]), Ly.get("uv_rotation", 0.0), y)
         a = tex_node(nt, Ly.get("albedo"), True, y, luv)
         c = (0.8, 0.8, 0.8, 1.0)
         if a is not None:
@@ -512,13 +521,19 @@ def layered(nt, d, uv, base_rough):
         r = roughness_of(nt, Ly.get("roughness"), rv if rv >= 0 else base_rough, y - 200, luv)
         n = normal_xy(nt, Ly.get("normal"), y - 400, luv)
         n = (0.0, 0.0, 0.0) if n is None else vmath(nt, "SCALE", n, y=y - 400, scale=Ly.get("normal_scale", 1.0))
-        if color is None or "mask" not in Ly:
+        if color is None or ("mask" not in Ly and "weight" not in Ly):
             color, rough, det = c, r, n
             continue
-        mk = Ly["mask"]
-        muv = vmath(nt, "MULTIPLY", flip_v(nt, uv, y), tuple(mk.get("uv_scale", [1, 1])) + (1.0,), y=y)
-        mt = tex_node(nt, mk, False, y + 200, flip_v(nt, muv, y))
-        m = channel(nt, mt, mk.get("channel", "r"), y + 200) if mt else 0.0
+        if "weight" in Ly:   # the vertex's layer weight (the mesh's LayerWeights, G B A)
+            wn = nt.nodes.new("ShaderNodeVertexColor")
+            wn.layer_name = "LayerWeights"
+            wn.location = (-700, y + 200)
+            m = channel(nt, wn, Ly["weight"], y + 200)
+        else:
+            mk = Ly["mask"]
+            muv = vmath(nt, "MULTIPLY", flip_v(nt, uv, y), tuple(mk.get("uv_scale", [1, 1])) + (1.0,), y=y)
+            mt = tex_node(nt, mk, False, y + 200, flip_v(nt, muv, y))
+            m = channel(nt, mt, mk.get("channel", "r"), y + 200) if mt else 0.0
         color = mix(nt, "RGBA", m, color, c, y)
         rough = mix(nt, "FLOAT", m, rough, r, y - 200)
         det = mix(nt, "VECTOR", m, det, n, y - 400)
@@ -560,7 +575,8 @@ def tinted(nt, d, color, uv):
 
 
 def sidecar_material(name, d, src):
-    mat, nt, bsdf = new_material(name)
+)PY"
+R"PY(    mat, nt, bsdf = new_material(name)
     L = nt.links
     base_rough = d.get("roughness_value", 0.6)
     bsdf.inputs["Roughness"].default_value = base_rough
@@ -574,8 +590,7 @@ def sidecar_material(name, d, src):
     # a colour map that is not sRGB (Black Ops, BO2: c^2) is read as data and raised to its gamma
     albedo = tex_node(nt, d.get("albedo"), not gamma, 300)
     color = albedo.outputs["Color"] if albedo else None
-)PY"
-R"PY(    if color is not None and gamma:
+    if color is not None and gamma:
         g = nt.nodes.new("ShaderNodeGamma")
         g.location = (-450, 300)
         g.inputs["Gamma"].default_value = gamma
@@ -610,8 +625,16 @@ R"PY(    if color is not None and gamma:
         feed(nt, bsdf.inputs["Metallic"], mv)
     # a specular map not sRGB (MW2 to Ghosts: map^2) read as data and raised to its gamma
     sgamma = (d.get("specular") or {}).get("gamma", 0.0)
-    sp = tex_node(nt, d.get("specular"), not sgamma, -900) if mt is None else None
-    if sp is not None and "Specular IOR Level" in bsdf.inputs:
+    smask = (d.get("specular") or {}).get("mask", False)
+    sp = tex_node(nt, d.get("specular"), not sgamma and not smask, -900) if mt is None else None
+    if sp is not None and "Specular IOR Level" in bsdf.inputs and smask:
+        # a mask: F0 = tint * map[channel]^gamma, the tint's mean (Specular IOR Level is grey)
+        v = channel(nt, sp, d["specular"].get("channel", "r"), -900)
+        if sgamma:
+            v = fmath(nt, "POWER", v, sgamma, y=-900)
+        t = d["specular"].get("tint", [1.0, 1.0, 1.0])
+        feed(nt, bsdf.inputs["Specular IOR Level"], fmath(nt, "MULTIPLY", v, 12.5 * sum(t) / 3.0, y=-900, clamp=False))
+    elif sp is not None and "Specular IOR Level" in bsdf.inputs:
         bw = nt.nodes.new("ShaderNodeRGBToBW")
         bw.location = (-450, -900)
         sc = sp.outputs["Color"]
@@ -710,6 +733,9 @@ def read_glb(path):
 DOC, BIN = read_glb(os.path.join(DIR, GLB))
 DTYPE = {5126: np.float32, 5121: np.uint8, 5123: np.uint16, 5125: np.uint32}
 WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+# the most UV sets a primitive has: a blended surface's layer k is drawn on its TEXCOORD_k, a mesh's
+# UV map "UVMap<k>" (the sidecar layer's "uv_set")
+UV_SETS = max([1] + [sum(k.startswith("TEXCOORD_") for k in p["attributes"]) for m in DOC.get("meshes", []) for p in m["primitives"]])
 
 
 def accessor(i):
@@ -783,7 +809,8 @@ def local_matrix(node):
 
 def placement(node, parent=None):
     """the node's placement in Blender; parent: its parent's matrix in the game's space (a group's)"""
-    m = local_matrix(node) if parent is None else parent @ local_matrix(node)
+)PY"
+R"PY(    m = local_matrix(node) if parent is None else parent @ local_matrix(node)
     m.translation = m.translation * SCALE
     return AXES @ m
 
@@ -820,8 +847,7 @@ def gltf_material(index):
     bsdf.inputs["Base Color"].default_value = pbr.get("baseColorFactor", [1, 1, 1, 1])
     bsdf.inputs["Roughness"].default_value = 0.8
     tex = DOC["textures"][pbr["baseColorTexture"]["index"]] if "baseColorTexture" in pbr else {}
-)PY"
-R"PY(    source = tex.get("source", tex.get("extensions", {}).get("MSFT_texture_dds", {}).get("source"))
+    source = tex.get("source", tex.get("extensions", {}).get("MSFT_texture_dds", {}).get("source"))
     img = image(source) if source is not None else None
     if img:
         node = nt.nodes.new("ShaderNodeTexImage")
@@ -875,12 +901,12 @@ def is_decal(index):
 
 # ---- meshes: a glTF mesh read as arrays (every primitive, its triangles numbering their glTF
 # material), then one Blender mesh with a material slot per material used
-ARRAYS = ("pos", "nrm", "uv", "col", "wts", "lgt", "lmuv", "lm")
+ARRAYS = ("pos", "nrm", "uv", "xuv", "col", "wts", "lgt", "lmuv", "lm")
 
 
 def gather(index):
     src = DOC["meshes"][index]
-    pos, nrm, uv, col, wts, lgt, lmuv, lm, idx, tmat, lift = [], [], [], [], [], [], [], [], [], [], []
+    pos, nrm, uv, xuv, col, wts, lgt, lmuv, lm, idx, tmat, lift = [], [], [], [], [], [], [], [], [], [], [], []
     base = 0
     for p in src["primitives"]:
         a = p["attributes"]
@@ -888,6 +914,12 @@ def gather(index):
         pos.append(P)
         nrm.append(accessor(a["NORMAL"]) if "NORMAL" in a else np.zeros_like(P))
         uv.append(accessor(a["TEXCOORD_0"]) if "TEXCOORD_0" in a else np.zeros((len(P), 2), np.float32))
+        # the other UV sets (TEXCOORD_1..), zero where a primitive has fewer
+        x = np.zeros((len(P), UV_SETS - 1, 2), np.float32)
+        for k in range(1, UV_SETS):
+            if "TEXCOORD_%d" % k in a:
+                x[:, k - 1] = accessor(a["TEXCOORD_%d" % k])
+        xuv.append(x)
         col.append(accessor(a["COLOR_0"]) if "COLOR_0" in a else np.full((len(P), 4), 255, np.uint8))
         # a layered material's blend weights (G the second layer's, B the third's, A the fourth's)
         wts.append(accessor(a["_LAYER_WEIGHTS"]) if "_LAYER_WEIGHTS" in a else np.full((len(P), 4), 255, np.uint8))
@@ -907,7 +939,7 @@ def gather(index):
         lift.append(np.full(len(P), DECAL_LIFT if is_decal(m) else 0.0, np.float32))
         base += len(P)
     g = {"pos": np.concatenate(pos).astype(np.float32) * np.float32(SCALE),
-         "nrm": np.concatenate(nrm).astype(np.float32), "uv": np.concatenate(uv),
+         "nrm": np.concatenate(nrm).astype(np.float32), "uv": np.concatenate(uv), "xuv": np.concatenate(xuv),
          "col": np.concatenate(col), "wts": np.concatenate(wts), "lgt": np.concatenate(lgt).astype(np.float32),
          "lmuv": np.concatenate(lmuv), "lm": np.concatenate(lm)}
     lift = np.concatenate(lift)
@@ -954,20 +986,27 @@ def make_mesh(name, g, origin=None):
     uvs = g["uv"][idx]
     uvs[:, 1] = 1.0 - uvs[:, 1]
     me.uv_layers.new(name="UVMap").uv.foreach_set("vector", uvs.astype(np.float32).ravel())
+    for k in range(1, UV_SETS):   # a blended surface's other layers' UV sets
+        if g["xuv"][:, k - 1].any():
+            xs = g["xuv"][:, k - 1][idx]
+            xs[:, 1] = 1.0 - xs[:, 1]
+            me.uv_layers.new(name="UVMap%d" % k).uv.foreach_set("vector", xs.astype(np.float32).ravel())
     if (g["lm"] > 0).any():
         lmuvs = g["lmuv"][idx]
         lmuvs[:, 1] = 1.0 - lmuvs[:, 1]
         me.uv_layers.new(name="Lightmap").uv.foreach_set("vector", lmuvs.astype(np.float32).ravel())
-        me.uv_layers.active_index = 0
         me.attributes.new("graywolf_lightmap", "INT", "POINT").data.foreach_set("value", g["lm"].astype(np.int32))
+    me.uv_layers.active_index = 0
     c = g["col"]
     if (c != 255).any():
         me.color_attributes.new("Col", "BYTE_COLOR", "POINT").data.foreach_set(
             "color_srgb", (c.astype(np.float32) / 255.0).ravel())
     w = g["wts"]
     if (w != 255).any():
-        me.color_attributes.new("LayerWeights", "BYTE_COLOR", "POINT").data.foreach_set(
-            "color_srgb", (w.astype(np.float32) / 255.0).ravel())   # the bytes as they are
+        # the bytes as they are (float: a Color Attribute node reads them unconverted, the layers'
+        # weights in the materials)
+        me.color_attributes.new("LayerWeights", "FLOAT_COLOR", "POINT").data.foreach_set(
+            "color", (w.astype(np.float32) / 255.0).ravel())
     L = g["lgt"]
     if L.any():
         me.color_attributes.new("BakedLight", "FLOAT_COLOR", "POINT").data.foreach_set(
@@ -1044,7 +1083,8 @@ GN_CUBES = {}    # their baked light (map_lighting), 18 floats each (zeros: none
 
 
 def cube_of(n):
-    c = n.get("extras", {}).get("baked_light_cube")
+)PY"
+R"PY(    c = n.get("extras", {}).get("baked_light_cube")
     if not c or len(c) != 18:
         return None
     e = n.get("extras", {}).get("baked_light_exposure")   # L, then where it was taken (game units)
@@ -1095,8 +1135,7 @@ def add_group(i, parent_m, parent_col, path):
             ob["placement"] = cn.get("name", "node")
             ob.matrix_world = placement(cn, gm)
             col.objects.link(ob)
-)PY"
-R"PY(            counts["objects"] += 1
+            counts["objects"] += 1
         else:
             ob = bpy.data.objects.new(cn.get("name", "node"), None)
             ob.empty_display_size = 0.25
@@ -1154,11 +1193,17 @@ for i in content:
         power = L.get("intensity", 1.0) / 683.0   # the glTF importer's photometric conversion
         ld.energy = power if kind == "SUN" else power * 4 * math.pi
         if kind == "SPOT":
-            ld.spot_size = 2 * L.get("spot", {}).get("outerConeAngle", math.pi / 4)
-            ld.spot_blend = 1.0
+            # the game's cones: its full-intensity inner cone as the blend (as Blender's glTF
+            # importer does; inner 0, the game keeping none, fades over the whole cone)
+            outer = L.get("spot", {}).get("outerConeAngle", math.pi / 4)
+            inner = L.get("spot", {}).get("innerConeAngle", 0.0)
+            ld.spot_size = 2 * outer
+            ld.spot_blend = min(1.0, max(0.0, 1.0 - inner / outer)) if outer > 0 else 1.0
         if kind != "SUN" and L.get("range"):
             ld.use_custom_distance = True
-            ld.cutoff_distance = L["range"] * SCALE
+            ld.cutoff_distance = L["range"]   # metres, as the glTF spec gives it
+        if L.get("extras", {}).get("shadows") is False:
+            ld.use_shadow = False   # the game casts no shadow from it
         ld.shadow_soft_size = 0
         ob = bpy.data.objects.new(name, ld)
         lights_col.objects.link(ob)
@@ -1299,7 +1344,8 @@ elif GN_POINTS:
         local = [Matrix.Translation(-centre) @ m for _, m in cp]
         me = bpy.data.meshes.new("props_%d_%d" % (cx, cy))
         me.vertices.add(len(cp))
-        me.vertices.foreach_set("co", np.array([tuple(x.translation) for x in local], np.float32).ravel())
+)PY"
+R"PY(        me.vertices.foreach_set("co", np.array([tuple(x.translation) for x in local], np.float32).ravel())
         me.attributes.new("model", "INT", "POINT").data.foreach_set("value", np.array([k for k, _ in cp], np.int32))
         if BAKED:   # each placement's ambient cube: the instances carry it to the shader (Attribute, Instancer)
             cb = np.array([CUBE_AT.get((k, tuple(map(tuple, m))), [0.0] * 18) for k, m in cp], np.float32)
@@ -1345,8 +1391,7 @@ def world_cells(arrays, size):
     stack = [(top, np.arange(len(fine)))]
     while stack:
         level, idx = stack.pop()
-)PY"
-R"PY(        k = np.floor_divide(fine[idx], 1 << level)
+        k = np.floor_divide(fine[idx], 1 << level)
         uk, which = np.unique(k, axis=0, return_inverse=True)
         which = which.ravel()
         for j in range(len(uk)):
@@ -1550,7 +1595,8 @@ def apply_lightmaps():
     if not lm:
         return 0
     group, done = lightmap_group(lm), 0
-    mats = {s.material for ob in world_col.objects if ob.type == "MESH" and "graywolf_lightmap" in ob.data.attributes
+)PY"
+R"PY(    mats = {s.material for ob in world_col.objects if ob.type == "MESH" and "graywolf_lightmap" in ob.data.attributes
             for s in ob.material_slots if s.material is not None and s.material.use_nodes}
     for mat in mats:
         nt = mat.node_tree
@@ -1614,8 +1660,7 @@ def sky_strength(node):
     small.scale(256, 128)
     px = np.empty(256 * 128 * 4, np.float32)
     small.pixels.foreach_get(px)
-)PY"
-R"PY(    bpy.data.images.remove(small)
+    bpy.data.images.remove(small)
     mean = float(px.reshape(-1, 4)[:, :3].mean())
     return 0.25 / mean if mean > 1e-6 else 1.0
 
@@ -1691,7 +1736,11 @@ def sun_and_atmosphere():
 
 sun_and_atmosphere()
 
-if SKY:
+# the world's background: SKY, the sky cube made an equirectangular panorama (a linear .hdr in the
+# game's axes, as Blender's environment texture reads them: no turn needed), else SKY_IMAGE, the
+# sky's image as the game keeps it (a script written before SKY_IMAGE names it in SKY)
+SKY_FILE = next((f for f in (SKY, globals().get("SKY_IMAGE", "")) if f and os.path.exists(os.path.join(DIR, f))), "")
+if SKY_FILE:
     w = scene.world or bpy.data.worlds.new("World")
     scene.world = w
     w.use_nodes = True
@@ -1700,10 +1749,13 @@ if SKY:
         nt.nodes.remove(nd)
     bg = nt.nodes.new("ShaderNodeBackground")
     env = nt.nodes.new("ShaderNodeTexEnvironment")
-    env.image = bpy.data.images.load(os.path.join(DIR, SKY))
+    env.image = bpy.data.images.load(os.path.join(DIR, SKY_FILE))
     out = nt.nodes.new("ShaderNodeOutputWorld")
     nt.links.new(env.outputs["Color"], bg.inputs["Color"])
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
+    if SKY_FILE == SKY and globals().get("SKY_HIDES_MODEL"):   # the sky model drawing that cube (Black Ops) would hide it
+        for o in SKY_OBJECTS:
+            o.hide_render = o.hide_viewport = True
 
 
 def setup_views():
@@ -1811,7 +1863,8 @@ def region_test(box=None, planes=None):
     or a view's clipping planes (a, b, c, d), inside where a x + b y + c z + d > 0 (Alt+B's region)"""
     if planes is not None:
         P = np.array([tuple(p) for p in planes if Vector(tuple(p)[:3]).length > 0], np.float64).reshape(-1, 4)
-        return lambda pts: (np.asarray(pts, np.float64).reshape(-1, 3) @ P[:, :3].T + P[:, 3] > 0).all(axis=1)
+)PY"
+R"PY(        return lambda pts: (np.asarray(pts, np.float64).reshape(-1, 3) @ P[:, :3].T + P[:, 3] > 0).all(axis=1)
     lo, hi = np.asarray(box[0], np.float64), np.asarray(box[1], np.float64)
     return lambda pts: ((np.asarray(pts, np.float64).reshape(-1, 3) >= lo) &
                         (np.asarray(pts, np.float64).reshape(-1, 3) <= hi)).all(axis=1)
@@ -1882,8 +1935,7 @@ _SKIP = {"position", "material_index", "custom_normal"}   # custom normals: set 
 
 
 def read_mesh(ob):
-)PY"
-R"PY(    """ob's mesh as arrays (faces, corners, attributes, corner normals, centres in world space)"""
+    """ob's mesh as arrays (faces, corners, attributes, corner normals, centres in world space)"""
     me = ob.data
     nv, nl, nf = len(me.vertices), len(me.loops), len(me.polygons)
     d = {"me": me, "co": np.empty(nv * 3, np.float32), "vi": np.empty(nl, np.int32),
@@ -2073,7 +2125,8 @@ class GRAYWOLF_OT_make_editable(bpy.types.Operator):
         ("SELECTED", "Selected cells", "Everything in the selected cells (props_*, world_*)"),
         ("CLIP", "Clipping region (Alt+B)", "What lies inside the view's Alt+B region, in any cell"),
         ("BOUNDS", "Inside the selection's bounds", "What lies inside the bounds of the selected objects that are not cells (a cube)")])
-    limit: bpy.props.IntProperty(name="Max new objects", default=5000, min=0,
+)PY"
+R"PY(    limit: bpy.props.IntProperty(name="Max new objects", default=5000, min=0,
                                  description="Refuse past this many new objects (0: no limit)")
 
     def execute(self, context):
@@ -2139,8 +2192,7 @@ class GREYHOUNDX_OT_realize_placements(bpy.types.Operator):
             o.select_set(False)
         for o in made:
             o.select_set(True)
-)PY"
-R"PY(        self.report({"INFO"}, "%d placements realized" % len(made))
+        self.report({"INFO"}, "%d placements realized" % len(made))
         return {"FINISHED"}
 
 

@@ -293,6 +293,25 @@ int RunImportHashCsv(const CliOptions& Options)
     return R.Converted ? 0 : 2;
 }
 
+// import-hash-slinger <checkout>: hash-slinging-slasher's names, each checked against its key, as
+// package_index's hash_slinger.wni (Black Ops 4, Cold War) and hash_slinger_v2.wni (MWII to MW4)
+int RunImportHashSlinger(const CliOptions& Options)
+{
+    const auto OutDir = !Options.NameDbDir.empty() ? Options.NameDbDir
+        : (std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index").string();
+    const auto R = NameDbUpdater::ImportHashSlinger(Options.ImportHashSlinger, OutDir);
+    std::string Report = std::format("checkout={}\noutput_dir={}\nfiles={}\nrows={}\nrejected={}\n", Options.ImportHashSlinger, OutDir,
+                                     R.Files, R.Rows, R.Rejected);
+    for (const auto& C : R.Counts) Report += "count=" + C + "\n";
+    for (const auto& C : R.Rejects) Report += "reject=" + C + "\n";
+    Report += std::format("file={} entries={}\nfile={} entries={}\n", NameDbUpdater::HashSlingerTreyarch, R.Treyarch,
+                          NameDbUpdater::HashSlingerIw, R.Iw);
+    if (!R.Converted) Report += "reason=" + R.Error + "\n";
+    Report += std::format("result={}\n", R.Converted ? "ok" : "error");
+    CliReport(Options, Report);
+    return R.Converted ? 0 : 2;
+}
+
 // list-installs: what GameInstalls::Detect finds, one line per install, in the panel's order
 int RunListInstalls(const CliOptions& Options)
 {
@@ -375,6 +394,11 @@ void AddToolsCommands(CliCommandBuilders& B)
         Sub->add_option("--target", Options.ApplyTarget, "GrayWolf's folder")->required();
         Sub->add_option("--wait-pid", Options.ApplyWaitPid, "Wait for this process to exit first");
         Sub->add_flag("--relaunch", Options.ApplyRelaunch, "Start the new GrayWolf.exe afterwards");
+    };
+    B["import-hash-slinger"] = [](CLI::App& App, CliOptions& Options) {
+        auto* Sub = App.add_subcommand("import-hash-slinger", "Check hash-slinging-slasher's names (a checkout of the repository) and write them into package_index");
+        Sub->add_option("checkout", Options.ImportHashSlinger, "The repository's folder (all_names, submissions)")->required()->check(CLI::ExistingDirectory);
+        Sub->add_option("--name-db-dir", Options.NameDbDir, "Override the package_index output directory");
     };
     B["import-hash-csv"] = [](CLI::App& App, CliOptions& Options) {
         auto* Sub = App.add_subcommand("import-hash-csv", "Convert a local \"hash,name\" CSV to .wni");

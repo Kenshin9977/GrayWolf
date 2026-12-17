@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -31,6 +32,22 @@ namespace
 
     // a float as JSON: a NaN or infinity (an uninitialised field) as null
     Json Num(float F) { return std::isfinite(F) ? Json(F) : Json(nullptr); }
+
+    std::string Base64(const uint8_t* P, size_t N)
+    {
+        static const char* const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string Out;
+        Out.reserve((N + 2) / 3 * 4);
+        for (size_t I = 0; I < N; I += 3)
+        {
+            const uint32_t V = (uint32_t)P[I] << 16 | (I + 1 < N ? (uint32_t)P[I + 1] << 8 : 0) | (I + 2 < N ? P[I + 2] : 0);
+            Out += A[V >> 18 & 63];
+            Out += A[V >> 12 & 63];
+            Out += I + 1 < N ? A[V >> 6 & 63] : '=';
+            Out += I + 2 < N ? A[V & 63] : '=';
+        }
+        return Out;
+    }
 
     struct Reader
     {
@@ -83,8 +100,26 @@ namespace
                 return Json::array({ Num(Get<float>(O)), Num(Get<float>(O + 4)), Num(Get<float>(O + 8)), Num(Get<float>(O + 12)) });
             case FieldType::Curve: return Curve(O);
             case FieldType::CurveArray: break;   // CurvesOf
+            case FieldType::Bytes: break;        // BytesOf
             }
             return nullptr;
+        }
+        // the bytes a Bytes field points at, as hex (null when the zone does not hold them)
+        Json BytesOf(int64_t Base, const Field& F) const
+        {
+            const int64_t At = Z.Off(Ptr(Base + F.Offset));
+            const uint32_t N = F.Scale >= 0 ? Get<uint32_t>(Base + F.Scale) : (uint32_t)std::max(0, F.Count);
+            if (N == 0 || N > (1u << 20) || !Holds(At, N)) return nullptr;
+            std::string Hex;
+            Hex.reserve((size_t)N * 2);
+            static const char Digits[] = "0123456789abcdef";
+            for (uint32_t I = 0; I < N; I++)
+            {
+                const uint8_t B = Image()[(size_t)(At + I)];
+                Hex += Digits[B >> 4];
+                Hex += Digits[B & 15];
+            }
+            return Hex;
         }
         static int64_t Width(FieldType T)
         {
@@ -130,6 +165,11 @@ namespace
                     Out[F.Name] = std::move(A);
                     continue;
                 }
+                if (F.Type == FieldType::Bytes)
+                {
+                    Out[F.Name] = BytesOf(Base, F);
+                    continue;
+                }
                 if (F.Count <= 1)
                 {
                     Out[F.Name] = Value(Base + F.Offset, F.Type);
@@ -139,6 +179,74 @@ namespace
                 for (int I = 0; I < F.Count; I++) A.push_back(Value(Base + F.Offset + I * Width(F.Type), F.Type));
                 Out[F.Name] = std::move(A);
             }
+        }
+
+        // a particle sim held whole by the zone (Layout::ParticleSimSize; Infinite Warfare's 0x78,
+        // the iw7 tables): name, material 8, the header of Ghosts' to WWII's at 0x10 (playbackRate,
+        // duration, frameCount, min, boundsDelta, maxWidth, maxHeight, colorTableSize,
+        // particleDataCount 0x40, evalVisStatePerParticle 0x44, sortParticlesAtRuntime 0x45),
+        // particles 0x50 (0x20 each, their u16s), frames 0x68, colours 0x70; its own arrays at 0x58
+        // (8 bytes a particle, under u8 0x4a) and 0x60 (2, under 0x4b) not read. The game decodes
+        // them as Ghosts' to WWII's (iw7 0x140a95550). Null when not whole here
+        Json ParticleSimDef(int64_t O) const
+        {
+            if (!Holds(O, L.ParticleSimSize) || Z.String(Ptr(O)).starts_with(",")) return nullptr;
+            const uint32_t Frames = Get<uint32_t>(O + 0x18), Colors = Get<uint32_t>(O + 0x3c), Count = Get<uint32_t>(O + 0x40);
+            if (Frames == 0 || Frames > 100000 || Colors > 1000000 || Count == 0 || Count > (1u << 24)) return nullptr;
+            const int64_t P = Z.Off(Ptr(O + 0x50)), F = Z.Off(Ptr(O + 0x68)), C = Colors ? Z.Off(Ptr(O + 0x70)) : 0;
+            if (!Holds(P, 0x20 * (int64_t)Count) || !Holds(F, 8 * (int64_t)Frames) || (Colors && !Holds(C, 16 * (int64_t)Colors))) return nullptr;
+            const auto Vec3 = [&](int64_t At_) { return Json::array({ Num(Get<float>(At_)), Num(Get<float>(At_ + 4)), Num(Get<float>(At_ + 8)) }); };
+            Json J{ { "playbackRate", Num(Get<float>(O + 0x10)) }, { "duration", Num(Get<float>(O + 0x14)) }, { "frameCount", Frames },
+                    { "min", Vec3(O + 0x1c) }, { "boundsDelta", Vec3(O + 0x28) }, { "maxWidth", Num(Get<float>(O + 0x34)) },
+                    { "maxHeight", Num(Get<float>(O + 0x38)) }, { "evalVisStatePerParticle", Get<uint8_t>(O + 0x44) != 0 },
+                    { "sortParticlesAtRuntime", Get<uint8_t>(O + 0x45) != 0 } };
+            Json Fs = Json::array();
+            for (uint32_t I = 0; I < Frames; I++) Fs.push_back(Json::array({ Get<uint32_t>(F + 8 * I), Get<uint32_t>(F + 8 * I + 4) }));
+            J["frames"] = std::move(Fs);
+            Json Cs = Json::array();
+            for (uint32_t I = 0; I < Colors; I++)
+                Cs.push_back(Json::array({ Num(Get<float>(C + 16 * I)), Num(Get<float>(C + 16 * I + 4)), Num(Get<float>(C + 16 * I + 8)), Num(Get<float>(C + 16 * I + 12)) }));
+            J["colors"] = std::move(Cs);
+            J["particleCount"] = Count;
+            J["particleData"] = Base64(Image().data() + P, 0x20 * (size_t)Count);
+            return J;
+        }
+
+        // a vector field held whole by the zone (Layout::VectorFieldSub; Infinite Warfare's, the
+        // iw7 tables: AW's 0x30 head, its sub fields of 0x50): IwEffects.cpp's vectorFieldDef
+        Json VectorFieldDef(int64_t O) const
+        {
+            if (!Holds(O, 0x30) || Z.String(Ptr(O)).starts_with(",")) return nullptr;
+            const uint32_t Count = Get<uint32_t>(O + 0x28);
+            const int64_t First = Z.Off(Ptr(O + 8));
+            if (Count == 0 || Count > 64 || !Holds(First, Count * L.VectorFieldSub)) return nullptr;
+            const auto Vec3 = [&](int64_t At_) { return Json::array({ Num(Get<float>(At_)), Num(Get<float>(At_ + 4)), Num(Get<float>(At_ + 8)) }); };
+            Json Subs = Json::array();
+            for (uint32_t I = 0; I < Count; I++)
+            {
+                const int64_t S = First + I * L.VectorFieldSub;
+                uint64_t Cells = 1;
+                Json N = Json::array();
+                for (int K = 0; K < 3; K++)
+                {
+                    const uint32_t V = Get<uint32_t>(S + 0x2c + 4 * K);
+                    Cells *= V;
+                    N.push_back(V);
+                }
+                const int64_t D = Z.Off(Ptr(S));
+                if (Cells == 0 || Cells > (1u << 20) || !Holds(D, (int64_t)Cells * 16)) continue;
+                const uint32_t Type = Get<uint32_t>(S + 0x3c);
+                Json J{ { "type", Type == 1 ? Json("force") : Type == 2 ? Json("velocity") : Json(Type) }, { "flags", Get<uint32_t>(S + 0x38) },
+                        { "min", Vec3(S + 8) }, { "max", Vec3(S + 0x14) }, { "cellSize", Vec3(S + 0x20) }, { "numEntries", std::move(N) } };
+                Json Cs = Json::array();
+                for (uint64_t C = 0; C < Cells * 4; C++) Cs.push_back(Num(Get<float>(D + 4 * (int64_t)C)));
+                J["data"] = std::move(Cs);
+                Subs.push_back(std::move(J));
+            }
+            if (Subs.empty()) return nullptr;
+            // turned and scaled by its element as AW's to WWII's code does: not read in iw7's
+            return Json{ { "worldBounds", Json{ { "min", Vec3(O + 0x10) }, { "max", Vec3(O + 0x1c) } } }, { "flags", Get<uint32_t>(O + 0x2c) },
+                         { "turned", true }, { "scaled", true }, { "subFields", std::move(Subs) } };
         }
 
         // one linked asset entry, by what the module's list holds
@@ -174,7 +282,29 @@ namespace
                 return Json{ { "decal", std::move(A) } };
             }
             case AssetKind::Sound: return Json{ { "sound", Z.String(Ptr(E)) } };
+            case AssetKind::SoundHash:
+            {
+                const uint64_t H = Get<uint64_t>(E);
+                if (H == 0) return nullptr;
+                return Json{ { "sound", Outside ? Outside(H | (1ull << 63)) : Hex(H, 16) } };
+            }
             case AssetKind::Physics: return Json{ { "physicsPipeline", Asset(Ptr(E)) }, { "physicsShape", Asset(Ptr(E + 8)) } };
+            case AssetKind::ParticleSim:
+                if (L.ParticleSimSize > 0)
+                {
+                    Json J{ { "particleSim", Asset(Ptr(E)) } };
+                    if (Json D = ParticleSimDef(Z.Off(Ptr(E))); !D.is_null()) J["particleSimDef"] = std::move(D);
+                    return J;
+                }
+                break;
+            case AssetKind::VectorField:
+                if (L.VectorFieldSub > 0)
+                {
+                    Json J{ { "vectorField", Asset(Ptr(E)) } };
+                    if (Json D = VectorFieldDef(Z.Off(Ptr(E))); !D.is_null()) J["vectorFieldDef"] = std::move(D);
+                    return J;
+                }
+                break;
             default: break;
             }
             const char* Key = K == AssetKind::Model ? "model" : K == AssetKind::Effect ? "effect" : K == AssetKind::VectorField ? "vectorField"
@@ -220,8 +350,10 @@ namespace
                 Json A = Json::array();
                 const int64_t List = Z.Off(Ptr(D + T->AssetList));
                 const int32_t N = Get<int32_t>(D + T->AssetList + 8);
+                if (N > 0 && List < 0) C.AssetListsOutside++;
                 for (int32_t I = 0; List >= 0 && N > 0 && N < MaxCount && I < N && Holds(List + I * L.AssetSize, L.AssetSize); I++)
                     if (Json V = Linked(T->Assets, List + I * L.AssetSize); !V.is_null()) A.push_back(std::move(V));
+                    else C.AssetsUnnamed++;
                 J["assets"] = std::move(A);
             }
             return J;

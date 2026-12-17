@@ -1,5 +1,6 @@
 #include "stdafx.h"
 
+#include "Games/IW/IwBlendLayers.h"
 #include "MaterialDescription.h"
 #include "Games/IW/IwMaterialAlpha.h"
 #include "Games/IW/IwTerrain.h"
@@ -64,6 +65,8 @@ namespace
             // a terrain's material layers (Games/IW/IwTerrain)
             IwTerrain::DescribeLayers(M, D);
             IwMaterialAlpha::ColourReflectance(D);
+            // a map's composite: layer k's colour and nog (Games/IW/IwBlendLayers.h)
+            IwBlendLayers::Describe(M, D, [&](uint32_t K, bool N) { return At(M, K, N ? Nog : Color); });
         }
     };
     const BlackOps6Materials Adapter;

@@ -21,6 +21,7 @@ state is `C:\tmp\vanguard\STATUS.txt`.
 | Materials | `LiveGame.cpp` (`S4Readers::ReadXMaterial`), `MaterialAdapter.cpp`, books (`IWMaterialBooks`) | a transient zone's `",mo/mtl_..."` headers from `global_stream_mp`'s book |
 | Animations | `LiveGame.cpp` (`ReadXAnim`) | XAnimParts 0xa8, 4-byte bone names, 64-bit deltas, 16-byte notetracks |
 | Level | `DiskGame.cpp` (`ReadMap`) | world surfaces from the transient zone's vertex bytes, static models, map_ents |
+| Effects | `DiskGame.cpp`, `VfxLayout.cpp` (the vfx core, `Games/IW/Vfx.h`) | vfx 0x40 as MWIII's modules at Vanguard's 68 ids; one init (34) unnamed, written raw |
 | Install index | `DefinesAt` (images too), `IndexKey` `_images1` | 5 797 zones, about 18 min to build once (resumable) |
 
 ## Facts (each read off the tables or checked on the sample's instances)

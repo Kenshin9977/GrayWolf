@@ -3,7 +3,7 @@
 // Vanguard (S4) on the disk template: a ZonekitZone with the s4 profile (wolff/profiles/s4, tables
 // from the decrypted Vanguard.exe), its streamed data from the install's .xsub packages (XSUBCache,
 // version 21). What reads (README.md beside this file): images, sounds, models with their materials,
-// animations and the level (--type map).
+// animations, the level (--type map) and effects (--type fx).
 
 #include "CoDAssets.h"
 #include "CoDRawImageTranslator.h"
@@ -14,6 +14,8 @@
 #include "Games/IW/IwCamoTable.h"
 #include "Games/S4/S4Assets.h"
 #include "Games/S4/S4Readers.h"
+#include "Games/S4/VfxLayout.h"
+#include "Games/Treyarch/TreyarchEffects.h"
 #include "Games/Common/MeshDecode.h"
 #include "Games/Treyarch/TreyarchPackages.h"
 #include "MapLive.h"
@@ -72,6 +74,7 @@ namespace
         IWMaterialBooks::Layout L;
         L.Profile = S4Profile;
         L.ImageCount = 0x1c, L.Images = 0x38, L.ImageName = 0, L.Techset = 0x30;
+        L.AtlasRows = 0x22, L.AtlasCols = 0x23;
         return L;
     }
 
@@ -100,6 +103,23 @@ namespace
             Exports(Kind::Image, [this](const Context& C, Totals& T) { ExportImages(C, T); });
             Exports(Kind::Sound, [this](const Context& C, Totals& T) { ExportSounds(C, T); });
             Exports(Kind::Map, [this](const Context& C, Totals& T) { ExportMap(C, T); });
+            // vfx (ParticleSystemDef) as the vfx core's JSON (Games/IW/Vfx.h, S4::VfxLayout); a
+            // material's images, atlas and techset from the techsets_ zones' books when the zone
+            // names it only
+            Exports(Kind::Fx, [this](const Context& C, Totals& T) {
+                auto Z = EffectView();
+                Z.ReadMaterials(C, Treyarch::MaterialReader([](uint64_t A) { return S4Readers::ReadXMaterial(A); },
+                                                            [this](uint64_t A) { return Off(A); }),
+                                false);
+                Vfx::Counts N;
+                ExportEffects(C, T, "vfx", [&](int64_t Pos, const std::string& Name, std::string& J) {
+                    if (!Vfx::ReadSystem(Z, S4::VfxLayout(), Pos, Name, J, &N)) return false;
+                    IWMaterialBooks::AddEffectDetails(J, Books);
+                    return true;
+                });
+                if (C.Kinds.count(Kind::Image) && !N.Images.empty()) ExportTextures(N.Images, C, T);
+                for (const auto& [K, V] : N.Named()) Counter(K) += V;
+            });
             ExportsCamos(Camos());
             // the models' records checked against the meshes before they are read (counters)
             if (const auto* Models = ExporterOf(Kind::Model))
@@ -706,6 +726,20 @@ namespace
                 for (int K = 0; K < 2; K++) V.Uv[K] = At<float>(Img, T.Vertices + U + K * 4);
             return true;
         };
+        // a blended surface's other UV sets: DataLayers pairs a vertex in a row, the first its Uv
+        const Maps::WorldBuilder::FetchUvs MoreUvs = [&](uint32_t Key, float* Out, uint32_t Max) -> uint32_t {
+            uint32_t Local = 0;
+            const int64_t D = DataOf(Key, Local);
+            if (D < 0) return 0;
+            const auto Z = Zones.find(At<uint32_t>(Img, D + DataZone));
+            if (Z == Zones.end() || Z->second.Vertices < 0) return 0;
+            const int64_t Layers = std::max<int64_t>(At<uint32_t>(Img, D + DataLayers), 1);
+            const int64_t U = Stream(D, 5) + (int64_t)Local * 8 * Layers;
+            const uint32_t N = std::min((uint32_t)(Layers - 1), Max);
+            for (uint32_t L = 0; L < N; L++)
+                if (U + (L + 2) * 8 <= (int64_t)Z->second.VertexSize) std::memcpy(Out + L * 2, Img.data() + Z->second.Vertices + U + (L + 1) * 8, 8);
+            return N;
+        };
         // A material's slots whose pointer lands on no image the walk read are left out, and a
         // material whose own name is no text is named by its address (both counted: none on
         // mp_shipment_s4 since the layout was read off the code; 2 449 slots before)
@@ -780,7 +814,7 @@ namespace
                 }
                 if (!Inside || !Mesh.Triangle(Material, Key[0], Key[1], Key[2])) Counter("map_triangles_unread")++;
             }
-        });
+        }, MoreUvs);
         Counter("map_surfaces_in_no_zone_here") += NoZone;
 
         // ---- the static models: collections of placements of one model each (first placement u32
@@ -800,7 +834,7 @@ namespace
             const std::string ModelName = ModelAt(Address);
             if (ModelName.empty()) continue;
             Models.emplace(ModelName, Address);
-            for (uint32_t J = FirstInstance; J < FirstInstance + Count && J < InstanceCount; J++)
+            for (uint64_t J = FirstInstance; J < (uint64_t)FirstInstance + Count && J < InstanceCount; J++)
             {
                 Maps::Instance In = Maps::PackedPlacement(Img, Instances + (int64_t)J * 24, false);
                 In.Name = "smodel_" + std::to_string(J);
@@ -816,7 +850,7 @@ namespace
         // colour 32, direction 44, origin 68, radius 80, cosHalfFovOuter 108 (README.md: checked on
         // mp_shipment_s4's)
         LightLayout L;
-        L.Count = 0x30, L.Array = 0x38, L.Size = 0xa0, L.TypeAt = 1;
+        L.Count = 0x30, L.Array = 0x38, L.Size = 0xa0, L.TypeAt = 1, L.Shadow = 2;
         L.Color = 32, L.Dir = 44, L.Origin = 68, L.Radius = 80, L.CosHalfFov = 108, L.Def = 0x98;
         AddPrimaryLights(Scene, L);
         AddMapEnts(Scene);

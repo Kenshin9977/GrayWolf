@@ -198,11 +198,19 @@ std::unique_ptr<XImageDDS> RemasteredZone::DecodeAt(int64_t Pos, ImageUsageType 
 
 void RemasteredZone::Served(bool On)
 {
+    DetailsServed.reset();
     ImagesServed.reset();
     if (!On) return;
     ImagesServed.emplace(G.ImagesElsewhere(), [this](const std::string& Header, std::vector<std::pair<uint32_t, std::string>>& Out) {
         return Books.Find(!Header.empty() && Header[0] == ',' ? Header.substr(1) : Header, Out);
     });
+    if (G.DetailsElsewhere)
+        DetailsServed.emplace(G.DetailsElsewhere(), [this](const std::string& Name, std::string& Techset, int& SortKey) {
+            IWMaterialBooks::Extra E;
+            if (!Books.Details(Name, E)) return false;
+            Techset = E.Techset, SortKey = E.SortKey;
+            return true;
+        });
 }
 
 void RemasteredZone::Fixups()
@@ -262,5 +270,8 @@ void RemasteredZone::ExportSounds(const DiskGame::Context& C, DiskGame::Totals& 
 
 bool RemasteredZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
 {
-    return ReadLevel(Scene, Models, G.Level, G.ReadMaterial);
+    if (!ReadLevel(Scene, Models, G.Level, G.ReadMaterial)) return false;
+    // the sun primary light: the import script's sun lamp
+    Maps::SunFromLights(Scene);
+    return true;
 }

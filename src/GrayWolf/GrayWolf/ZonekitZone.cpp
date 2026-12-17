@@ -4,6 +4,7 @@
 #include "DiskGameSizes.h"
 #include "ResumeIndex.h"
 #include "MapSceneExport.h"
+#include "MapSky.h"
 
 #include "CoDAssets.h"
 #include "Sound.h"
@@ -1415,6 +1416,9 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
             }
         }
 
+    // a sky model drawing a cube toward the view (Black Ops II): the cube is the sky's image too
+    if (Scene.Sky.Image.empty()) Scene.Sky.Image = Maps::SkyCubeOfModel(Scene, Scene.Sky.Look);
+
     // the textures as the image kind names them (",name" is name), written by it
     std::map<std::string, std::string> Renamed;
     // (an image the reader made, its PNG bytes at hand, keeps its name: WriteMapFiles writes it)
@@ -1428,14 +1432,22 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
     std::set<std::string> Names;
     for (const auto& [From, To] : Renamed)
         if (!To.empty() && Scene.Images[From].Png.empty()) Names.insert(To);
-    if (ExporterOf(Kind::Image) != nullptr && !Names.empty()) ExportTextures(Names, C, T);
-
-    // the files the image kind wrote, then the scene in every enabled format (MapSceneExport.h)
-    if (!Scene.Sky.Image.empty()) Scene.Sky.Image = Renamed[Scene.Sky.Image];
-    for (auto& Probe : Scene.Probes) Probe.Image = Renamed[Probe.Image];
     const std::string Ext = Textures(C).Extension;
     const std::filesystem::path ImageDir = C.KindDir(Kind::Image);
     const auto FileOf = [&](const std::string& Name) { return (ImageDir / (ExportNaming::SafeFileName(Name) + Ext)).string(); };
+    // the sky's cube made a panorama as the image kind writes it (MapSky.h), here or in the zone
+    // that defines it
+    if (!Scene.Sky.Image.empty()) Scene.Sky.Image = Renamed[Scene.Sky.Image];
+    if (!Scene.Sky.Image.empty())
+    {
+        if (const Maps::WorldspawnSky Ws = Maps::SkyOfWorldspawn(Scene); Ws.Turn != 0) Scene.Sky.Look.Turn = Ws.Turn;
+        Scene.Sky.Panorama = Maps::SkyPanoramaFile(C.KindDir(Kind::Map), Scene.Sky.Image).string();
+        Maps::WatchSky(FileOf(Scene.Sky.Image), Scene.Sky.Panorama, Scene.Sky.Look);
+    }
+    if (ExporterOf(Kind::Image) != nullptr && !Names.empty()) ExportTextures(Names, C, T);
+
+    // the files the image kind wrote, then the scene in every enabled format (MapSceneExport.h)
+    for (auto& Probe : Scene.Probes) Probe.Image = Renamed[Probe.Image];
     if (Maps::WriteMapFiles(Scene, Names, FileOf, Ext, Stem, Adapter, ZoneName, C, T, Counters)) Kt.Written++;
 }
 

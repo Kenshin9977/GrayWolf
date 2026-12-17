@@ -7,8 +7,8 @@
 // none, as many as particleCountMax allows. Graphs (keys linear, times their scale; two sets of
 // curves picked between at random under flag 0x10) are resampled on Samples intervals; a graph
 // overrides the init value, a velocity graph adds to it under flag 0x400 (GRAPH_ADDITIVE).
-// Skipped: disabled modules (flag 1), vector fields, attractors, particle sims, ray casts,
-// states after the first.
+// Attractors, vector fields, ray casts, position graphs and mesh shapes: Forces. Skipped:
+// disabled modules (flag 1), particle sims, states after the first.
 
 #include "Vfx.h"
 
@@ -176,7 +176,9 @@ namespace
         return Out;
     }
 
-    bool Element(const Json& E, const Json& Sj, FxPreview::Element& El)
+    void Forces(const State& St, FxPreview::Element& El, bool Iw7);
+
+    bool Element(const Json& E, const Json& Sj, FxPreview::Element& El, bool Iw7)
     {
         using namespace FxPreview;
         const State St{ Sj };
@@ -365,12 +367,14 @@ namespace
                 else if (SizeG) S = Graph(Sc, Sf, 3, K, T);
                 else if (SizeL) S = { At(*SizeL, "sizeBegin", K) + (At(*SizeL, "sizeEnd", K) - At(*SizeL, "sizeBegin", K)) * T, 0 };
                 else if (Attr) S = MinMax(At(*Attr, "sizeMin", K), At(*Attr, "sizeMax", K));
-                // the games' sizes are widths: half extents here
-                V.Size[K] = { S.Base * 0.5f, S.Amp * 0.5f };
+                // half extents, as the old FX system's sizes: the effects IW7 took over from it
+                // keep their numbers (10 of 13 same-named pairs with MWR, Ghosts, AW: sparks 7.5,
+                // smoke trails 45/62.5, none doubled)
+                V.Size[K] = S;
             }
             NonUniform |= std::fabs(V.Size[0].Base - V.Size[1].Base) > 1e-3f || std::fabs(V.Size[0].Amp - V.Size[1].Amp) > 1e-3f;
             // a model's or a cloud's scale, a light's radius: the size's first channel
-            V.Scale = { V.Size[0].Base * 2, V.Size[0].Amp * 2 };
+            V.Scale = V.Size[0];
             if (El.Type == ElemType::Light || El.Type == ElemType::SpotLight)
             {
                 V.LightRadius = V.Scale;
@@ -446,7 +450,160 @@ namespace
             }
         El.UseLocalVelocity = Moves[0];
         El.UseWorldVelocity = Moves[1];
+        Forces(St, El, Iw7);
+        // a spot light's cone: its outer angle (radians; a half angle: Black Ops 7 keeps 0.7071, its cosine,
+        // where the others keep their pi/4 default)
+        if (El.Type == ElemType::SpotLight)
+            if (const Json* M = St.Find("init", "InitLightSpot"); M && Num(M->value("fovOuter", Json())) > 0)
+                El.Light.HalfFov = std::min(Num(M->value("fovOuter", Json())), 1.5f);
         return true;
+    }
+
+    // The modules that move particles by where they are (FxPreviewSim integrates them), and the
+    // ground they hit: IW7's update functions (Attractor 0xd1a350, PhysicsRayCast 0xd1de50,
+    // PositionGraph 0xd1e2f0); the later games' when their export names the same fields (Attractor
+    // MW2019 0x6c09800, Black Ops 6 0x8534510; AttractorGraph 0x6c06180, 0x852c840; ForceDragGraph
+    // Black Ops 6 0x8535620)
+    void Forces(const State& St, FxPreview::Element& El, bool Iw7)
+    {
+        using namespace FxPreview;
+        // a particle sim the export holds whole (Infinite Warfare's, Vfx.cpp): its baked frames,
+        // played as Ghosts' to WWII's (the same decoder, iw7 0x140a95550), its positions times
+        // InitParticleSim's scaleFactor (its mean; the draw, iw7 0x140a91420, scales them by a
+        // factor taken to be it); holdLastFrame and the sim's own arrays (0x58, 0x60) not applied
+        if (const Json* M = St.Find("init", "InitParticleSim"))
+            if (const auto A = M->find("assets"); A != M->end() && A->is_array())
+                for (const auto& V : *A)
+                    if (V.is_object())
+                        if (auto S = ReadParticleSimDef(V.value("particleSimDef", Json()), "iw7"))
+                        {
+                            const float Scale = 0.5f * (At(*M, "scaleFactor", 0, 1) + At(*M, "scaleFactor", 1, 1));
+                            if (Scale > 0 && Scale != 1)
+                            {
+                                auto C = std::make_shared<ParticleSimData>(*S);
+                                C->Scale = Scale;
+                                S = std::move(C);
+                            }
+                            El.Sim = std::move(S);
+                            El.Type = ElemType::Billboard;
+                            break;
+                        }
+        // velocity += dir * forceMag * dt towards the effect's origin plus attractPoint (the world's
+        // axes), over d^2 in IW7 only; killed within sqrt(nearDistanceSq) under killWhenNear
+        if (const Json* M = St.Find("update", "Attractor"); M && M->contains("forceMag"))
+        {
+            ForceField F;
+            F.Type = ForceField::Kind::Point;
+            F.World = true;
+            F.InverseSquare = Iw7;
+            for (int K = 0; K < 3; K++) F.Origin[K] = At(*M, "attractPoint", K);
+            F.Strength = Num(M->value("forceMag", Json()));
+            F.NearDistSq = std::max(0.0f, Num(M->value("nearDistanceSq", Json())));
+            F.KillNear = M->value("killWhenNear", Json()) == true;
+            F.Name = "Attractor";
+            El.Fields.push_back(F);
+        }
+        // the same, its point (curves 0-2) and force (3) over the particle's life: the point their mean
+        // here (the games move it), the force a gain; a second set (4-7) under flag 0x10, its mean taken.
+        // Along the effect's axes unless world space (0x80)
+        if (const Json* M = St.Find("update", "AttractorGraph"))
+            if (const auto Cs = CurvesOf(*M); Cs.size() >= 4)
+            {
+                const uint32_t Af = FlagsOf(*M);
+                const bool Both = (Af & RandomBetween) && Cs.size() >= 8;
+                const auto Mid = [&](int C, float T) { return Both ? 0.5f * (Cs[C](T) + Cs[C + 4](T)) : Cs[C](T); };
+                ForceField F;
+                F.Type = ForceField::Kind::Point;
+                F.World = (Af & WorldSpace) != 0;
+                F.InverseSquare = false;
+                for (int K = 0; K < 3; K++)
+                {
+                    float S = 0;
+                    for (int I = 0; I <= Samples; I++) S += Mid(K, (float)I / Samples);
+                    F.Origin[K] = S / (Samples + 1);
+                }
+                F.Strength = 1;
+                F.GainOverParticle = true;
+                for (int I = 0; I <= Samples; I++) F.Gain.push_back(Mid(3, (float)I / Samples));
+                F.NearDistSq = std::max(0.0f, Num(M->value("nearDistanceSq", Json())));
+                F.KillNear = M->value("killWhenNear", Json()) == true;
+                F.Name = "AttractorGraph";
+                El.Fields.push_back(F);
+            }
+        // drag: the velocity times 1 - drag * dt each update, the drag its first curve over the particle's
+        // life (under flag 4 over the emitter's: the particle's here), the second's mean too under 0x10
+        if (const Json* M = St.Find("update", "ForceDragGraph"))
+            if (const auto Cs = CurvesOf(*M); !Cs.empty())
+            {
+                const bool Both = (FlagsOf(*M) & RandomBetween) && Cs.size() >= 2;
+                ForceField F;
+                F.Type = ForceField::Kind::Drag;
+                F.Strength = 1;
+                F.GainOverParticle = true;
+                for (int I = 0; I <= Samples; I++)
+                {
+                    const float T = (float)I / Samples;
+                    F.Gain.push_back(std::max(0.0f, Both ? 0.5f * (Cs[0](T) + Cs[1](T)) : Cs[0](T)));
+                }
+                F.Name = "ForceDragGraph";
+                if (*std::max_element(F.Gain.begin(), F.Gain.end()) > 0) El.Fields.push_back(F);
+            }
+        // a vector field: its def when the export gives it, else its shape from its name; its
+        // strength over the particle's life from VectorFieldGraph's first curve (a guess: the
+        // graph's sense is not read)
+        if (const Json* M = St.Find("init", "InitVectorField"))
+            if (const auto A = M->find("assets"); A != M->end() && A->is_array())
+                for (const auto& V : *A)
+                {
+                    std::vector<ForceField> Fs;
+                    if (!V.is_object() || !ReadVectorField(V, Fs)) continue;
+                    for (ForceField& F : Fs)
+                    {
+                        if (const Json* G = St.Find("update", "VectorFieldGraph"))
+                            if (const auto Cs = CurvesOf(*G); !Cs.empty())
+                            {
+                                F.GainOverParticle = true;
+                                for (int I = 0; I <= Samples; I++) F.Gain.push_back(Cs[0]((float)I / Samples));
+                            }
+                        El.Fields.push_back(std::move(F));
+                    }
+                }
+        // the ground: reflected, keeping bounce (min..max, by particle) of its speed; TestImpact
+        // starts its effect there and kills it when it says so
+        if (const Json* M = St.Find("update", "PhysicsRayCast"))
+        {
+            El.Collide = true;
+            El.Bounce = MinMax(At(*M, "bounce", 0), At(*M, "bounce", 1));
+            if (const Json* T = St.Find("test", "TestImpact")) El.DieOnTouch = T->value("kill", Json()) == true;
+        }
+        // where it is over its life: the curves (x, y, z; a second set picked between under 0x10)
+        if (const Json* M = St.Find("update", "PositionGraph"))
+        {
+            const auto Cs = CurvesOf(*M);
+            const uint32_t Pf = FlagsOf(*M);
+            if (Cs.size() >= 3)
+            {
+                El.PositionWorld = (Pf & WorldSpace) != 0;
+                for (int I = 0; I <= Samples; I++)
+                {
+                    std::array<Range, 3> P;
+                    for (int K = 0; K < 3; K++) P[K] = Graph(Cs, Pf, 3, K, (float)I / Samples);
+                    El.PositionGraph.push_back(P);
+                }
+            }
+        }
+        // spawned on a mesh: its models (their triangles read once the export's files are known)
+        if (const Json* M = St.Find("init", "InitSpawnShapeMesh"))
+        {
+            for (const auto& N : Names(M, "model"))
+                El.MeshModels.push_back(N);
+            const float Cube = Num(M->value("volumeCubeRoot", Json()));
+            if (El.MeshModels.empty() && Cube > 0)
+            {
+                El.Offset = SpawnOffset::Sphere;
+                El.OffsetRadius = { 0, Cube };
+            }
+        }
     }
 }
 
@@ -471,7 +628,7 @@ bool ReadPreview(const nlohmann::json& J, FxPreview::Effect& Fx, std::string& Er
         FxPreview::Element El;
         try
         {
-            if (Element(E, (*Ss)[0], El)) Fx.Elements.push_back(std::move(El));
+            if (Element(E, (*Ss)[0], El, Fx.Game == "iw7")) Fx.Elements.push_back(std::move(El));
         }
         catch (const std::exception&) {}
     }

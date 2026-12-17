@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -256,12 +257,17 @@ void GltfSceneWriter::SetSceneExtras(const std::string& text)
 
 int GltfSceneWriter::AddLightNode(const std::string& name, LightType type, float r, float g, float b,
                                   float intensity, float range, const std::array<float, 16>& matrix,
-                                  float outerConeAngle)
+                                  float outerConeAngle, float innerConeAngle)
 {
-    m_lights.push_back({name, type, {r, g, b}, intensity, range, outerConeAngle});
+    m_lights.push_back({name, type, {r, g, b}, intensity, range, outerConeAngle, innerConeAngle});
     const int lightIndex = (int)m_lights.size() - 1;
     m_nodes.push_back({name, -1, lightIndex, matrix, std::string()});
     return (int)m_nodes.size() - 1;
+}
+
+void GltfSceneWriter::SetLightShadows(int node, bool shadows)
+{
+    if (node >= 0 && node < (int)m_nodes.size() && m_nodes[node].light >= 0) m_lights[m_nodes[node].light].shadows = shadows;
 }
 
 void GltfSceneWriter::SetSceneRoot(const std::array<float, 16>& matrix, const std::string& name)
@@ -389,7 +395,12 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
             if (l.type != LightType::Directional && l.range > 0.0f)
                 jl["range"] = l.range;
             if (l.type == LightType::Spot)
-                jl["spot"] = {{"innerConeAngle", 0.0}, {"outerConeAngle", (double)l.outerCone}};
+            {
+                // the spec wants the inner cone below the outer one: a hard edge just under it
+                const double inner = std::max(0.0, std::min((double)l.innerCone, (double)l.outerCone * 0.999));
+                jl["spot"] = {{"innerConeAngle", inner}, {"outerConeAngle", (double)l.outerCone}};
+            }
+            if (l.shadows >= 0) jl["extras"] = {{"shadows", l.shadows != 0}};
             lights.push_back(jl);
         }
         doc["extensions"]["KHR_lights_punctual"] = {{"lights", lights}};
@@ -454,7 +465,8 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
         doc["scenes"][0]["extras"][key] = json::parse(text, nullptr, false);
     doc["scene"] = 0;
 
-    std::string jsonStr = doc.dump();
+    // a name read from a zone may hold bytes that are not UTF-8: replaced, never thrown
+    std::string jsonStr = doc.dump(-1, ' ', false, json::error_handler_t::replace);
     std::vector<uint8_t> jsonChunk(jsonStr.begin(), jsonStr.end());
     Pad4(jsonChunk, ' ');
     std::vector<uint8_t> binChunk = m_bin;

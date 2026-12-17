@@ -1,9 +1,9 @@
 name: Hash packages
 
-# Rebuilds the latest release's hash packages when their sources moved (echo000/cod-name-db's main
-# branch, or the `hash-packages` prerelease's package_index.zip), without a new GrayWolf: the new
-# zip goes into that release and its manifest.json points to it, so the updater installs it at the
-# next start. Weekly, or by hand (force: rebuild even when nothing moved).
+# Rebuilds the latest release's hash packages when their sources moved (echo000/cod-name-db's or
+# KingslayerKyle/hash-slinging-slasher's main branch, or the `hash-packages` prerelease's
+# package_index.zip), without a new GrayWolf: the new zip goes into that release and its
+# manifest.json points to it, so the updater installs it at the next start. Weekly, or by hand (force: rebuild even when nothing moved).
 on:
   schedule:
     - cron: '23 4 * * 1'

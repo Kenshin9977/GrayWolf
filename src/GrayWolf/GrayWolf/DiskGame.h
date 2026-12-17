@@ -710,6 +710,11 @@ namespace DiskGame
         virtual const char* Engine() const = 0;   // GameModule engine ("IW6"), for detection
         // extra subcommand names, e.g. "ghosts-disk-export"
         virtual std::vector<std::string> Aliases() const { return {}; }
+        // A game read and tested on part of it only (a beta, one mode's free install): what was
+        // tested and what may be incomplete, one short line ("Tested on multiplayer and Warzone
+        // only: campaign assets may be incomplete"). The Load Game panel shows it muted under the
+        // game, the reports as partly_tested. nullptr: tested on a whole install.
+        virtual const char* PartlyTested() const { return nullptr; }
         // The choices this game takes (none by default).
         virtual const std::vector<Setting>& Settings() const;
         // Its own settings, then the common ones concerning a kind it exports (what the CLI and
@@ -782,7 +787,11 @@ namespace DiskGame
         // the language folder it is in or its name's first word (Languages::OfZone). A run whose
         // input names several zones (a folder, a pattern) leaves out those of the languages it
         // does not export (InLanguages); a zone named alone is exported whatever its language.
-        virtual std::string LanguageOfZone(const std::string& Zone) const { return ::Languages::OfZone(Zone); }        // A zone read and ready to export (nullptr and Error when it does not read).
+        virtual std::string LanguageOfZone(const std::string& Zone) const { return ::Languages::OfZone(Zone); }
+        // The names an install index built with other name packages may hold an asset under: the
+        // <prefix>_<hex> its reader gives a hash it cannot name (ZoneIndex::DefinedIn tries them when
+        // the name is not there: the index is kept across package updates)
+        virtual std::vector<std::string> IndexAliases(Kind, const std::string&) const { return {}; }        // A zone read and ready to export (nullptr and Error when it does not read).
         virtual std::unique_ptr<IDiskZone> Open(const std::string& Zone, const ExportOptions& Options,
                                                 std::string& Error) const = 0;
 
@@ -1085,6 +1094,7 @@ namespace DiskGame
         std::map<std::pair<Kind, std::string>, std::vector<size_t>> SideWhere;
         std::map<std::pair<Kind, std::string>, std::map<std::string, std::string>> Labels;
         std::shared_ptr<std::mutex> Lock = std::make_shared<std::mutex>();   // Defined's reads of Ix
+        const IDiskGame* Owner = nullptr;   // its IndexAliases, for DefinedIn
         mutable std::shared_ptr<std::once_flag> CdnOnce = std::make_shared<std::once_flag>();
         mutable std::vector<CdnAsset> Cdn;   // OnCdn's
     };

@@ -142,41 +142,90 @@ void Set::Link(const ZoneTables::ZoneResult& Main, uint64_t MainBase, ByteView M
         for (const auto& [Key, Pos] : *MainKeys) MainKeyed.try_emplace(Key, Pos);
         MainKeysOf = MainKeys;
     }
-    std::map<const Zone*, Filed> ZonesWalked;   // the zones read whole (no index)
+    // The zones read whole (no index) are filed in one table, each key and (type, hash) with the
+    // first of them in Order that has it, so a lookup costs one probe however many zones there are:
+    // one table per zone, probed in turn, made a map with 1 489 transient zones (MW4's
+    // mp_rew_sierra: 1.1 M references) probe ~1 500 tables per reference (still linking after
+    // 4 minutes, killed; 30 s now for both Link calls). A lazy zone's index stays
+    // where it is (not merged) and is probed, in Order, only before the first walked zone found.
     std::vector<const Zone*> Order;
+    std::vector<size_t> LazyOrder;   // Order's lazy zones
     for (const bool B : { false, true })
         for (const auto& Z : Zones)
             if (Z->Before == B)
             {
+                if (Z->Index != nullptr)
+                {
+                    LazyOrder.push_back(Order.size());
+                    if (Z->Hints.Keys == nullptr) Z->Hints.Keys = &Z->Index->Keys, Z->Hints.ByHash = &Z->Index->ByHash;
+                }
                 Order.push_back(Z.get());
-                if (Z->Index == nullptr) ZonesWalked.emplace(Z.get(), Build(Z->R, Z->Bytes));
-                else if (Z->Hints.Keys == nullptr)
-                    Z->Hints.Keys = &Z->Index->Keys, Z->Hints.ByHash = &Z->Index->ByHash;
             }
+    struct Hit
+    {
+        size_t In;   // its zone, in Order
+        int64_t Pos;
+    };
+    struct TypedHash
+    {
+        uint32_t Type;
+        uint64_t Hash;
+        bool operator==(const TypedHash&) const = default;
+    };
+    struct TypedHashOf
+    {
+        size_t operator()(const TypedHash& T) const { return std::hash<uint64_t>()(T.Hash ^ ((uint64_t)T.Type * 0x9E3779B97F4A7C15ull)); }
+    };
+    std::unordered_map<std::string, uint32_t> TypeIds;
+    std::unordered_map<uint64_t, Hit> WalkedKeys;
+    std::unordered_map<TypedHash, Hit, TypedHashOf> WalkedHashes;
+    for (size_t O = 0; O < Order.size(); O++)
+    {
+        const Zone& Z = *Order[O];
+        if (Z.Index != nullptr) continue;
+        for (const auto& [Key, Pos] : Z.R.Keys) WalkedKeys.try_emplace(Key, Hit{ O, Pos });
+        std::vector<uint32_t> Ids(Z.R.OwnerNames.size());
+        for (size_t N = 0; N < Ids.size(); N++) Ids[N] = TypeIds.try_emplace(Z.R.OwnerNames[N], (uint32_t)TypeIds.size()).first->second;
+        for (const auto& I : Z.R.Instances)
+            if (I.Pos >= 0 && (uint64_t)I.Pos + 8 <= Z.Bytes.size() && I.Owner < Ids.size())
+            {
+                uint64_t H = 0;
+                std::memcpy(&H, Z.Bytes.data() + I.Pos, 8);
+                WalkedHashes.try_emplace(TypedHash{ Ids[I.Owner], H & Rules.AssetHashMask }, Hit{ O, I.Pos });
+            }
+    }
     const auto KeyTarget = [&](uint64_t Key) -> uint64_t {
         const auto& M = MainWhole ? MainKeyed : MainWalked.Keys;
         if (const auto It = M.find(Key); It != M.end()) return MainBase + (uint64_t)It->second;
-        for (const Zone* Z : Order)
+        const auto W = WalkedKeys.find(Key);
+        const size_t First = W != WalkedKeys.end() ? W->second.In : Order.size();
+        for (const size_t O : LazyOrder)
         {
-            const auto& K = Z->Index != nullptr ? Z->Hints.Keyed() : ZonesWalked.at(Z).Keys;
-            if (const auto It = K.find(Key); It != K.end()) return Z->Base + (uint64_t)It->second;
+            if (O > First) break;
+            const auto& K = Order[O]->Hints.Keyed();
+            if (const auto It = K.find(Key); It != K.end()) return Order[O]->Base + (uint64_t)It->second;
         }
-        return 0;
+        return W != WalkedKeys.end() ? Order[First]->Base + (uint64_t)W->second.Pos : 0;
     };
     const auto HashTarget = [&](const std::string& Type, uint64_t Hash) -> uint64_t {
         const std::pair<std::string, uint64_t> Key{ Type, Hash };
         const auto& M = MainWhole ? *MainHashes : MainWalked.Hashes;
         if (const auto It = M.find(Key); It != M.end()) return MainBase + (uint64_t)It->second;
-        for (const Zone* Z : Order)
+        const auto Id = TypeIds.find(Type);
+        const auto W = Id != TypeIds.end() ? WalkedHashes.find(TypedHash{ Id->second, Hash }) : WalkedHashes.end();
+        const size_t First = W != WalkedHashes.end() ? W->second.In : Order.size();
+        for (const size_t O : LazyOrder)
         {
-            const auto& H = Z->Index != nullptr ? Z->Index->ByHash : ZonesWalked.at(Z).Hashes;
-            if (const auto It = H.find(Key); It != H.end()) return Z->Base + (uint64_t)It->second;
+            if (O > First) break;
+            const auto& H = Order[O]->Index->ByHash;
+            if (const auto It = H.find(Key); It != H.end()) return Order[O]->Base + (uint64_t)It->second;
         }
-        return 0;
+        return W != WalkedHashes.end() ? Order[First]->Base + (uint64_t)W->second.Pos : 0;
     };
     // a target in a lazy zone where it has not walked: wanted there
     std::map<Zone*, std::vector<int64_t>> Need;
     const auto Reached = [&](uint64_t Target) {
+        if (LazyOrder.empty()) return;
         for (const auto& Z : Zones)
             if (Z->Index != nullptr && !Z->Failed && Target >= Z->Base && Target < Z->Base + Z->Size)
             {

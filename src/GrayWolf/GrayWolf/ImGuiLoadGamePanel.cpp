@@ -231,7 +231,12 @@ void LoadGamePanel::DrawInstallTiles(ID3D11Device* Dev)
         const bool Clicked = ImGui::Button("##tile", Tile);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s\n%s%s", I.Display.c_str(), I.Path.c_str(), I.DiskId.empty() ? "\nNot supported yet" : "");
+        {
+            const DiskGame::IDiskGame* Reader = I.DiskId.empty() ? nullptr : DiskGame::Find(I.DiskId);
+            const char* Partly = Reader ? Reader->PartlyTested() : nullptr;
+            ImGui::SetTooltip("%s\n%s%s%s%s", I.Display.c_str(), I.Path.c_str(), I.DiskId.empty() ? "\nNot supported yet" : "",
+                              Partly ? "\n" : "", Partly ? Partly : "");
+        }
         GameBadges::DrawInstall(DL, Dev, I.Path, I.Display, ImVec2(Min.x + Pad, Min.y + Pad), Side);
         const ImVec2 Text(Min.x + Pad * 2 + Side, Min.y + Tile.y * 0.5f - Line);
         const ImU32 Ink = ImGui::GetColorU32(I.DiskId.empty() ? ImGuiCol_TextDisabled : ImGuiCol_Text);
@@ -319,6 +324,15 @@ void LoadGamePanel::DrawGameCard(ID3D11Device* Dev)
     ImGui::TextUnformatted(Disk->Title());
     ImGui::PopFont();
     ImGui::TextDisabled("%s%s%s", Source.c_str(), Source.empty() ? "" : "  ·  ", GameBuf);
+    // a game tested on part of it only (a beta, its free modes): one muted line, nothing blocked
+    if (const char* Partly = Disk->PartlyTested())
+    {
+        ImGui::TextDisabled("%s", Partly);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("GrayWolf was built and tested on part of this game only: its other modes are read,\n"
+                              "but were never checked. If an export looks wrong, a report with its export log\n"
+                              "(\"Open export log\") is welcome on GrayWolf's GitHub issues.");
+    }
     ImGui::EndGroup();
 
     // the index's state and "Change game", right-aligned while they fit

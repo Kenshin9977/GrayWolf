@@ -55,21 +55,26 @@ namespace
             { 5, "InitDecal", 0x30, { { "lerpColor", 0x20, T::Vec4 } }, AssetKind::Decal, 0x10 },
             { 6, "InitDismember", 0x10, {} },
             { 7, "InitFlare", 0x90, { C("curves", 0x50, 4) } },
-            { 8, "InitFXCompute", 0x40, {} },
+            // a GPU simulation: parameters, then its compiled program's bytes (0x30, count u32 0x38)
+            { 8, "InitFXCompute", 0x40, { { "computeType", 4, T::U32 }, { "parameters", 8, T::F32, 10 }, { "program", 0x30, T::Bytes, 1, 0x38 } } },
             // packed: MW2019's fields 4 bytes earlier throughout
             { 9, "InitGeoTrail", 0x60, { { "numPointsMax", 4, T::U32 }, { "splitDistance", 8, T::F32 }, { "numSheets", 0x14, T::U32 },
                                         { "tileDistance", 0x20, T::F32 } } },
             { 11, "InitKillWrapBox", 0x30, {} },
-            { 12, "InitLightOmni", 0x60, {}, AssetKind::LightDef, 8 },
-            { 13, "InitLightSpot", 0x60, {}, AssetKind::LightDef, 8 },
+            // the light's settings as they are (Black Ops 6's shape), flag bytes at 4
+            { 12, "InitLightOmni", 0x60, { { "lightFlags", 4, T::Hex32 }, { "lightSettings", 0x18, T::F32, 18 } }, AssetKind::LightDef, 8 },
+            { 13, "InitLightSpot", 0x60, { { "lightFlags", 4, T::Hex32 }, { "lightSettings", 0x18, T::F32, 18 } }, AssetKind::LightDef, 8 },
             { 14, "InitMaterial", 0x110, {}, AssetKind::Material, 0x10 },
             { 15, "InitMayhem", 0x40, { C("curves", 0x10, 2) } },
             { 16, "InitMirrorTexture", 0x10, { { "mirrorHorizontal", 4, T::U32 }, { "mirrorVertical", 8, T::U32 } } },
             { 17, "InitModel", 0x20, { { "usePhysics", 4, T::Bool } }, AssetKind::Model, 0x10 },
-            { 18, "InitOcclusionQuery", 0x30, {} },
+            // IW7's fields at IW7's offsets: fade times, scale and world size ranges
+            { 18, "InitOcclusionQuery", 0x30, { { "fadeInTime", 8, T::F32 }, { "fadeOutTime", 0xc, T::F32 }, { "scale", 0x10, T::Range },
+                                               { "worldSize", 0x18, T::Range } } },
             { 19, "InitOrientedSprite", 0x20, { { "orientationQuat", 0x10, T::Vec4 } } },
             { 20, "InitParticleSim", 0x20, {}, AssetKind::ParticleSim, 0x10 },
-            { 21, "InitPivot", 0x30, {} },
+            // MW2019's and Black Ops 6's (0x6bee7e0, 0x8514a70): the pivot lerped between min and max
+            { 21, "InitPivot", 0x30, { { "nonUniform", 4, T::Bool }, { "pivotMin", 0x10, T::Vec4 }, { "pivotMax", 0x20, T::Vec4 } } },
             { 22, "InitPlayerFacing", 0x10, {} },
             // its velocity type counts differently (MW2019's 2, 3, 5 are 2, 4, 6 here): left out
             { 23, "InitRelativeVelocity", 0x10, {} },
@@ -95,8 +100,11 @@ namespace
             { 36, "InitTail", 0x20, { { "tailLeading", 8, T::Bool } } },
             { 37, "InitVectorField", 0x30, {}, AssetKind::VectorField, 0x20 },
             { 38, "InitVolumetric", 0x10, {} },
-            { 40, "Attractor", 0x20, {} },
-            { 41, "AttractorGraph", 0xb0, { C("curves", 0x10, 8) } },
+            // Black Ops 6's (0x8534510): MW2019's fields without the type word and its padding
+            { 40, "Attractor", 0x20, { { "killWhenNear", 4, T::Bool }, { "forceMag", 8, T::F32 }, { "nearDistanceSq", 0xc, T::F32 },
+                                      { "attractPoint", 0x10, T::Vec4 } } },
+            // the curves packed at 0x10; the distance and the kill after them as MW2019's (not proven: 0 on the data)
+            { 41, "AttractorGraph", 0xb0, { C("curves", 0x10, 8), { "nearDistanceSq", 0x90, T::F32 }, { "killWhenNear", 0x94, T::Bool } } },
             { 42, "ColorGraph", 0x90, { { "firstCurve", 4, T::Bool }, { "modulateColorByAlpha", 8, T::Bool }, C("curves", 0x10, 8) } },
             { 43, "ColorLerp", 0x30, { { "colorBegin", 0x10, T::Vec4 }, { "colorEnd", 0x20, T::Vec4 } } },
             { 44, "EmissionGraph", 0x30, { C("curves", 0x10, 2) } },

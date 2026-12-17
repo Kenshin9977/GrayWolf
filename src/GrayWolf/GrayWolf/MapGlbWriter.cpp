@@ -373,8 +373,10 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
             W.AddNode("sky_" + std::to_string(Stats.SkyMeshes++), Mesh, GltfSceneWriter::Identity(), Kind("sky"));
     // the import script, and the sky texture: its PNG bytes written beside the .glb, or the file
     // it names
+    // (the background: the cube's panorama, else that image; a sky model's own cube is shown by
+    // the model when no panorama is made)
     std::string SkyPath;
-    if (const auto It = Scene.Images.find(Scene.Sky.Image); It != Scene.Images.end())
+    if (const auto It = Scene.Images.find(Scene.Sky.Image); It != Scene.Images.end() && !Scene.Sky.Look.OfModel)
     {
         const Image& I = It->second;
         if (!I.Png.empty() && WriteFile(Dir / (Stem + "_sky.png"), std::string(I.Png.begin(), I.Png.end())))
@@ -382,16 +384,20 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
         else if (!I.File.empty())   // Blender reads DDS too
             SkyPath = RelativeTo(I.File, Dir);
     }
+    const std::string Panorama = Scene.Sky.Panorama.empty() ? std::string() : RelativeTo(Scene.Sky.Panorama, Dir);
     bool AnyFile = false;   // a sidecar names files: none when every image is embedded
     for (const auto& [Name, I] : Scene.Images) AnyFile = AnyFile || !I.File.empty();
     const bool Sidecar = !MaterialIndex.empty() && AnyFile;
     WriteFile(Dir / (Stem + "_import.py"),
-              ImportScript({ Stem + ".glb", Sidecar ? Stem + ".materials.json" : std::string(), SkyPath,
+              ImportScript({ Stem + ".glb", Sidecar ? Stem + ".materials.json" : std::string(), Panorama, SkyPath,
+                             !Panorama.empty() && Scene.Sky.Look.OfModel,
                              Scene.Sky.Sun[0] || Scene.Sky.Sun[1] || Scene.Sky.Sun[2] ? Scene.Sky.Sun : nullptr,
                              Scene.Sky.Atmosphere, Scene.Sky.SunColor }), true);
 
     // Lights: the colour's brightness as the intensity, its hue as the colour (CoD's light
-    // model is not physical: rough values, tuned in Blender)
+    // model is not physical: rough values, tuned in Blender). KHR_lights_punctual's units do not
+    // follow the root's scale: the range in metres (the game's inches times S); the intensity
+    // (candela, lux for the sun) needs none
     for (size_t I = 0; I < Scene.Lights.size(); I++)
     {
         const Light& L = Scene.Lights[I];
@@ -399,21 +405,18 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
         const float Inv = Br > 1e-4f ? 1.0f / Br : 1.0f;
         const float R = L.Color[0] * Inv, G = L.Color[1] * Inv, B = L.Color[2] * Inv;
         const std::string Name = "light_" + std::to_string(I);
-        if (L.Kind == Light::Type::Sun)
-            W.AddLightNode(Name, GltfSceneWriter::LightType::Directional, R, G, B, Br * 4.0f, 0.0f,
-                           GltfSceneWriter::MatrixLookDir(L.Origin, L.Dir));
-        else if (L.Kind == Light::Type::Spot)
-        {
-            const float C = std::min(1.0f, std::max(-1.0f, L.CosHalfFovOuter));
-            W.AddLightNode(Name, GltfSceneWriter::LightType::Spot, R, G, B, Br * 2000.0f, L.Radius,
-                           GltfSceneWriter::MatrixLookDir(L.Origin, L.Dir), std::acos(C));
-        }
-        else
-        {
-            const float Ident[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-            W.AddLightNode(Name, GltfSceneWriter::LightType::Point, R, G, B, Br * 2000.0f, L.Radius,
-                           GltfSceneWriter::MatrixFromAxis(Ident, L.Origin, 1.0f));
-        }
+        const float Ident[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+        const float Shines[3] = { -L.Dir[0], -L.Dir[1], -L.Dir[2] };   // Light::Dir: toward the light
+        const int Node =
+            L.Kind == Light::Type::Sun
+                ? W.AddLightNode(Name, GltfSceneWriter::LightType::Directional, R, G, B, Br * 4.0f, 0.0f,
+                                 GltfSceneWriter::MatrixLookDir(L.Origin, Shines))
+            : L.Kind == Light::Type::Spot
+                ? W.AddLightNode(Name, GltfSceneWriter::LightType::Spot, R, G, B, Br * 2000.0f, L.Radius * S,
+                                 GltfSceneWriter::MatrixLookDir(L.Origin, Shines), L.OuterHalfAngle(), L.InnerHalfAngle())
+                : W.AddLightNode(Name, GltfSceneWriter::LightType::Point, R, G, B, Br * 2000.0f, L.Radius * S,
+                                 GltfSceneWriter::MatrixFromAxis(Ident, L.Origin, 1.0f));
+        if (L.Shadows >= 0) W.SetLightShadows(Node, L.Shadows != 0);
         Stats.Lights++;
     }
     Stats.MissingTextures = Missing.size();

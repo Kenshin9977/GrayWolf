@@ -59,15 +59,21 @@ namespace
             { 7, "InitGeoTrail", 0x40, { { "numPointsMax", 8, T::U32 }, { "splitDistance", 0xc, T::F32 }, { "numSheets", 0x18, T::U32 },
                                         { "tileDistance", 0x24, T::F32 } } },
             { 8, "InitKillWrapBox", 0x30, {} },
-            { 9, "InitLightOmni", 0x50, {}, AssetKind::LightDef, 8 },
-            { 10, "InitLightSpot", 0x60, {}, AssetKind::LightDef, 8 },
+            // the light's settings as they are (their defaults 0x6bed4b0, 0x6bed500; names not read: docs/vfx-format.md),
+            // flag bytes after them; a spot's cone angles first (radians, outer >= inner on all 17 of mp_shipment)
+            { 9, "InitLightOmni", 0x50, { { "lightSettings", 0x18, T::F32, 13 }, { "lightFlags", 0x4c, T::Hex32 } }, AssetKind::LightDef, 8 },
+            { 10, "InitLightSpot", 0x60, { { "fovOuter", 0x18, T::F32 }, { "fovInner", 0x1c, T::F32 }, { "lightSettings", 0x20, T::F32, 13 },
+                                          { "lightFlags", 0x54, T::Hex32 } }, AssetKind::LightDef, 8 },
             { 11, "InitMaterial", 0xe0, {}, AssetKind::Material, 0x10 },
             { 12, "InitMirrorTexture", 0x10, { { "mirrorHorizontal", 8, T::U32 }, { "mirrorVertical", 0xc, T::U32 } } },
             { 13, "InitModel", 0x20, { { "usePhysics", 8, T::Bool } }, AssetKind::Model, 0x10 },
-            { 14, "InitOcclusionQuery", 0x30, {} },
+            // IW7's fields 4 bytes on (MWIII's 4 bytes earlier, packed): fade times, scale and world size ranges
+            { 14, "InitOcclusionQuery", 0x30, { { "fadeInTime", 0xc, T::F32 }, { "fadeOutTime", 0x10, T::F32 }, { "scale", 0x14, T::Range },
+                                               { "worldSize", 0x1c, T::Range } } },
             { 15, "InitOrientedSprite", 0x20, { { "orientationQuat", 0x10, T::Vec4 } } },
             { 16, "InitParticleSim", 0x30, {}, AssetKind::ParticleSim, 8 },
-            { 17, "InitPivot", 0x30, {} },
+            // the pivot (particle stream 5) lerped between min and max, one random or one per channel (0x6bee7e0)
+            { 17, "InitPivot", 0x30, { { "nonUniform", 8, T::Bool }, { "pivotMin", 0x10, T::Vec4 }, { "pivotMax", 0x20, T::Vec4 } } },
             { 18, "InitPlayerFacing", 0x10, {} },
             { 19, "InitRelativeVelocity", 0x10, { { "velocityType", 8, T::U32 }, { "useBoltInfo", 0xc, T::Bool } } },
             { 20, "InitRotation", 0x20, { { "angle", 0x10, T::Range }, { "rate", 0x18, T::Range } } },
@@ -91,8 +97,12 @@ namespace
             { 31, "InitVectorField", 0x30, {}, AssetKind::VectorField, 8 },
             { 32, "InitVolumetric", 0x20, {} },
             { 33, "InitDismember", 0x10, {} },
-            { 34, "Attractor", 0x30, {} },
-            { 35, "AttractorGraph", 0xc0, { C("curves", 0x30, 8) } },
+            // IW7's fields; velocity += dt * forceMag along the way to the effect's origin + attractPoint, no
+            // longer over the distance squared (0x6c09800)
+            { 34, "Attractor", 0x30, { { "killWhenNear", 0x14, T::Bool }, { "forceMag", 0x18, T::F32 }, { "nearDistanceSq", 0x1c, T::F32 },
+                                      { "attractPoint", 0x20, T::Vec4 } } },
+            // the point (curves 0-2) and the force (3) over the particle's life, 4-7 the second set (0x6c09bc0 -> 0x6c06180)
+            { 35, "AttractorGraph", 0xc0, { C("curves", 0x30, 8), { "nearDistanceSq", 0xb0, T::F32 }, { "killWhenNear", 0xb4, T::Bool } } },
             { 36, "ColorGraph", 0x90, { { "firstCurve", 8, T::Bool }, { "modulateColorByAlpha", 0xc, T::Bool }, C("curves", 0x10, 8) } },
             { 37, "ColorLerp", 0x30, { { "colorBegin", 0x10, T::Vec4 }, { "colorEnd", 0x20, T::Vec4 } } },
             { 38, "EmissionGraph", 0x30, { C("curves", 0x10, 2) } },

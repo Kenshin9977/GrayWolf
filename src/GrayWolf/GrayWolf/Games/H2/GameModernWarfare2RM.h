@@ -25,6 +25,9 @@ public:
     // zone or a common one) takes its texture slots from there: (semantic, image name) pairs, read
     // by the disk exporter. Unset, the header has no texture.
     static thread_local std::function<bool(const std::string& MaterialName, std::vector<std::pair<uint32_t, std::string>>& Images)> ImagesElsewhere;
+    // and its technique set's name and sort key, from the same zone (the material adapter reads the
+    // specular map's layout off the techset)
+    static thread_local std::function<bool(const std::string& MaterialName, std::string& Techset, int& SortKey)> DetailsElsewhere;
 
     // snd_alias_t's size (MWR's 0xf8 and an hpfCurve pointer at 0xb0)
     static constexpr size_t AliasEntrySize = 0x100;

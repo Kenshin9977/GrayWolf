@@ -138,8 +138,6 @@ namespace
         return std::string();
     }
 
-    bool Patch(const std::string& Zone) { return Lower(Zone).find("patch") != std::string::npos; }
-
     // Black Ops II's attachment files: the fields the attachment table reads (the scales a weapon's
     // value is multiplied by, as their names say), and the weapon file's list of its attachments
     const char* const WeaponAttachmentList = "attachments";
@@ -1173,7 +1171,7 @@ namespace
             if (E.path().extension() == ".json") Files.push_back(E.path());
         std::sort(Files.begin(), Files.end());
         std::map<std::string, std::string> Strings;
-        WeaponStatsTable::Weapons Weapons;   // the first facts (a patch zone's first)
+        WeaponStatsTable::Weapons Weapons;   // a patch zone's facts, else the first (WeaponStatsTable::Keep)
         std::vector<std::string> Zones;
         Json Attachments = Json::object();   // by name: the first facts' fields
         Json Packages = Json::object();      // the animation packages by name: the first facts' fields
@@ -1195,14 +1193,7 @@ namespace
             Zones.push_back(Zone);
             for (const auto& P : J["strings"])
                 if (P.is_array() && P.size() == 2) Strings.try_emplace(P[0].get<std::string>(), P[1].get<std::string>());
-            for (const auto& W : J["weapons"])
-            {
-                // a patch zone's weapon wins (the game loads it after the zone it patches: patch_mp
-                // after common_mp), else the first one read
-                auto& Slot = Weapons[W["name"].get<std::string>()];
-                if (Slot.second.empty() || (Patch(Zone) && std::none_of(Slot.second.begin(), Slot.second.end(), Patch))) Slot.first = W;
-                Slot.second.push_back(Zone);
-            }
+            for (const auto& W : J["weapons"]) WeaponStatsTable::Keep(Weapons, W["name"].get<std::string>(), W, Zone);
             if (J.contains("attachments"))
                 for (const auto& A : J["attachments"])
                     if (!Attachments.contains(A["name"].get<std::string>())) Attachments[A["name"].get<std::string>()] = A["fields"];

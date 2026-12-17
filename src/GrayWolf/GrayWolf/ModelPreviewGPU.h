@@ -49,6 +49,8 @@ struct PreviewGpuMaterial
         float GlossParams[4] = { -1, -1, 0, 2 };   // the gloss range (x < 0: 1 - g); z: the metal encoding; w: the gloss bias (< 0: sqrt decode)
         float SlopeScaleBias[4] = { 2, 2, -1, -1 };   // a slope normal's (NormalEncoding 4) scale x, y, bias x, y
         float SlopeMaskX[4] = { 1, 0, 0, 0 }, SlopeMaskY[4] = { 0, 1, 0, 0 };   // its x and y channels
+        float SpecularChannel[4] = {};             // a specular mask's channel (0: the map is an F0 colour)
+        float SpecularTint[4] = { 1, 1, 1, 0 };     // the mask's tint (linear): F0 = tint * map[channel]^gamma
     } C;
     int Blend = 0;                              // 0 opaque, 1 cutout, 2 blend
 };

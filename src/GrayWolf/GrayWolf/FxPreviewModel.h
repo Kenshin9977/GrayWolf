@@ -44,6 +44,8 @@ namespace FxPreview
         Beam,        // a ray from where it is along its forward axis
         Runner,      // starts another effect where it spawns
         Cylinder,    // CoD1's: a ring wall along its forward axis, radius Size[0] there, Size[1] at its height (Scale) away
+        CameraShake, // CoD2's: shakes the camera while it lives, by its size (FxPreviewSim's Frame::Shake)
+        VectorField, // a force field moving the effect's particles (Effect::Fields), drawn as nothing
         Other,
     };
 
@@ -136,6 +138,62 @@ namespace FxPreview
         float Reach = 0, HalfFov = 0, StartRadius = 0, Brightness = 0;   // units, radians; 0: not given
     };
 
+    // A force on particles, in its effect's frame; FxPreviewSim integrates the elements that have
+    // one. Kinds and units: graywolf-tools/docs/vfx-format.md "Preview: forces". A name-only
+    // field (Ghosts to WWII) takes its shape from its name (Guessed).
+    struct ForceField
+    {
+        // Drag: slows its particles, Strength the fraction of their velocity lost a second (the vfx
+        // ForceDragGraph)
+        enum class Kind { Point, Grid, Radial, Directional, Vortex, Turbulence, Drag };
+        Kind Type = Kind::Point;
+        // Velocity: pulls the velocity towards the field's, else accelerates
+        bool Velocity = false, Guessed = false, KillNear = false, World = false, GainOverParticle = false;
+        // a Point pulls over the distance squared (IW7), else by Strength wherever the particle is (MW2019 on)
+        bool InverseSquare = true;
+        std::string Name;
+        float Origin[3] = {}, Axis[3] = { 1, 0, 0 };
+        float Strength = 0, Radius = 0, NearDistSq = 0;   // units/s^2 (or /s), 0 radius: unbounded
+        float StartMsec = 0, LifeMsec = 0;                // effect time it acts; 0 life: always
+        std::vector<float> Gain;                          // strength over its (or the particle's) life
+        float Min[3] = {}, Max[3] = {};                   // a grid's box, Dims cells, 3 floats a cell
+        int Dims[3] = {};
+        std::vector<float> Vectors;
+        // a game's VectorField sub field (Ghosts to WWII, as their code applies it): cells Cell
+        // apart from Min (else spread evenly over the box); Constant: the first cell's vector
+        // everywhere in the box; Turned: by Angles (the element's) in its effect's frame, else
+        // along the world's axes (Ghosts); its box and cells times Scale. A force adds its
+        // vector to the velocity each game update (PerUpdate, the preview's 60 a second), a
+        // velocity field sets the velocity (Velocity)
+        float Cell[3] = {}, Angles[3] = {}, Scale = 1;
+        bool Constant = false, Turned = true, PerUpdate = false, Scaled = false;
+        float ElementScale = 1;   // its element's scale, Scale when the game scales it (Scaled)
+        // Ghosts' to WWII's: the vector field element (Carrier, its index in the effect) whose
+        // every particle carries one, moved with it; per visual sample of that element, the
+        // strength lerp(GainBase, GainAmp, r) and the scale ScaleBase + r2 * ScaleAmp, r and r2
+        // one random each per effect instance (iw6 0x1402f7180, s2 0x14051f310)
+        int Carrier = -1;
+        std::vector<float> GainBase, GainAmp, ScaleBase, ScaleAmp;
+    };
+
+    // A baked particle simulation (Ghosts' to WWII's FxParticleSimAnimation, IwEffects.cpp):
+    // Frames at Rate a second, each a run of Particles (16 u16 each: x, y, z, width, height,
+    // orientation, lifetime, id, then the next frame's x, y, z, width, height, the orientation's
+    // change, the colour and the next frame's colour), positions over Min..Min+Delta, sizes over
+    // MaxWidth, MaxHeight, colours from Colors. Played while the particle is younger than
+    // Duration seconds; PerParticle: the element's visual state evaluated for each sim particle
+    // (evalVisStatePerParticle); TableColor: Colors tint the element's colour (AW and after; Ghosts
+    // decodes them and draws without)
+    struct ParticleSimData
+    {
+        float Rate = 30, Duration = 0, Min[3] = {}, Delta[3] = {}, MaxWidth = 0, MaxHeight = 0;
+        bool PerParticle = false, TableColor = true;
+        float Scale = 1;   // Infinite Warfare's InitParticleSim scaleFactor: its positions times it (iw7 0x140a91420)
+        std::vector<std::pair<uint32_t, uint32_t>> Frames;   // first particle, count
+        std::vector<std::array<float, 4>> Colors;
+        std::vector<uint16_t> Particles;
+    };
+
     enum class SpawnGroup { Looping, OneShot, Emission };
     enum class SpawnOffset { None, Sphere, Cylinder };
     enum class RunRelative { World, Spawn, Effect, Offset };
@@ -171,7 +229,25 @@ namespace FxPreview
         bool UseLocalVelocity = true, UseWorldVelocity = true;
         bool NonUniformScale = false;
         bool Collide = false, DieOnTouch = false;   // stops at (or dies on) the ground
+        // what it keeps of its speed when it hits the ground (the old elements' elasticity, the
+        // vfx PhysicsRayCast's bounce): it bounces, else it stops (Collide)
+        Range Bounce;
         bool UnderwaterOnly = false;                // drawn under water only: not shown
+        // the forces on it: its own (vfx modules) and, under UseEffectFields, its effect's
+        // vector fields (Effect::Fields)
+        std::vector<ForceField> Fields;
+        bool UseEffectFields = false;
+        // a vfx PositionGraph: where it is over its life (units from its effect's origin, along
+        // its axes or the world's), in place of where it moves (IW7's update writes the position)
+        std::vector<std::array<Range, 3>> PositionGraph;
+        bool PositionWorld = false;
+        // spawned on a mesh's surface (vfx InitSpawnShapeMesh): its triangles (9 floats each,
+        // the exported model's, filled by the Library) and their areas summed, picked by area;
+        // MeshModels the models it names
+        std::vector<std::string> MeshModels;
+        std::vector<float> MeshTriangles, MeshArea;
+        // a particle sim element's baked frames: each of its particles plays them from its birth
+        std::shared_ptr<const ParticleSimData> Sim;
         int LitType = 0;                            // Advanced Warfare, MWR: 2, 3 lit by the light grid
 
         // atlas: Frames sub-images in Cols x Rows; start fixed (Index), random or by sequence;
@@ -202,6 +278,8 @@ namespace FxPreview
         bool BoundsKnown = false;
         bool Timed = true;                      // false: the game's JSON has no timings (Cold War)
         std::vector<Element> Elements;
+        // its vector field elements' fields, acting on its elements that use them
+        std::vector<ForceField> Fields;
         // The longest one-shot run (msec): the last particle's death, the effects it starts not counted
         int OneShotMsec() const;
         bool Loops() const;
@@ -212,6 +290,13 @@ namespace FxPreview
     // A material's techset, images and blend from a material entry of that JSON (or the
     // material kind's file), how it blends classified: for another game's adapter
     void ReadMaterial(const nlohmann::json& V, Material& M);
+    // A vector field from an export's entry ({"vectorField": name, "vectorFieldDef": {...}}): its
+    // sub fields' grids when the def is there (one ForceField each), else its shape from its name
+    // (Guessed). False when it has neither.
+    bool ReadVectorField(const nlohmann::json& V, std::vector<ForceField>& Out);
+    // A particle sim's baked frames from an export's "particleSimDef" (Game: "ghosts" draws without
+    // its colour table); null when it has none or they do not add up
+    std::shared_ptr<const ParticleSimData> ReadParticleSimDef(const nlohmann::json& D, const std::string& Game);
 
     class TextureIndex;
 
@@ -240,6 +325,8 @@ namespace FxPreview
         std::vector<std::string> Extra;
         std::shared_ptr<const TextureIndex> Materials;
         std::map<std::string, std::shared_ptr<const Effect>> Cache;
+        // vector fields by name, read from another zone's fx/vectorfields/<name>.json
+        mutable std::map<std::string, std::vector<ForceField>> FieldFiles;
     };
 
     // Finds the exported images by name: every image file under the given folders (recursively),

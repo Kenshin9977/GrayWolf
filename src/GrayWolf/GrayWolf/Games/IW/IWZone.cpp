@@ -354,10 +354,13 @@ void IWZone::AddPrimaryLights(Maps::MapScene& Scene, const LightLayout& L, const
         }
         Out.Radius = At<float>(Img, P + L.Radius);
         Out.CosHalfFovOuter = At<float>(Img, P + L.CosHalfFov);
+        Out.CosHalfFovInner = At<float>(Img, P + L.CosHalfFov + 4);
+        if (L.Shadow >= 0) Out.Shadows = At<uint8_t>(Img, P + L.Shadow) != 0;
+        if (L.Def >= 0) Out.Def = StringAt(PointerAt(P + L.Def));
         if (Dbg)
-            std::fprintf(Dbg, "[light] %u type %u color %g %g %g dir %g %g %g origin %g %g %g radius %g cos %g def '%s'\n", K, Type,
-                         Out.Color[0], Out.Color[1], Out.Color[2], Out.Dir[0], Out.Dir[1], Out.Dir[2], Out.Origin[0], Out.Origin[1],
-                         Out.Origin[2], Out.Radius, Out.CosHalfFovOuter, L.Def >= 0 ? StringAt(PointerAt(P + L.Def)).c_str() : "");
+            std::fprintf(Dbg, "[light] %u type %u color %g %g %g dir %g %g %g origin %g %g %g radius %g cos %g inner %g shadow %d def '%s'\n", K,
+                         Type, Out.Color[0], Out.Color[1], Out.Color[2], Out.Dir[0], Out.Dir[1], Out.Dir[2], Out.Origin[0], Out.Origin[1],
+                         Out.Origin[2], Out.Radius, Out.CosHalfFovOuter, Out.CosHalfFovInner, Out.Shadows, Out.Def.c_str());
         Scene.Lights.push_back(Out);
     }
 }

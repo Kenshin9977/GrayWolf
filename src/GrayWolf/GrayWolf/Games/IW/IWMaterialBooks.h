@@ -90,4 +90,8 @@ namespace IWMaterialBooks
         std::set<std::string> Booked, NotBooked;
         void Open();
     };
+
+    // An effect's JSON (the fx kind's) given what its name-only materials lack: each object naming
+    // a "material" the books know gains its "atlas" grid and "techset" when it has none
+    void AddEffectDetails(std::string& Json, Lookup& Books);
 }

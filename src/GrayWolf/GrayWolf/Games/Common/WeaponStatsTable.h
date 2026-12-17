@@ -28,6 +28,13 @@ namespace WeaponStatsTable
     std::string Mode(const std::string& Name, const Json& Facts, std::initializer_list<const char*> Modes);
     // Pack-a-Punch: a whole other weapon <base>_upgraded_<mode>, its base when All holds it
     std::string UpgradeOf(const std::string& Name, const Weapons& All);
+    // a patch zone (patch_mp, zm_patch...): the game loads it after the zone it patches
+    bool PatchZone(const std::string& Zone);
+    // which facts a weapon read more than once keeps: a patch zone's (patch_mp after common_mp), else
+    // the first read (the facts files sorted by name). Kept: the zones already holding it.
+    bool PatchWins(const std::vector<std::string>& Kept, const std::string& Zone);
+    // a weapon of Zone's facts into All by name, Facts kept by PatchWins
+    void Keep(Weapons& All, const std::string& Name, const Json& Facts, const std::string& Zone);
     // the zones holding a weapon, space-separated
     std::string ZoneList(const std::vector<std::string>& Zones);
     // burst_delay_ms: the weapon time a burst's end sets from the f32 milliseconds (burstFireCooldown),

@@ -47,6 +47,22 @@ namespace
         return All;
     }
 
+    // A single game's copy that holds its campaign in a folder of its own, read by another reader:
+    // listed once more, on the same folder (the game's own entry reads the rest)
+    struct CampaignPart
+    {
+        const char* DiskId;    // the game's
+        const char* Folder;
+        const char* Display;
+        const char* CampaignId;
+    };
+    const std::vector<CampaignPart>& CampaignParts()
+    {
+        // the Xbox app's Modern Warfare II: the campaign in sp22\ (Steam's DMZ beta has none)
+        static const std::vector<CampaignPart> All = { { "mwii", "sp22", "Modern Warfare II (campaign)", "mwii_sp" } };
+        return All;
+    }
+
     // The one table. Titles since MWII (2022) share the "Call of Duty HQ" folder behind cod.exe (a
     // single game's copy has its own codNN-cod.exe): it is listed once per game its zone folders
     // hold (HqParts). Mod tools (BO1 42740, BO3 455130) are not games.
@@ -75,6 +91,9 @@ namespace
             { "Black Ops Cold War",             2020, {},                         { "BlackOpsColdWar.exe" },             "coldwar" },
             // Steam's copy (2026): .ff/.fp/.xsub at the folder's root, no CASC (Games/S4)
             { "Vanguard",                       2021, { 1985820 },                { "Vanguard.exe" },                    "vanguard" },
+            // Steam's copy (2026, app 3595230, the DMZ beta: multiplayer and DMZ) and the Xbox app's (the
+            // full game, its campaign in sp22: CampaignParts): .ff/.fp/.xsub at the folder's root (Games/IW9)
+            { "Modern Warfare II",              2022, { 3595230 },                { "cod22-cod.exe" },                   "mwii" },
             { "Call of Duty HQ",                2022, { 1938090 },                { "cod.exe", "cod23-cod.exe", "cod24-cod.exe", "cod25-cod.exe", "cod26-cod.exe" }, "" },
         };
         return All;
@@ -277,7 +296,18 @@ namespace GameInstalls
                     Found.push_back(std::move(G));
                     Split = true;
                 }
-            if (!Split) Found.push_back(std::move(I));
+            if (!Split)
+            {
+                for (const CampaignPart& P : CampaignParts())
+                {
+                    if (std::string(P.DiskId) != T.DiskId || !fs::is_directory(Dir / P.Folder, Ec)) continue;
+                    Install G = I;
+                    G.Display = G.Label = P.Display;
+                    G.DiskId = P.CampaignId;
+                    Found.push_back(std::move(G));
+                }
+                Found.push_back(std::move(I));
+            }
         };
 
         // Steam: each library's app manifests name the game and say it is fully installed (StateFlags 4)

@@ -314,6 +314,8 @@ void LoadGamePanel::DrawReadWith()
     {
         ImGui::PushID(G->Id());
         if (ImGui::Selectable(G->Title(), Disk == G)) Picked = G;
+        // a game tested on part of it only says so on hover (IDiskGame::PartlyTested)
+        if (G->PartlyTested() != nullptr && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", G->PartlyTested());
         ImGui::PopID();
     }
     ImGui::EndCombo();

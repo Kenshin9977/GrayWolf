@@ -13,6 +13,7 @@
 #include "PAKCache.h"
 
 #include "Games/H1/RemasteredZone.h"
+#include "Games/H2/EntityKeys.h"
 #include "Games/IW/IWMaterialBooks.h"
 #include "Games/IW/IWSoundAliases.h"
 #include "Games/IW/IwEffects.h"
@@ -46,6 +47,9 @@ namespace
         L.Profile = "h2";
         L.ImageCount = 0x12c, L.Images = 0x140, L.ImageName = ImageNameAt;
         L.WithSlotsOnly = true;
+        // MaterialInfo's sort key u8 9, atlas rows 0xa and columns 0xb, the techset at 0x138 (the
+        // material adapter reads the specular map's layout off it)
+        L.SortKey = 9, L.AtlasRows = 0xa, L.AtlasCols = 0xb, L.Techset = 0x138;
         return L;
     }
 
@@ -144,8 +148,10 @@ namespace
         M.SModelCount = 0x758, M.Surfaces = 0x9f8, M.SModels = 0xa08, M.SModelSize = 0x50, M.SModelModel = 0, M.SModelPlacement = 8;
         M.SurfaceTris = 18, M.SurfaceBaseIndex = 20;
         M.Clip = "col_map_mp", M.DynSize = 0x88;
-        M.Lights.Size = 0xa0, M.Lights.Color = 8, M.Lights.Dir = 0x20, M.Lights.Origin = 0x38, M.Lights.Radius = 0x5c, M.Lights.CosHalfFov = 0x60;
+        M.Lights.Size = 0xa0, M.Lights.Color = 8, M.Lights.Dir = 0x20, M.Lights.Origin = 0x38, M.Lights.Radius = 0x5c, M.Lights.CosHalfFov = 0x60, M.Lights.Shadow = 1;
         M.ImageNameAt = ImageNameAt;
+        // the entity string's keys by token id (gsc-tool's h2_token.cpp; 170 classname, 1050 sundirection)
+        M.EntityKeys = H2Keys::EntityKeys;
         M.ClipBrushes = IWZone::AwClipBrushes(), M.Triggers = 0x18;
         return M;
     }
@@ -167,6 +173,7 @@ namespace
             G.Aliases = AliasLayout(), G.AliasEntrySize = GameModernWarfare2RM::AliasEntrySize;
             G.Level = Level();
             G.ImagesElsewhere = []() -> GameReaders::ImagesElsewhereFn& { return GameModernWarfare2RM::ImagesElsewhere; };
+            G.DetailsElsewhere = []() -> RemasteredZone::Title::DetailsElsewhereFn& { return GameModernWarfare2RM::DetailsElsewhere; };
             return G;
         }();
         return G;

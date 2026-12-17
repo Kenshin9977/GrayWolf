@@ -14,6 +14,7 @@
 #include "Games/Treyarch/TreyarchEffects.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -45,7 +46,16 @@ namespace IwEffects
         struct Bit { uint32_t Mask; const char* Name; };
         std::vector<Bit> Flags;
         uint32_t RunMask = 0x1c0;               // flags' run-relative field, from bit 6
+        // the VectorField asset: 0, Ghosts' (0x50: name, data 8, min 0x10, max 0x1c, cell size
+        // 0x28, numEntries 0x34, flags 0x40, type 0x44); else its sub fields' size (AW, MWR 0x50,
+        // WWII 0x40: data 0, min 8, max 0x14, cell size 0x20, numEntries 0x2c, flags 0x38, type
+        // 0x3c) under a 0x30 head (name, sub fields 8, bounds 0x10, count 0x28)
+        int64_t VectorSub = 0x50;
     };
+
+    // Where a zone's vector field assets are (their zone offset by name): the vector field
+    // elements name theirs, which the zone (most often) holds
+    using FieldIndex = std::map<std::string, int64_t>;
 
     const Layout& Ghosts();
     const Layout& AdvancedWarfare();
@@ -53,6 +63,11 @@ namespace IwEffects
     const Layout& WorldWar2();
     const Layout& ModernWarfare2CampaignRemastered();
 
-    // The FxEffectDef at Pos as JSON text (Name its name); false when its elements are not in the zone.
-    bool ReadEffect(const Treyarch::EffectZone& Z, const Layout& L, int64_t Pos, const std::string& Name, std::string& Json);
+    // The FxEffectDef at Pos as JSON text (Name its name); false when its elements are not in the
+    // zone. Fields: the zone's vector fields, written with the elements naming them.
+    bool ReadEffect(const Treyarch::EffectZone& Z, const Layout& L, int64_t Pos, const std::string& Name, std::string& Json,
+                    const FieldIndex* Fields = nullptr);
+    // The VectorField at Pos as JSON text ({"vectorField": Name, "vectorFieldDef": ...}, what an
+    // element's visual carries): written beside the effects, for those of other zones naming it
+    bool ReadVectorField(const Treyarch::EffectZone& Z, const Layout& L, int64_t Pos, const std::string& Name, std::string& Json);
 }

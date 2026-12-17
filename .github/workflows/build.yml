@@ -242,7 +242,8 @@ jobs:
           ssh-port: ${{ secrets.SIGN_SSH_PORT }}
 
       # Hash packages: .github/scripts/hash-packages.ps1 (the hand-maintained base merged with
-      # cod-name-db); hash-packages.yml rebuilds them in this release when their sources move.
+      # cod-name-db, and hash-slinging-slasher's names); hash-packages.yml rebuilds them in this
+      # release when their sources move.
       - name: Build the hash packages
         shell: pwsh
         run: |

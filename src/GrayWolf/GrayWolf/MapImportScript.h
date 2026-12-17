@@ -13,7 +13,9 @@ namespace Maps
     {
         std::string Glb;         // the .glb's file name, beside the script
         std::string Materials;   // the materials sidecar's file name ("" when none)
-        std::string Sky;         // a sky texture relative to the script ("" when none)
+        std::string Sky;         // the sky panorama (MapSky.h) relative to the script ("" when none)
+        std::string SkyImage;    // the sky's image as the game keeps it: the background when Sky is not there
+        bool SkyHidesModel = false;   // Sky is what the sky model draws (Black Ops): the model is hidden under it
         const float* Sun = nullptr;   // unit vector toward the sun, game space (null: unknown)
         bool Atmosphere = false;      // the sky is the game's atmosphere: a physical sky in Blender
         const float* SunColor = nullptr;   // the sun's hue, linear RGB (null: white)

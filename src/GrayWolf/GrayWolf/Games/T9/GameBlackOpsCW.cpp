@@ -8,6 +8,7 @@
 
 #include "FileSystems.h"
 #include "MemoryReader.h"
+#include "NameDbUpdater.h"
 #include "Games/Common/MeshDecode.h"
 #include "SettingsManager.h"
 #include "HalfFloats.h"
@@ -419,8 +420,10 @@ std::unique_ptr<XImageDDS> GameBlackOpsCW::LoadXImage(const XImage_t& Image)
     for (uint32_t i = 0; i < ImageInfo.GfxMipMaps; i++)
     {
         auto MipMap = CoDAssets::GameInstance->Read<BOCWGfxMip>(ImageInfo.GfxMipsPtr);
-        // The mip must exist: users without HD Texture Packs lack some
-        if (MipMap.Size > LargestSize && MipMap.HashID != 0 && CoDAssets::GamePackageCache->Exists(MipMap.HashID))
+        // The mip must exist: users without HD Texture Packs lack some; with no packages open (a
+        // zone exported without --install) only the mip loaded in the zone is read
+        if (MipMap.Size > LargestSize && MipMap.HashID != 0 && CoDAssets::GamePackageCache != nullptr &&
+            CoDAssets::GamePackageCache->Exists(MipMap.HashID))
         {
             LargestMip    = i;
             LargestSize   = MipMap.Size;
@@ -533,6 +536,8 @@ void GameBlackOpsCW::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_p
 
 void GameBlackOpsCW::PerformInitialSetup()
 {
+    // hash-slinging-slasher's names first: every file loaded after it wins for a key both give
+    AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index" / NameDbUpdater::HashSlingerTreyarch).string());
     AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_xmaterials.wni").string());
     AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_ximages.wni").string());
     AssetNameCache.LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index\\fnv1a_xsounds.wni").string());

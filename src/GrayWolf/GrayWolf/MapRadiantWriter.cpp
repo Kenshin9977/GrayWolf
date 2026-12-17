@@ -1204,6 +1204,7 @@ namespace
                                 { "map_radiant_origins_as_structs", Stats.OriginsAsStructs },
                                 { "map_radiant_models_left_out", Stats.ModelsLeftOut },
                                 { "map_radiant_vehicles_as_models", Stats.VehiclesAsModels },
+                                { "map_radiant_lights", Stats.Lights },
                                 { "map_radiant_beyond_world", Stats.BeyondWorld },
                                 { "map_radiant_triangles_covered", Stats.TrianglesCovered },
                                 { "map_radiant_beyond_sky_box", Stats.BeyondSkyBox },
@@ -2065,6 +2066,65 @@ namespace
         if (!Angle.empty()) Found.emplace(Angle, "angles");
         for (const auto& [K, V] : Found) Names.emplace(K, V);
     }
+
+    // A primary light as Black Ops III's Radiant keeps it (its "light" entity), the keys measured
+    // on mp_sector, its prefab mp_sector_light.map against the zone's ComPrimaryLights: the colour
+    // is _color (sRGB, its brightest channel 1) made linear times 2^stops, fov_outer the full cone
+    // in degrees, radius the same, and the light's Dir (toward the light) the entity's up axis (a
+    // spot shines down its -Z: "angles" "0 0 0" points it at the floor). fov_inner (the tools'
+    // light description has it, the shipped maps leave it unset) the inner cone,
+    // PRIMARY_NOSHADOWMAP the game's shadow flag where read (the tools' default: no shadow map),
+    // lit in the four lighting states. Another game's colour is written the same way: Black Ops keeps
+    // its Radiant's linear _color times intensity (Kino's 36 scripted lights), so the same value; World
+    // at War _color times intensity unconverted (gamma space); the others' scale against Black Ops
+    // III's is not known (to tune). The sun is left out (the shipped prefabs place no sun light).
+    Entity LightEntity(const Light& L)
+    {
+        constexpr double Deg = 180.0 / 3.14159265358979323846;
+        Entity E;
+        E["classname"] = "light";
+        E["PRIMARY_TYPE"] = L.Kind == Light::Type::Spot ? "PRIMARY_SPOT" : "PRIMARY_OMNI";
+        E["origin"] = Vec(L.Origin);
+        // the axis: up the light's Dir, forward in the vertical plane through it (no roll, as the
+        // shipped maps' "18.1994 0 0")
+        double U[3] = { L.Dir[0], L.Dir[1], L.Dir[2] };
+        const double Len = std::sqrt(U[0] * U[0] + U[1] * U[1] + U[2] * U[2]);
+        if (Len > 1e-6)
+            for (double& C : U) C /= Len;
+        else
+            U[0] = 0, U[1] = 0, U[2] = 1;
+        const double S = std::sqrt(U[0] * U[0] + U[1] * U[1]);
+        double F[3] = { 1, 0, 0 };
+        if (S > 1e-6) F[0] = U[0] / S * U[2], F[1] = U[1] / S * U[2], F[2] = -S;
+        const double Lf[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };
+        const float Axis[9] = { (float)F[0], (float)F[1], (float)F[2], (float)Lf[0], (float)Lf[1], (float)Lf[2], (float)U[0], (float)U[1], (float)U[2] };
+        if (L.Kind == Light::Type::Spot) E["angles"] = Angles(Axis);
+        const float Bright = (std::max)(L.Color[0], (std::max)(L.Color[1], L.Color[2]));
+        if (Bright > 0.0f)
+        {
+            // _color is sRGB-encoded (the game's colour is linear): 0.96 is the game's 0.9114
+            float Hue[3];
+            for (int K = 0; K < 3; K++)
+            {
+                const float C = L.Color[K] / Bright;
+                Hue[K] = C <= 0.0031308f ? 12.92f * C : 1.055f * std::pow(C, 1.0f / 2.4f) - 0.055f;
+                Hue[K] = std::round(Hue[K] * 10000.0f) / 10000.0f;
+            }
+            E["_color"] = Vec(Hue);
+            E["stops"] = Num(std::log2((double)Bright));
+        }
+        else
+            E["_color"] = "0 0 0";
+        E["radius"] = Num(L.Radius);
+        if (L.Kind == Light::Type::Spot)
+        {
+            E["fov_outer"] = Num((std::min)(179.0, 2.0 * L.OuterHalfAngle() * Deg));
+            if (L.HasInner()) E["fov_inner"] = Num((std::min)(179.0, 2.0 * L.InnerHalfAngle() * Deg));
+        }
+        if (L.Shadows >= 0) E["PRIMARY_NOSHADOWMAP"] = L.Shadows ? "0" : "1";
+        for (const char* State : { "lightingstate1", "lightingstate2", "lightingstate3", "lightingstate4" }) E[State] = "1";
+        return E;
+    }
 }
 
 bool TrianglePrism(const std::array<double, 3> P[3], double Thick, Brush& B) { return Prism(P, Thick, B); }
@@ -2133,6 +2193,22 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         return Scene.Models.count(Model) ? Target->ModelName(PartName(Model, Part)) : PartName(Model, Part);
     };
     std::erase_if(Ents, [&](Entity& E) { return !Target->Admit(E, Scene, Stats); });
+    // the primary lights as light entities (LightEntity), but those a light entity of the map's
+    // already stands for, at its origin (Black Ops' scripted lights, "pl#" their primary light;
+    // CoD1 and CoD2's, which their reader takes the lights from); the sky box's cut below leaves
+    // out those beyond it, as the other entities
+    {
+        std::vector<std::array<float, 3>> Own;
+        for (const Entity& E : Ents)
+            if (float O[3]; E.count("classname") && E.at("classname") == "light" && EntityFloats(E, "origin", O, 3)) Own.push_back({ O[0], O[1], O[2] });
+        for (const Light& L : Scene.Lights)
+        {
+            const bool Held = std::any_of(Own.begin(), Own.end(), [&](const std::array<float, 3>& O) {
+                return std::fabs(O[0] - L.Origin[0]) < 1 && std::fabs(O[1] - L.Origin[1]) < 1 && std::fabs(O[2] - L.Origin[2]) < 1;
+            });
+            if (L.Kind != Light::Type::Sun && !Held) Ents.push_back(LightEntity(L)), Stats.Lights++;
+        }
+    }
     // fitting the map to Black Ops III's tools (a target that Fits, the map_fit setting): at Room of each
     // limit ("fit" 0.85, "strict" 0.7), what a player misses least first; "off": only told
     const bool Fitting = Target->Fits() && Fit != "off";

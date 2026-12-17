@@ -749,7 +749,7 @@ namespace
         M.Clip = "map_ents", M.DynCounts = 0x170, M.DynLists = 0x178, M.DynSize = 0x70;
         M.DynPose.Quat = 32, M.DynPose.Origin = 48, M.DynPose.Model = 64;
         M.Lights.Count = 0x14, M.Lights.Array = 0x18, M.Lights.Size = 0x90;
-        M.Lights.Color = 24, M.Lights.Dir = 36, M.Lights.Origin = 60, M.Lights.Radius = 72, M.Lights.CosHalfFov = 76, M.Lights.Def = 0x88;
+        M.Lights.Color = 24, M.Lights.Dir = 36, M.Lights.Origin = 60, M.Lights.Radius = 72, M.Lights.CosHalfFov = 76, M.Lights.Def = 0x88, M.Lights.Shadow = 1;
         M.ImageNameAt = ImageNameAt;
         M.EntityKeys = IW7Keys::EntityKeys;
         return M;

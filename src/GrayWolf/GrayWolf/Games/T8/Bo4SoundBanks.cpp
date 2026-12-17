@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "Bo4SoundBanks.h"
+#include "NameDbUpdater.h"
 
 #include "CoDAssetType.h"
 #include "CoDFileSystem.h"
@@ -105,6 +106,7 @@ namespace
             const fs::path Dir = fs::path(FileSystems::GetApplicationPath()) / "package_index";
             // bo4_sab.wni: the original Greyhound's BO4 sound index (not shipped today); the
             // community's fnv1a_xsounds.wni names BO4 bank keys among other games' ids
+            Names.LoadIndex((Dir / NameDbUpdater::HashSlingerTreyarch).string(), KeyMask);
             Names.LoadIndex((Dir / "bo4_sab.wni").string(), KeyMask);
             Names.LoadIndex((Dir / "fnv1a_xsounds.wni").string(), KeyMask);
         });

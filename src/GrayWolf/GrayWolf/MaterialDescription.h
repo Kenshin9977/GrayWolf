@@ -130,6 +130,11 @@ namespace Materials
         float UVScale[2] = { 1, 1 }, MaskUVScale[2] = { 1, 1 };
         float UVRotation = 0.0f;        // radians
         float Tint[3] = { 1, 1, 1 };    // linear
+        // the mesh's UV set its maps sample (k: TEXCOORD_k, Cast u<k>); 0 the first
+        int UVSet = 0;
+        // drawn over the layers below by the vertex's layer weight (MapScene's LayerWeights: 1 G,
+        // 2 B, 3 A) in place of a mask; -1 none
+        int Weight = -1;
     };
 
     struct Description

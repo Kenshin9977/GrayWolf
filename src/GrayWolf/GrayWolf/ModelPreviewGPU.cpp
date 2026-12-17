@@ -67,6 +67,7 @@ cbuffer Material : register(b1)
     float4 EmissiveColor;                         // rgb: the emission's colour (linear)
     float4 GlossParams;                           // xy: the gloss range (x < 0: 1 - g); z: metal 0 linear, 1 reflectance^2, 2 reflectance; w: gloss bias (< 0: sqrt decode)
     float4 SlopeScaleBias, SlopeMaskX, SlopeMaskY; // NormalEncoding 4 (slopes): x, y = dot(t, mask) * scale + bias (NormalSlope.h)
+    float4 SpecularChannel, SpecularTint;          // a specular mask: F0 = tint * map[channel]^gamma (channel 0: an F0 colour)
 };
 cbuffer Scene : register(b2)
 {
@@ -285,8 +286,11 @@ float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
         }
         else if (Flags & 16)
         {
-            cSpec = SpecularMap.Sample(Surface, uv).rgb;
+            const float4 s = SpecularMap.Sample(Surface, uv);
+            const bool masked = any(SpecularChannel != 0);
+            cSpec = masked ? dot(s, SpecularChannel).xxx : s.rgb;
             if (SpecularParams.z > 0) cSpec = pow(cSpec, SpecularParams.z);   // sampled as data: the game's gamma
+            if (masked) cSpec *= SpecularTint.rgb;
             cSpec *= SpecularParams.x;
             cDiff = SpecularParams.y > 0.5 ? albedo.rgb : albedo.rgb * (1 - max(cSpec.r, max(cSpec.g, cSpec.b)));
         }
@@ -486,7 +490,7 @@ namespace
         Srv(S.Normal, false, PreviewHasNormal, M.Normal);
         Srv(S.Roughness, false, PreviewHasRoughness, M.Roughness);
         Srv(S.Metalness, false, PreviewHasMetalness, M.Metalness);
-        Srv(S.Specular, D.SpecularGamma <= 0.0f, PreviewHasSpecular, M.Specular);
+        Srv(S.Specular, D.SpecularGamma <= 0.0f && !D.SpecularMask, PreviewHasSpecular, M.Specular);   // a mask is data
         Srv(S.Occlusion, false, PreviewHasOcclusion, M.Occlusion);
         Srv(S.Emissive, true, PreviewHasEmissive, M.Emissive);
         for (int c = 0; c < 3; c++) M.C.EmissiveColor[c] = D.EmissiveColor[c];
@@ -509,6 +513,11 @@ namespace
         M.C.Specular[0] = D.SpecularScale;
         M.C.Specular[1] = D.LegacySpecular ? 1.0f : 0.0f;
         M.C.Specular[2] = D.SpecularGamma;
+        if (D.SpecularMask)
+        {
+            Mask(M.C.SpecularChannel, D.Specular.Channel);
+            for (int c = 0; c < 3; c++) M.C.SpecularTint[c] = D.SpecularTint[c];
+        }
         if (D.NormalFlipY) M.C.Flags |= PreviewNormalFlipY;
         // the tint gradient: sampled as colour (sRGB), its offset map as data
         if (!D.Tint.Empty() && (M.Tint = CreatePreviewSRV(Dev, S.Tint, true, MaxSize)))

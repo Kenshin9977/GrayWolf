@@ -23,18 +23,20 @@ last four only when named; the [data dumps](data-dumps.md) too).
 | Black Ops III | `bo3` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Infinite Warfare | `iw` | ~ | ✓ | ✓ | ✓ | ~ | ~ | ✓ | ✓ | ✓ | – | ✓ |
 | Modern Warfare Remastered | `mwr` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ | ✓ | – | ✓ |
-| Modern Warfare 2 Campaign Remastered | `mw2cr` | ~ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ✓ | – | ✓ |
+| Modern Warfare 2 Campaign Remastered | `mw2cr` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ | ✓ | – | ✓ |
 | WWII | `ww2` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ✓ | – | ✓ |
 | Black Ops 4 | `bo4` | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ~ | ✓ | ~ | ~ | ✓ |
 | Modern Warfare (2019) | `mw2019` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ~ | – | ~ |
 | Black Ops Cold War | `coldwar` | ✓ | ✓ | ✓ | ~ | ~ | ~ | ~ | ✓ | ✓ | ~ | ~ |
-| Vanguard | `vanguard` | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✓ | – | – | – |
+| Modern Warfare II (2022) | `mwii`, `mwii_sp` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ✓ | – | ~ |
+| Vanguard | `vanguard` | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✓ | – | – | ~ |
 | Modern Warfare III (2023) | `mwiii`, `mwiii_sp` | ~ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ✓ | – | ~ |
 | Black Ops 6 | `bo6`, `bo6sp` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ | ✓ | – | ~ |
 | Black Ops 7 | `bo7` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ | ✓ | – | ~ |
 | Modern Warfare 4 | `mw4`, `mw4sp` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ~ | ✓ | ~ | – | ~ |
 
-`_sp` / `sp` ids are the campaigns.
+`_sp` / `sp` ids are the campaigns. A few games were tested on part of the game only:
+[below](#tested-on-part-of-the-game).
 
 **Warzone** has no install of its own: it is part of the Call of Duty HQ install, its content
 under the current season's game, today Modern Warfare 4 (`cod26`, its `wz26_tr*` packages; Black
@@ -44,10 +46,24 @@ Ops 7's `cod25` the season before). GrayWolf lists that game as **Modern Warfare
 **Modern Warfare 2 Campaign Remastered** (2020, Battle.net only) is read from the game's storage:
 `disk-export --game mw2cr casc:<zone>.ff --install "<Call of Duty Modern Warfare 2 Campaign
 Remastered>"`, or the Load Game panel. Its images and sounds come from the storage's `imagefile`
-and `soundfile` packages. Partly read for now: a model whose meshes or parts another model of the
-zone already loaded is written without them, so a level's map lacks those models (about 120 a
-level) and its collision brushes. The weapons' view models (composites) are written whole when
-their parts are in the zone. `dcburning` is read up to a turret weapon about halfway through.
+and `soundfile` packages. Every zone is read to its end, with the meshes, materials and parts
+models share, and the maps' collision brushes. The weapons' view models (composites) are written
+whole when their parts are in the zone. Materials are read as the game's shaders read them
+(packed specular maps, weapon camos as a colour layer: [Export formats](export-formats.md)); maps
+get their sun but no lightmaps or reflection probes. A few placed models whose mesh is another
+zone's asset (5 on favela_escape and dc_whitehouse) are left out.
+
+**Modern Warfare II** (2022) is read from Steam's copy (the DMZ beta: multiplayer and DMZ) and from the
+Xbox app's (Microsoft Store, PC Game Pass: the whole game, its multiplayer, co-op and DMZ zones the same
+build as Steam's): `disk-export --game mwii "<install>\mp_shipment_iw9.ff" --install "<install>"`, or the
+Load Game panel. Its **campaign** (the Xbox app's `sp22` folder) is another build of the game, read by
+its own tables: `disk-export --game mwii_sp "<Content>\sp22\wounded.ff" --install "<Content>"` (a
+zone under `sp22` reads as the campaign whatever `--game` says; a weapon's or a character's textures
+from the other campaign zones). Its operators'
+bodies and heads (`mp_bd_*`, `mp_hd_*`) and weapons (`mp_av_*`, `mp_aw_*`) are zones of their own, as
+Modern Warfare III's. Its maps keep no terrain heightmap (their terrain assets are empty): the ground is world
+geometry, exported with the rest. Its script bundles are written as the game keeps
+them (a key named when known, else its hash).
 
 **Modern Warfare 4 builds**: GrayWolf reads the game as updated on 2026-12-04 (multiplayer and
 campaign). The update changed many multiplayer assets, so an install still on the November build
@@ -81,6 +97,19 @@ when no other model completes it, the name found is the model's first characters
 A Warzone zone carried over from an earlier game often keeps its mesh on the CDN too: export it with
 the CDN on. The HQ root's `cod26_shared_tr.xpak` is not read yet.
 
+## Tested on part of the game
+
+These games were built and tested on part of the game only. Their other modes are read too, but
+were never checked: models, images or maps from them may be incomplete (a weapon without its
+textures, for one). The Load Game panel says so under the game's title, and `disk-export` and
+`game-info` report it as `partly_tested`. If an export of another mode looks wrong, a
+[report](https://github.com/Kenshin9977/GrayWolf/issues) with its export log (`export.log` in the
+output folder, or "Open export log") is welcome.
+
+- **Modern Warfare (2019)**, `mw2019`: tested on the free part only, multiplayer and Warzone (about
+  180 zones of the full game's 950). The campaign (`captive`, `embassy`...) is untested.
+- **Black Ops 7**, `bo7`: tested on multiplayer and zombies. The install read held no campaign zone.
+
 ## Notes, kind by kind
 
 - **Models**: MWIII multiplayer reads a model's LODs
@@ -95,7 +124,7 @@ the CDN on. The HQ root's `cod26_shared_tr.xpak` is not read yet.
   and pair them in `global`'s operator skins: a body exported alone finds its skins and its head's
   zone through the install index, and writes `models/<body>+<head>/` too (a run reads `global`
   once for it: about 8 s more).
-- **Images**: Modern Warfare 2019, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4 install only
+- **Images**: Modern Warfare 2019, Modern Warfare II, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4 install only
   an image's low mips; the large ones are downloaded by the game while it is played. GrayWolf reads
   the game's own `xpak_cache` first, then (only if you allow it) the game's CDN: see
   [Updates and network](updates-and-network.md#full-size-images-from-the-games-cdn).
@@ -123,10 +152,10 @@ the CDN on. The HQ root's `cod26_shared_tr.xpak` is not read yet.
   World at War, Black Ops, Black Ops II, Call of Duty Online and Ghosts to Modern Warfare 4 (MW2/MW3
   under `data/`; not Vanguard); Black Ops III materials, string tables, structured tables and
   DDL as JSON. Black Ops and Black Ops II's other data goes through `bo1-oat` / `bo2-oat` (below).
-- **Localize**: Black Ops 4 and Cold War keys are partly still hashes. Modern Warfare III, Black
+- **Localize**: Black Ops 4 and Cold War keys are partly still hashes. Modern Warfare II and III, Black
   Ops 6, Black Ops 7 and Modern Warfare 4 keep only a key's hash: `package_index\fnv1a_localize.wni`
   names the known ones (about half), the others are written `localize_<hash>`. Modern Warfare 2019,
-  Cold War, Vanguard, Modern Warfare III, Black Ops 6, Black Ops 7 and Modern Warfare 4 encrypt the
+  Cold War, Vanguard, Modern Warfare II and III, Black Ops 6, Black Ops 7 and Modern Warfare 4 encrypt the
   texts: they are decrypted with the string cipher table of the installed build, which is not
   shipped with GrayWolf but downloaded once (see
   [Updates and network](updates-and-network.md#string-tables)) when one is published for that exact
@@ -142,8 +171,9 @@ the CDN on. The HQ root's `cod26_shared_tr.xpak` is not read yet.
   highest level (or the intact prop) shown and the others hidden: Modern Warfare 4's upgradable DMZ FOB buildings
   (printer, communication, store, character tent, gun benches), each level a composite model
   assembled from its parts ([Maps](maps.md#scriptables-and-their-states)). MWIII terrain is its
-  coarsest level only. WWII's blended surfaces carry each layer's UV set (glTF `TEXCOORD_1`.., Cast
-  `u1`..). Black Ops II also writes its baked lightmaps (UVs, the three pages as HDR/PNG images)
+  coarsest level only. Blended surfaces carry each layer's UV set (glTF `TEXCOORD_1`.., Cast
+  `u1`..): WWII, MW2019, MWII, MWIII, Vanguard, Black Ops 6 and 7 and Modern Warfare 4, whose
+  layers Blender draws by their vertex weights ([Blended surfaces](maps.md#blended-surfaces)). Black Ops II also writes its baked lightmaps (UVs, the three pages as HDR/PNG images)
   and its reflection probes ([Maps](maps.md#baked-lighting-black-ops-ii)). Black Ops III bakes its
   probe lighting into every map ([Baked lighting](maps.md#baked-lighting-black-ops-iii); off or raw
   with `--map-lighting`). Both give their sun, a sun lamp in Blender over the baked light
@@ -160,31 +190,69 @@ the CDN on. The HQ root's `cod26_shared_tr.xpak` is not read yet.
   their sizes, its camo item) with its images, for Black Ops 4, Cold War, Modern Warfare 2019,
   Vanguard, MWIII, Black Ops 6/7 and Modern Warfare 4. Display names come from the language zones
   (kept by the install index once read), and are searched and shown in the GUI and over MCP.
-- **FX**: each effect's elements, timings and what they draw, as JSON. Cold War's give their spawn, spawn delay
-  and life span timings only; Black Ops 4's effects, materials and sounds are partly hashes.
+- **FX**: each effect's elements, timings and what they draw, as JSON. Cold War's give their timings, spawn
+  shape, angles, rotation, gravity, collision box, atlas, velocity graph, sounds and their colour, size,
+  rotation and scale over life (read from the graphs the game samples, written as Black Ops III's visual
+  samples: the preview plays them, and the velocity graphs the element turns on); the colour's channel
+  order and the light graphs' meaning (intensity, radius, fov) are assumed from Black Ops III, four
+  graphs are written by number. Cold War's effect names are hashes. Black Ops 4's effects are named
+  where Black Ops III has an effect of the same name (its folders kept, `fire/fx_fire_...`), their
+  sounds where the string index knows the alias; the others stay hashes (`fx_<hash>`, `sound_<hash>`),
+  as do a few materials and models.
   Spark fountains (CoD4 to WWII) play as ballistic sparks, their fields' meaning read from their
   names and values, not the games' code; trails are drawn with their profile. Ghosts', Advanced
-  Warfare's, MWR's and WWII's particle simulations and vector fields are written, not played; smoke the games light from the light grid is lit by a neutral sky light;
-  three WWII element types are written by number (15, 19, 20). Call of Duty Online's materials have no techset in the JSON (their blend
+  Warfare's, MWR's and WWII's vector fields are written with their grids (`vectorFieldDef`, and
+  `fx/vectorfields/<name>.json` for the effects of other zones naming them: export the common zone
+  too, `common_mp` for WWII's maps) and play as the games apply them on the particles flagged to use
+  them: a force added to the velocity each game update (60 a second in the preview), a velocity
+  field setting it, strength from the element's alpha (picked between its base and amplitude once
+  per effect), turned and scaled by it (AW and after), one field per particle of its element,
+  moving with it, as the games' code does; a field the export does not find still plays from its
+  name (a guessed push). Fields placed in a map act on nothing (the map export gives no effect
+  placement). Their particle simulations are written with their baked frames (`particleSimDef`)
+  and played as the games' code plays them: positions, sizes, rotation, lifetime and colour table
+  (AW and after; Ghosts draws without it), each sim particle's visual state over its own life when
+  the sim asks it, nothing drawn past the sim's duration.
+  Particles that collide bounce off a ground plane (their elasticity) and start their impact effect
+  there. Smoke the games light from the light grid is lit by a neutral sky light;
+  three WWII element types are written by number (15, 19, 20: no visual, their meaning not read). Call of Duty Online's materials have no techset in the JSON (their blend
   factors only).
   Call of Duty and Call of Duty 2 read their `.efx` text (no compiled form): the graphs are sampled
   into the same JSON, with assumed units (rates per second, gravity in units/s², an emitter's
   density per 100 units: the JSON's `notes`); CoD1's animated shaders (`animMap`) give their frames
   and rate (played as an atlas), but the install ships none of their images; cylinders play as a
   ring wall (size and size2 its radii, length its height, along the effect's forward: assumed from
-  the fields' names), camera shakes are written, not played.
+  the fields' names); a camera shake shakes the 3D preview's view (its Shake option; `render-fx` never).
   Infinite Warfare's particle systems (`vfx`) are written as their emitters, states and modules
-  (graphs as curves); the preview leaves out vector fields, attractors, GPU particle sims, mesh
-  spawning and collisions. Whether a vfx sprite's size is its width or half of it is not settled
-  (the vertices are made on the GPU): the preview takes it as the width.
+  (graphs as curves). The preview plays attractors, ground collisions (bounce, impact kill),
+  position graphs and spawning on a mesh (its model exported with `--type fx,image,model`). Its
+  particle sims and vector fields are in its zones (90 sims in 37 zones, 3 fields) and are written
+  with their data (`particleSimDef`, `vectorFieldDef`) when the zone holds them, played as the older
+  games' (the sim's scale factor at its mean; holdLastFrame not applied); a field held elsewhere
+  plays from its name. A vfx sprite's size is a half size, as in the older games (the same effects keep the same
+  numbers).
   The Assets tab plays them in 3D (FX), textured when the images are exported with them
   (`--type fx,image`, the common zone's too); `render-fx <json>` draws one offscreen.
-  Black Ops 6 (multiplayer and zombies), 7 and Modern Warfare 4: every module of the particle
-  systems, as JSON; the preview leaves out what it has no model for (GPU simulations, vector fields,
-  meshes, collisions).
-  MW2019 and MWIII (`~`): their particle systems' modules as JSON; the preview leaves out GPU
-  simulations, vector fields and mesh spawns; MWIII's effect names are hashes, its blend read from
-  its images' usages (its techsets are hashed).
+  Black Ops 6 (multiplayer and zombies), 7, Modern Warfare 4, MW2019, Modern Warfare II and MWIII
+  (`~`): every module
+  of the particle systems, as JSON, played through the same modules as Infinite Warfare's where
+  their fields are read (ray casts, mesh shapes, position graphs); attractors pull with a constant
+  force (no falloff with distance, as these games' code does), attractor graphs at their curves'
+  mean point, and drag graphs slow their particles. GPU simulations (`InitFXCompute`) are written
+  (their parameters and their program's bytes) and play as ordinary particles through the
+  modules beside them; the compute shaders that run them (`cs_fx_update_particles` and the rest,
+  DXIL in the code zones) are not reimplemented. A light's settings are written as numbers (a
+  spot's cone angles named, used by the preview as its half angle: a guess); pivot, occlusion
+  and mirroring are written by field. MWIII's effect names are hashes, its blend read from its
+  images' usages (its techsets are hashed). Two of Modern Warfare II's 72 module types are
+  not named yet (written by number).
+  Vanguard (`~`): its particle systems as MWIII's modules; the init module its code leaves unnamed
+  is written as `InitFXCompute` (where the others keep it, and the same data: a guess), and its
+  gravity is in MW2019's unit (Black Ops 6, 7 and MWIII's in g).
+  Black Ops 6 and 7 and Modern Warfare 4 name an effect's sounds by hash (FNV-1a 64), by name where
+  the name lists GrayWolf ships know it (none on the maps tried: the install holds no alias
+  names); Black Ops 6's campaign (`bo6sp`) writes no effects. Black Ops 7's light names no light
+  definition.
 
 ## Through OpenAssetTools
 
@@ -207,6 +275,7 @@ Black Ops and Black Ops II).
 | Black Ops 4, Cold War, MW2 Campaign Remastered | the Battle.net storage: `casc:<zone>.ff --install <game>` |
 | Modern Warfare (2019) | a `.ff`, or `casc:<pattern> --install <game>` |
 | Vanguard (Steam) | a `.ff` with `--install <game>` for its `.xsub` files |
+| Modern Warfare II (Steam, Xbox app) | a `.ff` with `--install <game>` for its `.xsub` files (every file at the folder's root; the Xbox app's `<game>` is its `Content` folder, the campaign's zones in its `sp22` folder) |
 | MWIII, Black Ops 6, Black Ops 7, Modern Warfare 4 | a `.ff` with `--install <game>` for the streamed packages (Black Ops 7, Modern Warfare 4: Steam's `Call of Duty HQ` or Battle.net's `Call of Duty`, whose titles are in `_retail_`) |
 
 `--cache <dir>` keeps what a run builds once (the install index that resolves an asset another

@@ -1060,6 +1060,7 @@ namespace
                     if (!K.value("research", false)) Kinds.push_back(K["kind"]);
                 Games.push_back({ { "id", G["id"] }, { "title", G["title"] }, { "kinds", Kinds }, { "cdn_images", G["cdn_images"] } });
                 if (G.contains("also")) Games.back()["also"] = G["also"];
+                if (G.contains("partly_tested")) Games.back()["partly_tested"] = G["partly_tested"];
                 continue;
             }
             for (auto& K : G["kinds"])

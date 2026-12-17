@@ -96,7 +96,122 @@ namespace
 
         const Treyarch::EffectZone& Z;
         ByteView Img;
+        const FieldIndex* Fields = nullptr;
     };
+
+    std::string Base64(const uint8_t* P, size_t N)
+    {
+        static const char* const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string Out;
+        Out.reserve((N + 2) / 3 * 4);
+        for (size_t I = 0; I < N; I += 3)
+        {
+            const uint32_t V = (uint32_t)P[I] << 16 | (I + 1 < N ? (uint32_t)P[I + 1] << 8 : 0) | (I + 2 < N ? P[I + 2] : 0);
+            Out += A[V >> 18 & 63];
+            Out += A[V >> 12 & 63];
+            Out += I + 1 < N ? A[V >> 6 & 63] : '=';
+            Out += I + 2 < N ? A[V & 63] : '=';
+        }
+        return Out;
+    }
+
+    // A vector field asset (Layout::VectorSub): its bounds and its sub fields, each a box (min,
+    // max) of numEntries cells cellSize apart, a vec4 a cell (x, y, z used), its type (1: a force
+    // the games add to the velocity each update, 2: a velocity they set) and flags (bit 0: the
+    // first cell's vector everywhere in the box). How the games apply them: vfx-format.md
+    // "Preview: forces". Null when the asset is not whole in the zone.
+    Json VectorFieldDef(const Reader& R, const Layout& L, int64_t Pos)
+    {
+        const auto Sub = [&](int64_t S, int64_t Data, int64_t Min, int64_t Dims, int64_t Flags) -> Json {
+            uint32_t N[3];
+            uint64_t Cells = 1;
+            for (int K = 0; K < 3; K++) Cells *= (N[K] = At<uint32_t>(R.Img, S + Dims + 4 * K));
+            if (Cells == 0 || Cells > (1u << 20)) return Json();
+            const int64_t D = R.Fits(R.Pointer(S + Data), (int64_t)Cells * 16);
+            if (D < 0) return Json();
+            float F[9];
+            std::memcpy(F, R.Img.data() + S + Min, sizeof(F));
+            const uint32_t Type = At<uint32_t>(R.Img, S + Flags + 4);
+            Json J{ { "type", Type == 1 ? Json("force") : Type == 2 ? Json("velocity") : Json(Type) },
+                    { "flags", At<uint32_t>(R.Img, S + Flags) },
+                    { "min", Floats(F, 3) }, { "max", Floats(F + 3, 3) }, { "cellSize", Floats(F + 6, 3) },
+                    { "numEntries", Json::array({ N[0], N[1], N[2] }) } };
+            Json Cs = Json::array();
+            for (uint64_t C = 0; C < Cells * 4; C++) Cs.push_back(At<float>(R.Img, D + 4 * (int64_t)C));
+            J["data"] = std::move(Cs);
+            return J;
+        };
+        Json Def;
+        Json Subs = Json::array();
+        if (L.VectorSub == 0)
+        {
+            if (Pos < 0 || Pos + 0x50 > (int64_t)R.Img.size()) return Json();
+            float B[6];
+            std::memcpy(B, R.Img.data() + Pos + 0x10, sizeof(B));
+            Def["worldBounds"] = Json{ { "min", Floats(B, 3) }, { "max", Floats(B + 3, 3) } };
+            if (Json S = Sub(Pos, 8, 0x10, 0x34, 0x40); !S.is_null()) Subs.push_back(std::move(S));
+        }
+        else
+        {
+            if (Pos < 0 || Pos + 0x30 > (int64_t)R.Img.size()) return Json();
+            float B[6];
+            std::memcpy(B, R.Img.data() + Pos + 0x10, sizeof(B));
+            Def["worldBounds"] = Json{ { "min", Floats(B, 3) }, { "max", Floats(B + 3, 3) } };
+            Def["flags"] = At<uint32_t>(R.Img, Pos + 0x2c);
+            const uint32_t Count = At<uint32_t>(R.Img, Pos + 0x28);
+            const int64_t First = Count <= 64 ? R.Fits(R.Pointer(Pos + 8), Count * L.VectorSub) : -1;
+            for (uint32_t I = 0; First >= 0 && I < Count; I++)
+                if (Json S = Sub(First + I * L.VectorSub, 0, 8, 0x2c, 0x38); !S.is_null()) Subs.push_back(std::move(S));
+        }
+        if (Subs.empty()) return Json();
+        // Ghosts places a field at its element's particle unturned, unscaled; the later games turn
+        // it by the particle's axes and scale its boxes by its scale (the s1 and s2 code)
+        Def["turned"] = L.VectorSub != 0;
+        Def["scaled"] = L.VectorSub != 0;
+        Def["subFields"] = std::move(Subs);
+        return Def;
+    }
+
+    // FxParticleSimAnimation (h1-mod's struct, the iw6, s1, h1 and s2 tables: 0x60): name, material
+    // 8, header 0x10 (playbackRate, duration, frameCount, min[3], boundsDelta[3], maxWidth,
+    // maxHeight, colorTableSize, particleDataCount, evalVisStatePerParticle, sortParticlesAtRuntime),
+    // particleData 0x48 (0x20 each: u16 x, y, z, width, height, orientation, lifetime, particleID,
+    // the next frame's x, y, z, width, height, orientationDelta, colorTableIndex,
+    // nextColorTableIndex), frames 0x50 (particleDataOffset, numActiveParticles), colorTable 0x58
+    // (four floats). The particles go as their bytes in base64 (a sim holds up to 1.5 million).
+    Json ParticleSim(const Reader& R, uint64_t A)
+    {
+        const int64_t O = R.Fits(A, 0x60);
+        // a name-only header (",name"): another zone holds it
+        if (O < 0 || R.Z.String(R.Pointer(O)).starts_with(",")) return Json();
+        const uint32_t Frames = At<uint32_t>(R.Img, O + 0x18), Colors = At<uint32_t>(R.Img, O + 0x3c), Count = At<uint32_t>(R.Img, O + 0x40);
+        if (Frames > 100000 || Colors > 1000000 || Count > (1u << 24)) return Json();
+        const int64_t P = Count ? R.Fits(R.Pointer(O + 0x48), 0x20 * (int64_t)Count) : 0;
+        const int64_t F = Frames ? R.Fits(R.Pointer(O + 0x50), 8 * (int64_t)Frames) : 0;
+        const int64_t C = Colors ? R.Fits(R.Pointer(O + 0x58), 16 * (int64_t)Colors) : 0;
+        if (P < 0 || F < 0 || C < 0) return Json();
+        float H[9];
+        std::memcpy(H, R.Img.data() + O + 0x1c, sizeof(H));
+        Json J{ { "playbackRate", At<float>(R.Img, O + 0x10) }, { "duration", At<float>(R.Img, O + 0x14) }, { "frameCount", Frames },
+                { "min", Floats(H, 3) }, { "boundsDelta", Floats(H + 3, 3) }, { "maxWidth", H[6] }, { "maxHeight", H[7] },
+                { "evalVisStatePerParticle", At<uint8_t>(R.Img, O + 0x44) != 0 },
+                { "sortParticlesAtRuntime", At<uint8_t>(R.Img, O + 0x45) != 0 } };
+        Json Fs = Json::array();
+        for (uint32_t I = 0; I < Frames; I++)
+            Fs.push_back(Json::array({ At<uint32_t>(R.Img, F + 8 * I), At<uint32_t>(R.Img, F + 8 * I + 4) }));
+        J["frames"] = std::move(Fs);
+        Json Cs = Json::array();
+        for (uint32_t I = 0; I < Colors; I++)
+        {
+            float V[4];
+            std::memcpy(V, R.Img.data() + C + 16 * I, sizeof(V));
+            Cs.push_back(Floats(V, 4));
+        }
+        J["colors"] = std::move(Cs);
+        J["particleCount"] = Count;
+        J["particleData"] = Count ? Base64(R.Img.data() + P, 0x20 * (size_t)Count) : std::string();
+        return J;
+    }
 
     template <class T>
     Json Bits(uint32_t V, const T& Table)
@@ -136,7 +251,15 @@ namespace
             if (Type == "model") return Json{ { "model", R.Asset(A) } };
             if (Type == "runner") return Json{ { "effect", R.Name(A) } };
             if (Type == "sound") return Json{ { "sound", R.Name(A) } };
-            if (Type == "vectorField") return Json{ { "vectorField", R.Name(A) } };
+            if (Type == "vectorField")
+            {
+                // its field by name, with its data when the zone holds it
+                Json V{ { "vectorField", R.Name(A) } };
+                if (R.Fields)
+                    if (const auto It = R.Fields->find(V["vectorField"].get<std::string>()); It != R.Fields->end())
+                        if (Json D = VectorFieldDef(R, L, It->second); !D.is_null()) V["vectorFieldDef"] = std::move(D);
+                return V;
+            }
             // WWII's types the s2 table reads a string for (15, 19) or nothing (20), none seen
             // in a zone yet but 20 (rain and wakes, no visual)
             if (Type == "15" || Type == "19") return Json{ { "name", R.Name(A) } };
@@ -144,10 +267,11 @@ namespace
             if (Type == "spotLight") return Json{ { "lightDef", R.Asset(A) } };
             if (Type == "particleSimAnimation")
             {
-                // FxParticleSimAnimation: its name, then its material
+                // FxParticleSimAnimation: its name, then its material, then its frames
                 Json V{ { "particleSimAnimation", R.Asset(A) } };
                 if (const int64_t O = R.Fits(A, 0x10); O >= 0)
                     if (Json M = R.Material(R.Pointer(O + 8)); !M.is_null()) V.update(M);
+                if (Json S = ParticleSim(R, A); !S.is_null()) V["particleSimDef"] = std::move(S);
                 return V;
             }
             return R.Material(A);
@@ -382,6 +506,7 @@ const Layout& Ghosts()
     static const Layout L = [] {
         Layout L;
         L.Game = "ghosts";
+        L.VectorSub = 0;   // the field holds its grid (no sub fields)
         L.ElemSize = 0x138, L.VisState = 0x28, L.EmissiveRgb = false;
         L.DecalStride = 0x18, L.DecalMaterials = 3, L.TrailVertCount = 0x14;
         L.Types = { "billboardSprite", "orientedSprite", "tail", "trail", "flare", "particleSimAnimation", "apexTurbulence",
@@ -418,6 +543,7 @@ const Layout& WorldWar2()
     static const Layout L = [] {
         Layout L = ModernWarfareRemastered();
         L.Game = "ww2";
+        L.VectorSub = 0x40;   // the s2 table's sub field (f4c03d0_e1)
         // the s2 tables (f4ac960, f4acc20): the elements at 0x40 of a 0x48 effect, an element of
         // 0x168 whose type is at 0xbc (8 bytes more before the atlas: a range, 0.5 on every element
         // of mp_carentan_s2), the velocity samples 0x94 (a float, 1.0, then the local and world
@@ -468,9 +594,21 @@ const Layout& AdvancedWarfare()
     return L;
 }
 
-bool ReadEffect(const Treyarch::EffectZone& Z, const Layout& L, int64_t Pos, const std::string& Name, std::string& Out)
+bool ReadVectorField(const Treyarch::EffectZone& Z, const Layout& L, int64_t Pos, const std::string& Name, std::string& Out)
 {
     const Reader R(Z);
+    Json D = VectorFieldDef(R, L, Pos);
+    if (D.is_null()) return false;
+    const Json J{ { "vectorField", Name }, { "game", L.Game }, { "vectorFieldDef", std::move(D) } };
+    Out = J.dump(1, '\t', false, Json::error_handler_t::replace) + "\n";
+    return true;
+}
+
+bool ReadEffect(const Treyarch::EffectZone& Z, const Layout& L, int64_t Pos, const std::string& Name, std::string& Out,
+                const FieldIndex* Fields)
+{
+    Reader R(Z);
+    R.Fields = Fields;
     const auto& Img = *Z.Image;
     // FxEffectDef (0x40): flags 8, totalSize 0xc, msecLoopingLife 0x10, the counts 0x14..0x1c,
     // elemMaxRadius 0x20, occlusion query 0x24..0x34, the elements at 0x38
@@ -534,6 +672,37 @@ void IWZone::ExportsIwEffects(const IwEffects::Layout& L, std::function<XMateria
         // with the images: each material's, for the preview to find among them; a material or
         // an image of another zone pulled from there
         Z.ReadMaterials(C, Material([&C](const std::string& N) { C.Needs(Kind::Image, N); }));
-        ExportEffects(C, T, "fx", [&](int64_t Pos, const std::string& N, std::string& J) { return IwEffects::ReadEffect(Z, L, Pos, N, J); });
+        // the zone's vector fields by name, for the elements naming them (a name-only
+        // reference, ",name", left out: its data is in another zone)
+        IwEffects::FieldIndex Fields;
+        for (const auto& I : FullWalk().Instances)
+            if (I.Parent < 0 && OwnerIs(I, "vectorfield"))
+                if (const std::string N = StringAt(PointerAt(I.Pos)); !N.empty() && N[0] != ',')
+                {
+                    // the asset is vectorfields/<name>, the element names <name>
+                    Fields.emplace(N, I.Pos);
+                    if (const size_t Slash = N.find_last_of("/\\"); Slash != std::string::npos) Fields.emplace(N.substr(Slash + 1), I.Pos);
+                }
+        ExportEffects(C, T, "fx", [&](int64_t Pos, const std::string& N, std::string& J) { return IwEffects::ReadEffect(Z, L, Pos, N, J, &Fields); });
+        // and each field as fx/vectorfields/<name>.json, for the effects of other zones naming
+        // it (a map's effects name the common zones' fields): the preview finds it there
+        if (C.Cancelled()) return;
+        for (const auto& [N, Pos] : Fields)
+        {
+            if (N.find('/') == std::string::npos && N.find('\\') == std::string::npos) continue;   // the short key
+            std::string J;
+            if (!IwEffects::ReadVectorField(Z, L, Pos, N, J)) continue;
+            std::filesystem::path File = C.KindDir(Kind::Fx);
+            std::string Part;
+            for (char Ch : N + "/")
+                if (Ch == '/' || Ch == '\\')
+                {
+                    if (!Part.empty() && Part != "." && Part != "..") File /= ExportNaming::SafeFileName(Part);
+                    Part.clear();
+                }
+                else Part += Ch;
+            File += ".json";
+            ExportWriters::WriteBytes(File, reinterpret_cast<const uint8_t*>(J.data()), J.size());
+        }
     });
 }

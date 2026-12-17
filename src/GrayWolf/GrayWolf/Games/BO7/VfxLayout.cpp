@@ -43,7 +43,14 @@ const Vfx::Layout& VfxLayout()
             else if (Is("InitLightOmni") || Is("InitLightSpot")) M.Size = 0xb0, M.Assets = Vfx::AssetKind::None, M.AssetList = -1;
             else if (Is("InitDismember")) M.Size = 0x20;
             else if (Is("InitFlare")) M.Size = 0x80;
-            else if (Is("InitFXCompute")) M.Size = 0x60;
+            else if (Is("InitFXCompute"))
+            {
+                // three programs (the tables: 0x30, 0x38, 0x40, their counts u32 0x48, 0x4c, 0x50)
+                M.Size = 0x60;
+                M.Fields = { { "computeType", 4, Vfx::FieldType::U32 }, { "parameters", 8, Vfx::FieldType::F32, 10 },
+                             { "program", 0x30, Vfx::FieldType::Bytes, 1, 0x48 }, { "program2", 0x38, Vfx::FieldType::Bytes, 1, 0x4c },
+                             { "program3", 0x40, Vfx::FieldType::Bytes, 1, 0x50 } };
+            }
             else if (Is("InitGeoTrail")) M.Size = 0x30;
             else if (Is("InitMaterial")) M.Size = 0x120;
             else if (Is("InitRelativeVelocity")) M.Size = 0x20;

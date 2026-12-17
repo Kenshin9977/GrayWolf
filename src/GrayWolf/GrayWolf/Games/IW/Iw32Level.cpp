@@ -167,6 +167,11 @@ bool Iw32LevelZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_
             }
             Out.Radius = At<float>(Img, C + 36);
             Out.CosHalfFovOuter = At<float>(Img, C + 40);
+            // OAT's IW3 ComPrimaryLight (WaW's the same past the colour): canUseShadowMap 1,
+            // cosHalfFovInner after the outer cone, defName last
+            Out.CosHalfFovInner = At<float>(Img, C + 44);
+            Out.Shadows = At<uint8_t>(Img, Li + 1) != 0;
+            Out.Def = StringAt(PointerAt(Li + M.LightSize - 4));
             Scene.Lights.push_back(Out);
             Counter(Type == 1 ? "map_lights_sun" : Type == 2 ? "map_lights_spot" : "map_lights_omni")++;
         }

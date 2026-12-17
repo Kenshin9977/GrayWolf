@@ -124,8 +124,20 @@ std::string CdnObjects::BaseOf(const std::filesystem::path& Folder)
     const std::string Name = Folder.filename().string();
     for (const auto& Exe : { Folder / (Name + "-cod.exe"), Folder.parent_path() / (Name + "-cod.exe"), Folder.parent_path() / "cod.exe", Folder / "cod.exe" })
         if (std::string Url = BaseInExe(Exe); !Url.empty()) return Url;
-    const std::string Lower = ExportNaming::Lower(Name);
-    return std::string("http://cod-assets.cdn.callofduty.com/pc/") + (Lower == "cod23" || Lower == "sp24" ? "iw9_2" : "iw9_3");
+    // an install whose exe is named after no folder (Steam's Modern Warfare II: cod22-cod.exe at
+    // the root, "pc/iw9_2"): any <title>-cod.exe beside the packages
+    std::error_code Ec;
+    std::string Title = ExportNaming::Lower(Name);
+    for (std::filesystem::directory_iterator It(Folder, Ec), End; !Ec && It != End; It.increment(Ec))
+        if (const std::string File = ExportNaming::Lower(It->path().filename().string()); File.ends_with("-cod.exe"))
+        {
+            if (std::string Url = BaseInExe(It->path()); !Url.empty()) return Url;
+            // (the Xbox app's exes cannot be read: the title its name gives)
+            Title = File.substr(0, File.size() - std::strlen("-cod.exe"));
+        }
+    // Modern Warfare II (cod22, its campaign sp22), MWIII and Black Ops 6's campaign: iw9_2
+    const bool Two = Title == "cod22" || Title == "sp22" || Title == "cod23" || Title == "sp24";
+    return std::string("http://cod-assets.cdn.callofduty.com/pc/") + (Two ? "iw9_2" : "iw9_3");
 }
 
 namespace

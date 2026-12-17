@@ -73,6 +73,10 @@ const XMaterial_t GameBlackOps2::ReadXMaterial(uint64_t MaterialPointer)
                                                       [](uint64_t Image) { return GameReaders::ImageNameAt<uint32_t>(Image, sizeof(BO2GfxImage) - 8); }, UsageOf);
 
     GameBlackOps::AddBlendMode(Result, MaterialData.StateBitsTablePtr, MaterialData.StateBitsCount);
+    // a sky box's constants (skyBoxRotation, skyColorParm: how its cube is turned and decoded, for a
+    // map's sky panorama, MapSky.h); the other materials' are not read
+    if (Result.TechsetName.find("skycubemap") != std::string::npos)
+        GameReaders::AddIwMaterialConstants(Result, MaterialData.ConstantTablePtr, MaterialData.ConstantCount);
     return Result;
 }
 

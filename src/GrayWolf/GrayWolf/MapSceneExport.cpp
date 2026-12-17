@@ -5,6 +5,7 @@
 #include "ExportNaming.h"
 #include "ExportWriters.h"
 #include "MapSceneWriter.h"
+#include "MapSky.h"
 #include "MaterialDescription.h"
 #include "ModToolsTree.h"
 
@@ -101,6 +102,58 @@ namespace
     // <page>: the ambient and highlight colours decoded as the game's shader does (rgb / (a +
     // 1e-6)) into a Radiance .hdr (linear, HDR), the direction as it is stored (rgb: direction *
     // 0.5 + 0.5, alpha opaque: the shader reads no alpha there) into a PNG. Lightmap::Files names them.
+    // The sky's panorama (MapSky.h): made as an image sink wrote the cube (WatchSky), else from its
+    // DDS file (an image no sink rewrote: an earlier run's), now or once the run's dependencies are
+    // written (the zone that defines the image). Counted: map_sky_panorama (hdr: from a float
+    // image), map_sky_unfit (not what the game's mapping reads: the image left as the background),
+    // map_sky_panorama_missing; and
+    // map_sky_sun_offset_deg, the angle between the panorama's brightest region and the sun
+    // (worldspawn's sundirection, else the scene's sun), the check of its orientation.
+    void MakeSkyPanorama(MapScene& Scene, const std::function<std::string(const std::string&)>& FileOf, const DiskGame::Context& C,
+                     DiskGame::Totals& T, std::map<std::string, size_t>& Counters)
+    {
+        if (Scene.Sky.Panorama.empty()) return;
+        const std::string Out = Scene.Sky.Panorama, File = FileOf ? FileOf(Scene.Sky.Image) : std::string();
+        const SkyLook Look = Scene.Sky.Look;
+        const WorldspawnSky Ws = SkyOfWorldspawn(Scene);
+        std::array<float, 3> Sun = { Ws.Sun[0], Ws.Sun[1], Ws.Sun[2] };
+        if (!Ws.HasSun) Sun = { Scene.Sky.Sun[0], Scene.Sky.Sun[1], Scene.Sky.Sun[2] };
+        if (!Sun[0] && !Sun[1] && !Sun[2])   // else the first sun light's (SunFromLights: its Dir toward it)
+        {
+            MapScene Lit;
+            Lit.Lights = Scene.Lights;
+            SunFromLights(Lit);
+            Sun = { Lit.Sky.Sun[0], Lit.Sky.Sun[1], Lit.Sky.Sun[2] };
+        }
+        const auto Count = [Sun](const Maps::SkyPanorama& R, std::map<std::string, size_t>& K) {
+            if (!R.Seen) K["map_sky_panorama_missing"]++;
+            else if (!R.Fits) K["map_sky_unfit"]++;
+            else if (!R.Written) K["map_sky_panorama_missing"]++;
+            if (!R.Written) return;
+            K["map_sky_panorama"]++;
+            if (R.Hdr) K["map_sky_panorama_hdr"]++;
+            if (Sun[0] || Sun[1] || Sun[2])
+            {
+                const float Dot = R.Bright[0] * Sun[0] + R.Bright[1] * Sun[1] + R.Bright[2] * Sun[2];
+                K["map_sky_sun_offset_deg"] += (size_t)std::lround(std::acos(std::clamp(Dot, -1.0f, 1.0f)) * 180 / 3.14159265f);
+            }
+        };
+        Maps::SkyPanorama R = SkyResult(Out);
+        if (!R.Seen) R = SkyFromFile(File, Out, Look);
+        if (R.Seen)
+        {
+            Count(R, Counters);
+            if (!R.Written) Scene.Sky.Panorama.clear();   // the import script shows the image
+            return;
+        }
+        // not written yet: the zone that defines it writes it with the run's dependencies
+        C.After([Out, File, Look, Count, &T]() {
+            Maps::SkyPanorama Later = SkyResult(Out);
+            if (!Later.Seen) Later = SkyFromFile(File, Out, Look);
+            Count(Later, T.Counters);
+        }, "the sky's panorama");
+    }
+
     void WriteLightmaps(MapScene& Scene, const std::filesystem::path& Dir, const std::string& Map, std::map<std::string, size_t>& Counters)
     {
         if (Scene.Lightmaps.empty()) return;
@@ -151,6 +204,7 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
         Scene.NodeKinds = true;
         Scene.Images.clear();
         Scene.Sky.Image.clear();
+        Scene.Sky.Panorama.clear();
         for (auto& [MatName, Mat] : Scene.Materials)
         {
             Mat.ColorMap.clear();
@@ -222,6 +276,7 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
         }
     }
     Scene.Images = std::move(Images);
+    MakeSkyPanorama(Scene, FileOf, C, T, Counters);
     if (Geometry) Scene.Lightmaps.clear();
     WriteLightmaps(Scene, MapDir / "textures", std::filesystem::path(Stem).filename().string(), Counters);
     if (!Unsigned.empty())
@@ -264,6 +319,8 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
     }
     if (DiskGame::MapCollision.Of(C.Settings) == "on") Writers.push_back(&Maps::CollisionWriter());
     if (DiskGame::MapNavmesh.Of(C.Settings) == "on") Writers.push_back(&Maps::NavmeshWriter());
+    // the lights as JSON, always: the Cast scene has no light node, and other tools read them there
+    Writers.push_back(&Maps::LightsWriter());
     bool Written = false;
     for (const Maps::ISceneWriter* W : Writers)
     {

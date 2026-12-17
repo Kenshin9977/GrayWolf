@@ -7,6 +7,7 @@
 
 #include "DiskGame.h"
 #include "ZonekitZone.h"
+#include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwTerrain.h"
 #include "Games/IW/IwWeaponStats.h"
 #include "Games/BO7/GameBlackOps7.h"
@@ -46,6 +47,7 @@ namespace BO7Family
         const char* Profile = "";             // the zonekit profile
         const char* Folder = "";              // its folder in Call of Duty HQ (cod25)
         const char* Exe = nullptr;            // its exe, whose build names its published string cipher table
+        const char* PartlyTested = nullptr;   // IDiskGame::PartlyTested: tested on part of the game only
         std::vector<const char*> NamePackages;   // the package index's name files, first wins
         std::string IndexSuffix = "+parts1+skins";   // IndexKey's: the parts the index lists (+skins: the skins' bodies)
         // the zones the game loads before a level (code, global, the mode's ingame zones; their
@@ -131,10 +133,16 @@ namespace BO7Family
     class Game : public DiskGame::IDiskGame
     {
     public:
+        // an asset named since the install index was built: the hash name it keeps (IwctxReaders)
+        std::vector<std::string> IndexAliases(DiskGame::Kind K, const std::string& Name) const override
+        {
+            return IwctxReaders::HashedAliases(K, Name);
+        }
         explicit Game(const Spec& S) : S(S) {}
         const char* Id() const override { return S.Id; }
         const char* Title() const override { return S.Title; }
         const char* Engine() const override { return S.Engine; }
+        const char* PartlyTested() const override { return S.PartlyTested; }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override;
         // the large mips on the CDN (its *_cdn.xpak, *_cdn_stub.xpak: XSUBCache)
         bool ImagesFromCdn() const override { return true; }

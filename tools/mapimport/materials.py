@@ -384,13 +384,19 @@ def roughness_of(nt, m, value, y, vec=None, gloss_range=None, gloss_bias=2.0, gl
 
 
 def layered(nt, d, uv, base_rough):
-    """The layers: each colour tinted by its alpha, an upper layer over what is below by its mask,
-    detail normals adding their xy to the base normal's (the sidecar's "layers", described in
-    GrayWolf's MaterialDescription.h)."""
+    """The layers: each colour tinted by its alpha, on its UV set ("uv_set"), an upper layer over
+    what is below by its mask or its vertex weight ("weight"), detail normals adding their xy to the
+    base normal's (the sidecar's "layers", described in GrayWolf's MaterialDescription.h)."""
     color = rough = det = first = None
     for i, Ly in enumerate(d["layers"]):
         y = 900 - 700 * i
-        luv = layer_uv(nt, uv, Ly.get("uv_scale", [1, 1]), Ly.get("uv_rotation", 0.0), y)
+        own = uv
+        if Ly.get("uv_set", 0) > 0:   # its own UV set (a blended surface's TEXCOORD_k)
+            un = nt.nodes.new("ShaderNodeUVMap")
+            un.uv_map = "UVMap%d" % Ly["uv_set"]
+            un.location = (-1300, y)
+            own = un.outputs["UV"]
+        luv = layer_uv(nt, own, Ly.get("uv_scale", [1, 1]), Ly.get("uv_rotation", 0.0), y)
         a = tex_node(nt, Ly.get("albedo"), True, y, luv)
         c = (0.8, 0.8, 0.8, 1.0)
         if a is not None:
@@ -401,13 +407,19 @@ def layered(nt, d, uv, base_rough):
         r = roughness_of(nt, Ly.get("roughness"), rv if rv >= 0 else base_rough, y - 200, luv)
         n = normal_xy(nt, Ly.get("normal"), y - 400, luv)
         n = (0.0, 0.0, 0.0) if n is None else vmath(nt, "SCALE", n, y=y - 400, scale=Ly.get("normal_scale", 1.0))
-        if color is None or "mask" not in Ly:
+        if color is None or ("mask" not in Ly and "weight" not in Ly):
             color, rough, det = c, r, n
             continue
-        mk = Ly["mask"]
-        muv = vmath(nt, "MULTIPLY", flip_v(nt, uv, y), tuple(mk.get("uv_scale", [1, 1])) + (1.0,), y=y)
-        mt = tex_node(nt, mk, False, y + 200, flip_v(nt, muv, y))
-        m = channel(nt, mt, mk.get("channel", "r"), y + 200) if mt else 0.0
+        if "weight" in Ly:   # the vertex's layer weight (the mesh's LayerWeights, G B A)
+            wn = nt.nodes.new("ShaderNodeVertexColor")
+            wn.layer_name = "LayerWeights"
+            wn.location = (-700, y + 200)
+            m = channel(nt, wn, Ly["weight"], y + 200)
+        else:
+            mk = Ly["mask"]
+            muv = vmath(nt, "MULTIPLY", flip_v(nt, uv, y), tuple(mk.get("uv_scale", [1, 1])) + (1.0,), y=y)
+            mt = tex_node(nt, mk, False, y + 200, flip_v(nt, muv, y))
+            m = channel(nt, mt, mk.get("channel", "r"), y + 200) if mt else 0.0
         color = mix(nt, "RGBA", m, color, c, y)
         rough = mix(nt, "FLOAT", m, rough, r, y - 200)
         det = mix(nt, "VECTOR", m, det, n, y - 400)
@@ -498,8 +510,16 @@ def sidecar_material(name, d, src):
         feed(nt, bsdf.inputs["Metallic"], mv)
     # a specular map not sRGB (MW2 to Ghosts: map^2) read as data and raised to its gamma
     sgamma = (d.get("specular") or {}).get("gamma", 0.0)
-    sp = tex_node(nt, d.get("specular"), not sgamma, -900) if mt is None else None
-    if sp is not None and "Specular IOR Level" in bsdf.inputs:
+    smask = (d.get("specular") or {}).get("mask", False)
+    sp = tex_node(nt, d.get("specular"), not sgamma and not smask, -900) if mt is None else None
+    if sp is not None and "Specular IOR Level" in bsdf.inputs and smask:
+        # a mask: F0 = tint * map[channel]^gamma, the tint's mean (Specular IOR Level is grey)
+        v = channel(nt, sp, d["specular"].get("channel", "r"), -900)
+        if sgamma:
+            v = fmath(nt, "POWER", v, sgamma, y=-900)
+        t = d["specular"].get("tint", [1.0, 1.0, 1.0])
+        feed(nt, bsdf.inputs["Specular IOR Level"], fmath(nt, "MULTIPLY", v, 12.5 * sum(t) / 3.0, y=-900, clamp=False))
+    elif sp is not None and "Specular IOR Level" in bsdf.inputs:
         bw = nt.nodes.new("ShaderNodeRGBToBW")
         bw.location = (-450, -900)
         sc = sp.outputs["Color"]

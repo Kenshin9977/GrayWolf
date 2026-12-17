@@ -3,6 +3,7 @@
 #include "FxPreviewModel.h"
 
 #include "Games/IW/Vfx.h"
+#include "ModelPreview.h"   // LoadPreviewGeometry: a mesh spawn shape's triangles
 #include "Strings.h"
 
 #include <nlohmann/json.hpp>
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <cctype>
 #include <climits>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -93,6 +95,11 @@ namespace
             // the Infinity Ward games' (IwEffects.h, and World at War's, MW2's, MW3's): a flare is their
             // lens flare, a spark cloud a cloud, a spark fountain's sparks stretched along their velocity
             { "flare", ElemType::LensFlare }, { "sparkCloud", ElemType::Cloud }, { "sparkFountain", ElemType::Tail },
+            // CoD2's camera shake; Ghosts' to WWII's vector fields (forces, Effect::Fields) and
+            // particle sim animations (baked frames the export does not hold: a puff of their
+            // material where the sim plays, FxPreview's stand-in)
+            { "cameraShake", ElemType::CameraShake }, { "vectorField", ElemType::VectorField },
+            { "particleSimAnimation", ElemType::Cloud },
         };
         for (const auto& [N, Ty] : Types)
             if (T == N) return Ty;
@@ -178,6 +185,115 @@ namespace
                     M.Images.push_back(S.Name);
                 }
             }
+    }
+
+    // ---- vector fields
+    // A field's grids from the export's def (Ghosts' to WWII's VectorField, IwEffects.cpp): each
+    // sub field a box (min, max) of numEntries cells cellSize apart, a vec4 a cell, a force or a
+    // velocity, flag 1 the first cell's vector everywhere in the box; "turned" and "scaled" as
+    // the game places it (Ghosts: neither)
+    bool ReadFieldGrids(const Json& Def, std::vector<ForceField>& Out)
+    {
+        const Json& Subs = Get(Def, "subFields");
+        if (!Subs.is_array()) return false;
+        const size_t Before = Out.size();
+        for (const Json& S : Subs)
+        {
+            ForceField F;
+            const Json& N = Get(S, "numEntries");
+            const Json& Data = Get(S, "data");
+            if (!N.is_array() || N.size() < 3 || !Data.is_array()) continue;
+            size_t Cells = 1;
+            for (int K = 0; K < 3; K++)
+            {
+                F.Dims[K] = std::clamp(Int(N[K]), 0, 1024);
+                Cells *= (size_t)F.Dims[K];
+                F.Min[K] = Num(Get(Get(S, "min"), K));
+                F.Max[K] = Num(Get(Get(S, "max"), K));
+                F.Cell[K] = Num(Get(Get(S, "cellSize"), K));
+            }
+            if (Cells == 0 || Cells > (1u << 22) || Data.size() < Cells * 4) continue;
+            F.Vectors.assign(Cells * 3, 0.0f);
+            for (size_t C = 0; C < Cells; C++)
+                for (int K = 0; K < 3; K++)
+                {
+                    const float V = Num(Data[C * 4 + K]);
+                    F.Vectors[C * 3 + K] = std::isfinite(V) ? V : 0.0f;
+                }
+            const Json& T = Get(S, "type");
+            F.Velocity = T.is_string() ? T.get<std::string>() == "velocity" : Int(T) == 2;
+            F.Constant = (Int(Get(S, "flags")) & 1) != 0;
+            F.Turned = Get(Def, "turned") == true;
+            F.Scaled = Get(Def, "scaled") == true;
+            F.PerUpdate = true;
+            F.Type = ForceField::Kind::Grid;
+            F.Strength = 1;
+            Out.push_back(std::move(F));
+        }
+        return Out.size() > Before;
+    }
+    // A field the export only names, its shape read from the name (vf_grenade_radial_force,
+    // vf_wind_primary_-1_0_0, vf_wind_turbulence_a, vf_conical_out_med_d4, vf_uts19_burst): the
+    // strengths are the preview's guesses (units/s^2, a wind's units/s), times the element's scale
+    // graph. False for a name that says nothing of its shape.
+    bool GuessField(const std::string& Name, ForceField& F)
+    {
+        const std::string N = Lower(Name);
+        const auto Any = [&](std::initializer_list<const char*> Words) {
+            for (const char* W : Words)
+                if (Has(N, W)) return true;
+            return false;
+        };
+        using K = ForceField::Kind;
+        F.Guessed = true;
+        // a direction written in the name: its last three numbers
+        float Dir[3];
+        int Found = 0;
+        {
+            std::vector<float> Nums;
+            for (size_t P = 0; P < N.size();)
+            {
+                if (N[P] == '_' && P + 1 < N.size() && (std::isdigit((unsigned char)N[P + 1]) || N[P + 1] == '-'))
+                {
+                    char* End = nullptr;
+                    const float V = std::strtof(N.c_str() + P + 1, &End);
+                    if (End && End != N.c_str() + P + 1 && (*End == '_' || *End == 0))
+                    {
+                        Nums.push_back(V);
+                        P = (size_t)(End - N.c_str());
+                        continue;
+                    }
+                }
+                P++;
+            }
+            if (Nums.size() >= 3)
+            {
+                for (int I = 0; I < 3; I++) Dir[I] = Nums[Nums.size() - 3 + I];
+                Found = 3;
+            }
+        }
+        if (Any({ "turbul", "noise", "chaos" })) { F.Type = K::Turbulence; F.Strength = 400; }
+        else if (Any({ "vortex", "swirl", "spiral", "tornado", "curl", "twist" })) { F.Type = K::Vortex; F.Strength = 600; }
+        else if (Any({ "radial", "pulse", "burst", "conical", "explo", "_out", "push" })) { F.Type = K::Radial; F.Strength = Any({ "_in_", "suck", "implo" }) ? -8000.0f : 8000.0f; }   // a 50 ms burst: about 250 u/s
+        else if (Any({ "wind", "exhaust", "_up", "_down", "direction", "force", "blow" }) || Found)
+        {
+            F.Type = K::Directional;
+            F.Velocity = Has(N, "wind");
+            F.Strength = F.Velocity ? 120.0f : 800.0f;
+            if (Found && (Dir[0] != 0 || Dir[1] != 0 || Dir[2] != 0))
+            {
+                for (int I = 0; I < 3; I++) F.Axis[I] = Dir[I];
+                F.World = true;
+            }
+            else if (Any({ "_up", "_down" }))
+            {
+                F.Axis[0] = F.Axis[1] = 0;
+                F.Axis[2] = Has(N, "_down") ? -1.0f : 1.0f;
+                F.World = true;
+            }
+        }
+        else return false;
+        return true;
     }
 
     // ---- the Treyarch adapter: Black Ops, Black Ops II, Black Ops III (and Cold War's types and
@@ -374,6 +490,103 @@ namespace
         }
     }
 
+    // A particle sim's baked frames from the export's def (IwEffects.cpp: the particles' bytes
+    // in base64); null when it has none or they do not add up
+    std::shared_ptr<const ParticleSimData> ReadParticleSim(const Json& D, const std::string& Game)
+    {
+        if (!D.is_object()) return nullptr;
+        auto S = std::make_shared<ParticleSimData>();
+        S->Rate = Num(Get(D, "playbackRate"));
+        if (!(S->Rate > 0) || S->Rate > 1000) S->Rate = 30;
+        S->Duration = Num(Get(D, "duration"));
+        // an export without it: every frame plays
+        if (!(S->Duration > 0)) S->Duration = (float)Get(D, "frames").size() / S->Rate;
+        S->PerParticle = Get(D, "evalVisStatePerParticle") == true;
+        S->TableColor = Game != "ghosts";
+        for (int K = 0; K < 3; K++)
+        {
+            S->Min[K] = Num(Get(Get(D, "min"), K));
+            S->Delta[K] = Num(Get(Get(D, "boundsDelta"), K));
+        }
+        S->MaxWidth = Num(Get(D, "maxWidth"));
+        S->MaxHeight = Num(Get(D, "maxHeight"));
+        if (const Json& Cs = Get(D, "colors"); Cs.is_array())
+            for (const auto& C : Cs) S->Colors.push_back({ Num(Get(C, 0)), Num(Get(C, 1)), Num(Get(C, 2)), Num(Get(C, 3)) });
+        const Json& Data = Get(D, "particleData");
+        if (!Data.is_string()) return nullptr;
+        const std::vector<uint8_t> Bytes = Strings::FromBase64String(Data.get<std::string>());
+        S->Particles.resize(Bytes.size() / 2);
+        std::memcpy(S->Particles.data(), Bytes.data(), S->Particles.size() * 2);
+        const size_t Count = S->Particles.size() / 16;
+        if (const Json& Fs = Get(D, "frames"); Fs.is_array())
+            for (const auto& F : Fs)
+            {
+                const uint32_t First = (uint32_t)std::max(0, Int(Get(F, 0))), N = (uint32_t)std::max(0, Int(Get(F, 1)));
+                S->Frames.push_back({ First, (uint32_t)std::min<size_t>(N, First < Count ? Count - First : 0) });
+            }
+        if (S->Frames.empty() || Count == 0) return nullptr;
+        return S;
+    }
+
+    // A vector field element's fields into its effect's, as Ghosts' to WWII's code places them
+    // (iw6 0x1402f7180, s2 0x14051f310): one at each of its particles, moved with it (the
+    // simulator, Carrier), turned by its angles (AW and after), its strength its colour's alpha
+    // over its life (base and amplitude lerped by a random of the effect instance), its boxes
+    // times its scale (AW and after; base + a random * amplitude, 0 or less: 1). The means and the
+    // element's base origin stay for a simulator without the carrier
+    void ReadEffectField(const Json& E, const Element& El, Effect& Fx)
+    {
+        const Json& Vs = Get(E, "visuals");
+        if (!Vs.is_array()) return;
+        std::vector<float> Gain;
+        float Scale = 0;
+        for (const auto& S : El.Visual)
+        {
+            Gain.push_back((S.ColorBase[3] + S.ColorAmp[3]) / 2);
+            Scale += (S.Scale.Base + S.Scale.Amp / 2) / El.Visual.size();
+        }
+        for (const auto& V : Vs)
+        {
+            std::vector<ForceField> Fs;
+            if (!V.is_object() || !ReadVectorField(V, Fs)) continue;
+            for (ForceField& F : Fs)
+            {
+                for (int K = 0; K < 3; K++)
+                {
+                    F.Origin[K] = El.Origin[K].Base;
+                    F.Angles[K] = El.Angles[K].Base;
+                }
+                if (!F.World && F.Type != ForceField::Kind::Grid)
+                {
+                    const float P = El.Angles[0].Base, Y = El.Angles[1].Base;
+                    F.Axis[0] = std::cos(P) * std::cos(Y), F.Axis[1] = std::cos(P) * std::sin(Y), F.Axis[2] = -std::sin(P);
+                }
+                F.ElementScale = Scale > 0 ? Scale : 1.0f;
+                F.Scale = F.Scaled ? F.ElementScale : 1.0f;
+                F.Carrier = (int)Fx.Elements.size();
+                for (const auto& S : El.Visual)
+                {
+                    F.GainBase.push_back(S.ColorBase[3]);
+                    F.GainAmp.push_back(S.ColorAmp[3]);
+                    F.ScaleBase.push_back(S.Scale.Base);
+                    F.ScaleAmp.push_back(S.Scale.Amp);
+                }
+                if (El.Group == SpawnGroup::Looping)
+                {
+                    float Mean = 0;
+                    for (float G : Gain) Mean += G / Gain.size();
+                    F.Gain = { Gain.empty() ? 1.0f : Mean };
+                }
+                else
+                {
+                    F.StartMsec = El.DelayMsec.Base;
+                    F.LifeMsec = std::max(1.0f, El.LifeMsec.Base);
+                    F.Gain = Gain;
+                }
+                Fx.Fields.push_back(std::move(F));
+            }
+        }
+    }
     bool ReadTreyarch(const Json& J, Effect& Fx)
     {
         Fx.Name = Str(J, "name");
@@ -445,6 +658,20 @@ namespace
             El.NonUniformScale = HasFlag(E, "nonUniformScale");
             El.Collide = HasFlag(E, "useCollision");
             El.DieOnTouch = HasFlag(E, "dieOnTouch");
+            // the speed it keeps on a bounce (Ghosts' to WWII's elasticity: debris 0.1 to 0.5)
+            if (El.Collide) El.Bounce = RangeOf(Get(E, "elasticity"));
+            El.UseEffectFields = HasFlag(E, "useVectorFields");
+            // a physics model: the physics engine drops it (the world's gravity) and bounces it,
+            // whatever its gravity graph (0 in Ghosts' breach debris)
+            if (HasFlag(E, "modelUsesPhysics") && El.Gravity.Base == 0 && El.Gravity.Amp == 0)
+            {
+                El.Gravity = { 1, 0 };
+                if (!El.Collide)
+                {
+                    El.Collide = true;
+                    El.Bounce = { 0.3f, 0 };
+                }
+            }
             El.LitType = Int(Get(E, "litType"));
             if (const auto X = E.find("extraFlags"); X != E.end() && X->is_array())
                 for (const auto& F : *X) El.UnderwaterOnly |= F.is_string() && F.get<std::string>() == "underwaterOnly";
@@ -489,6 +716,24 @@ namespace
             El.EmitDist = RangeOf(Get(E, "emitDist"));
             El.EmitDistVariance = RangeOf(Get(E, "emitDistVariance"));
             ReadExtended(E, El);
+            if (El.Type == ElemType::VectorField) ReadEffectField(E, El, Fx);
+            // a particle sim: its baked frames, drawn as sprites of its material; without them
+            // (an older export, a sim another zone holds) a puff of its material four times its
+            // size around it
+            if (El.TypeName == "particleSimAnimation")
+            {
+                if (const Json& Vs = Get(E, "visuals"); Vs.is_array())
+                    for (const auto& V : Vs)
+                        if (auto S = ReadParticleSim(Get(V, "particleSimDef"), Fx.Game))
+                        {
+                            El.Sim = std::move(S);
+                            El.Type = ElemType::Billboard;
+                            break;
+                        }
+                if (!El.Sim)
+                    for (auto& V : El.Visual)
+                        if (V.Scale.Base <= 0) V.Scale = { 4 * std::max(V.Size[0].Base, 1.0f), 0 };
+            }
             Fx.Elements.push_back(std::move(El));
         }
         catch (const std::exception&) {}   // an element whose fields are not what the writer writes: left out
@@ -497,6 +742,24 @@ namespace
 }
 
 void ReadMaterial(const nlohmann::json& V, Material& M) { ReadMaterialFields(V, M); }
+
+bool ReadVectorField(const nlohmann::json& V, std::vector<ForceField>& Out)
+{
+    const std::string Name = Str(V, "vectorField");
+    const size_t Before = Out.size();
+    if (const Json& Def = Get(V, "vectorFieldDef"); Def.is_object() && ReadFieldGrids(Def, Out))
+    {
+        for (size_t I = Before; I < Out.size(); I++) Out[I].Name = Name;
+        return true;
+    }
+    ForceField F;
+    F.Name = Name;
+    if (Name.empty() || !GuessField(Name, F)) return false;
+    Out.push_back(std::move(F));
+    return true;
+}
+
+std::shared_ptr<const ParticleSimData> ReadParticleSimDef(const nlohmann::json& D, const std::string& Game) { return ReadParticleSim(D, Game); }
 
 int Effect::OneShotMsec() const
 {
@@ -610,6 +873,67 @@ std::shared_ptr<const Effect> Library::LoadRoot(const std::string& JsonPath, std
 
 void Library::Complete(Effect& Fx) const
 {
+    // a vector field the effect's zone only names (Ghosts' to WWII's maps name the common zones'):
+    // the grids that zone's export wrote (fx/vectorfields/<name>.json), placed as the guess was
+    const auto FindField = [&](const std::string& Name) -> const std::vector<ForceField>& {
+        std::string Key = Lower(Name);
+        std::replace(Key.begin(), Key.end(), '\\', '/');
+        if (const auto It = FieldFiles.find(Key); It != FieldFiles.end()) return It->second;
+        std::vector<ForceField> Got;
+        std::vector<std::string> Dirs{ RootDir };
+        Dirs.insert(Dirs.end(), Extra.begin(), Extra.end());
+        for (const auto& D : Dirs)
+        {
+            if (D.empty()) continue;
+            for (const std::string& Rel : { "vectorfields/" + Key + ".json", Key + ".json" })
+            {
+                std::error_code Ec;
+                const fs::path P = PathOf(D) / PathOf(Rel);
+                if (!fs::exists(P, Ec)) continue;
+                try
+                {
+                    std::ifstream In(P, std::ios::binary);
+                    const Json J = Json::parse(In);
+                    if (Get(J, "vectorFieldDef").is_object()) ReadVectorField(J, Got);
+                }
+                catch (const std::exception&) {}
+                if (!Got.empty()) break;
+            }
+            if (!Got.empty()) break;
+        }
+        return FieldFiles[Key] = std::move(Got);
+    };
+    const auto Resolve = [&](std::vector<ForceField>& List) {
+        std::vector<ForceField> Out;
+        for (auto& F : List)
+        {
+            const std::vector<ForceField>* Got = F.Guessed && !F.Name.empty() ? &FindField(F.Name) : nullptr;
+            if (!Got || Got->empty())
+            {
+                Out.push_back(std::move(F));
+                continue;
+            }
+            for (ForceField G : *Got)
+            {
+                std::copy(F.Origin, F.Origin + 3, G.Origin);
+                std::copy(F.Angles, F.Angles + 3, G.Angles);
+                G.Name = F.Name;
+                G.Gain = F.Gain;
+                G.GainOverParticle = F.GainOverParticle;
+                G.StartMsec = F.StartMsec;
+                G.LifeMsec = F.LifeMsec;
+                G.ElementScale = F.ElementScale;
+                G.Scale = G.Scaled ? F.ElementScale : 1.0f;
+                G.Carrier = F.Carrier;
+                G.GainBase = F.GainBase, G.GainAmp = F.GainAmp, G.ScaleBase = F.ScaleBase, G.ScaleAmp = F.ScaleAmp;
+                Out.push_back(std::move(G));
+            }
+        }
+        List = std::move(Out);
+    };
+    Resolve(Fx.Fields);
+    for (auto& E : Fx.Elements) Resolve(E.Fields);
+
     // a material the effect's zone only named: as the zone that defines it wrote it
     if (Materials)
         for (auto& E : Fx.Elements)
@@ -630,6 +954,34 @@ void Library::Complete(Effect& Fx) const
                     auto Images = std::move(M.Images);
                     M = *Def;
                     if (M.Images.empty()) M.Images = std::move(Images);
+                }
+            }
+    // an element spawned on a mesh: the exported model's triangles (at most 65536), their areas summed
+    if (Materials)
+        for (auto& E : Fx.Elements)
+            for (const auto& Name : E.MeshModels)
+            {
+                const std::string Path = Name.empty() ? std::string() : Materials->FindModel(Name);
+                PreviewGeometry G;
+                if (Path.empty() || !LoadPreviewGeometry({ Path }, G)) continue;
+                const size_t Tris = std::min<size_t>(G.Idx.size() / 3, 65536);
+                for (size_t T = 0; T < Tris; T++)
+                {
+                    float V[9];
+                    bool Ok = true;
+                    for (int K = 0; K < 3; K++)
+                    {
+                        const size_t I = G.Idx[T * 3 + K];
+                        Ok &= I * 3 + 2 < G.Pos.size();
+                        for (int A = 0; A < 3 && Ok; A++) V[K * 3 + A] = G.Pos[I * 3 + A];
+                    }
+                    if (!Ok) continue;
+                    const float Ux = V[3] - V[0], Uy = V[4] - V[1], Uz = V[5] - V[2], Wx = V[6] - V[0], Wy = V[7] - V[1], Wz = V[8] - V[2];
+                    const float Cx = Uy * Wz - Uz * Wy, Cy = Uz * Wx - Ux * Wz, Cz = Ux * Wy - Uy * Wx;
+                    const float Area = 0.5f * std::sqrt(Cx * Cx + Cy * Cy + Cz * Cz);
+                    if (!(Area > 0) || !std::isfinite(Area)) continue;
+                    E.MeshTriangles.insert(E.MeshTriangles.end(), V, V + 9);
+                    E.MeshArea.push_back((E.MeshArea.empty() ? 0.0f : E.MeshArea.back()) + Area);
                 }
             }
     // an element whose grid is its material's

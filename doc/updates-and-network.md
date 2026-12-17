@@ -14,7 +14,13 @@ in the background:
 
 - **Hash name packages** (the `package_index` folder, which turns hashed asset names back into
   names) are downloaded, checked against the release's sha256 and swapped in. If anything fails,
-  the previous files stay. A `package_index` you built yourself (one without
+  the previous files stay. They are built with each release, and again each week when their
+  sources move, from the community's name lists:
+  [cod-name-db](https://github.com/echo000/cod-name-db) and
+  [hash-slinging-slasher](https://github.com/KingslayerKyle/hash-slinging-slasher) (the names its
+  contributors recover for Black Ops 4 to Modern Warfare 4, every asset type: effects, technique
+  sets, Lua files... as well as models, images and sounds; each name is kept only if it hashes to
+  its key under its game's rule). GrayWolf itself never downloads them. A `package_index` you built yourself (one without
   `hash-packages.json`) is never overwritten: `GrayWolf.exe update --force` replaces it.
 - **A newer GrayWolf** is only announced, in a bar under the menu: *Download*, then
   *Restart now*, replaces the program files (not your settings or `package_index`) once
@@ -37,8 +43,8 @@ needs a GitHub token: set `GRAYWOLF_GITHUB_TOKEN`, or tick **Use the GitHub CLI'
 
 ## String tables
 
-Modern Warfare 2019, Cold War, Vanguard, Modern Warfare III, Black Ops 6, Black Ops 7 and Modern
-Warfare 4 encrypt their texts (localized strings, bone and notetrack names). The table that decrypts
+Modern Warfare 2019, Cold War, Vanguard, Modern Warfare II, Modern Warfare III, Black Ops 6, Black
+Ops 7 and Modern Warfare 4 encrypt their texts (localized strings, bone and notetrack names). The table that decrypts
 them belongs to one build of the game, and is not shipped with GrayWolf: the first export of a game
 downloads the table published for its exact build (matched by the exe's size and timestamp) from
 [wolff-string-tables](https://github.com/Kenshin9977/wolff-string-tables), checks its SHA-256 and
@@ -51,8 +57,8 @@ install's own zones (about a minute, once; a few texts may come out wrong), exce
 
 ## Full-size images from the game's CDN
 
-Modern Warfare 2019, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4 install only an image's
-low mips; the game downloads the large ones while it is played. GrayWolf looks for them in this
+Modern Warfare 2019, Modern Warfare II, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4 install
+only an image's low mips; the game downloads the large ones while it is played. GrayWolf looks for them in this
 order: the installed packages, the game's own `xpak_cache` (read only), GrayWolf's cache
 (`%LOCALAPPDATA%\GrayWolf\cdn`), then the game's CDN.
 

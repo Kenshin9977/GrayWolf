@@ -150,6 +150,9 @@
     <ClCompile Include="MapSceneExport.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MapSky.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="CoDIWITranslator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -304,6 +307,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MapSceneExport.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MapSky.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CoDIWITranslator.h">

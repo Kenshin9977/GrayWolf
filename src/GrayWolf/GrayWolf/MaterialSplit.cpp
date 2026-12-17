@@ -78,7 +78,7 @@ namespace
         Output Metal = Grey("_metalness", D.Metalness);
         Metal.Metal = D.MetalEnc;
         Put("metalness", D.Metalness, Metal);
-        Output Spec = Rgb("_specular");
+        Output Spec = D.SpecularMask ? Grey("_specular", D.Specular) : Rgb("_specular");   // a mask: its channel (the tint not applied)
         Spec.Gamma = D.SpecularGamma;
         Put("specular", D.Specular, Spec);
         Put("occlusion", D.Occlusion, Grey("_ao", D.Occlusion));

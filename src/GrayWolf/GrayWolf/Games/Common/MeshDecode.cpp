@@ -484,6 +484,7 @@ void WeightFromNearest(WraithSubmesh& Mesh, uint32_t Covered)
         Grid[Pack(Key(P.X, Lo.X), Key(P.Y, Lo.Y), Key(P.Z, Lo.Z))].push_back(V);
     }
     const int32_t MaxRing = Key(Hi.X, Lo.X) + Key(Hi.Y, Lo.Y) + Key(Hi.Z, Lo.Z) + 2;
+    constexpr int32_t NearRings = 8;
     for (uint32_t V = Covered; V < (uint32_t)Mesh.Verticies.size(); V++)
     {
         const Vector3& P = Mesh.Verticies[V].Position;
@@ -492,6 +493,19 @@ void WeightFromNearest(WraithSubmesh& Mesh, uint32_t Covered)
         float BestD = std::numeric_limits<float>::max();
         for (int32_t R = 0; R <= MaxRing; R++)
         {
+            // far from every weighted vertex (a few weighted vertices close together make the cells
+            // tiny: a vertex a model's width away is then tens of thousands of rings out, each ring
+            // (2R+1)^3 cells): every weighted vertex instead
+            if (R > NearRings && BestD == std::numeric_limits<float>::max())
+            {
+                for (uint32_t C = 0; C < Covered; C++)
+                {
+                    const Vector3& Q = Mesh.Verticies[C].Position;
+                    const float D = (Q.X - P.X) * (Q.X - P.X) + (Q.Y - P.Y) * (Q.Y - P.Y) + (Q.Z - P.Z) * (Q.Z - P.Z);
+                    if (D < BestD) BestD = D, Best = C;
+                }
+                break;
+            }
             for (int32_t DX = -R; DX <= R; DX++)
                 for (int32_t DY = -R; DY <= R; DY++)
                     for (int32_t DZ = -R; DZ <= R; DZ++)

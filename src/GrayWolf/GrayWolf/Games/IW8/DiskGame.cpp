@@ -268,7 +268,7 @@ namespace
                 Vfx::Counts N;
                 ExportEffects(C, T, "vfx", [&](int64_t Pos, const std::string& Name, std::string& J) {
                     if (!Vfx::ReadSystem(Z, IW8::VfxLayout(), Pos, Name, J, &N)) return false;
-                    FromBooks(J);
+                    IWMaterialBooks::AddEffectDetails(J, Books);
                     return true;
                 });
                 // their materials' images, the others needed from the zones holding them
@@ -351,29 +351,6 @@ namespace
             if (!Camos.empty()) IwCamoTable::Asks(CamoTable(), Camos, fs::path(FastFilePath()).stem().string(), Out);
         }
 
-        // an effect's materials with their atlas grid and techset, which their name-only headers here
-        // lack: the books' (each module's "assets" entries naming a material)
-        void FromBooks(std::string& Json)
-        {
-            auto J = nlohmann::ordered_json::parse(Json, nullptr, false);
-            if (J.is_discarded()) return;
-            bool Changed = false;
-            const std::function<void(nlohmann::ordered_json&)> Visit = [&](nlohmann::ordered_json& V) {
-                if (V.is_array())
-                    for (auto& E : V) Visit(E);
-                if (!V.is_object()) return;
-                IWMaterialBooks::Extra X;
-                if (const auto M = V.find("material"); M != V.end() && M->is_string() && Books.Details(M->get<std::string>(), X))
-                {
-                    if (!V.contains("atlas") && X.Rows > 0 && X.Cols > 0) V["atlas"] = { X.Rows, X.Cols };
-                    if (V.value("techset", std::string()).empty() && !X.Techset.empty()) V["techset"] = X.Techset;
-                    Changed = true;
-                }
-                for (auto& [K, E] : V.items()) Visit(E);
-            };
-            Visit(J);
-            if (Changed) Json = J.dump(1, '\t', false, nlohmann::ordered_json::error_handler_t::replace) + "\n";
-        }
 
         bool PooledCells(int64_t Pos, uint32_t& Columns, uint32_t& Rows, std::vector<std::string>& Cells) const
         {
@@ -900,6 +877,18 @@ namespace
                 for (int K = 0; K < 2; K++) V.Uv[K] = At<float>(Img, Aux + Uv + K * 4);
             return true;
         };
+        // a blended surface's other UV sets: BufLayers pairs a vertex in a row, the first its Uv
+        const Maps::WorldBuilder::FetchUvs MoreUvs = [&](uint32_t Key, float* Out, uint32_t Max) -> uint32_t {
+            const uint32_t B = Key >> 16, I = Key & 0xffff;
+            if (B >= BufferCount || Buffers < 0 || Aux < 0) return 0;
+            const int64_t Rec = Buffers + (int64_t)B * BufferSize;
+            const int32_t Layers = std::max(At<int32_t>(Img, Rec + BufLayers), 1);
+            const int64_t Uv = At<int32_t>(Img, Rec + BufUvs) + (int64_t)I * 8 * Layers;
+            const uint32_t N = std::min((uint32_t)Layers - 1, Max);
+            for (uint32_t L = 0; L < N; L++)
+                if (Uv >= 0 && Uv + (L + 2) * 8 <= AuxSize) std::memcpy(Out + L * 2, Img.data() + Aux + Uv + (L + 1) * 8, 8);
+            return N;
+        };
         std::unordered_map<uint64_t, std::string> Materials;
         const auto MaterialOf = [&](uint64_t Address) {
             auto Found = Materials.find(Address);
@@ -942,7 +931,7 @@ namespace
                 }
                 if (!Inside || !Mesh.Triangle(Material, Key[0], Key[1], Key[2])) Counter("map_triangles_unread") += 1;
             }
-        });
+        }, MoreUvs);
 
         // ---- the static models: collections of placements of one model each, a placement its
         // origin (3 i32, 1/4096 units), its rotation (4 u16 over [-1, 1], x y z w) and its scale
@@ -961,7 +950,7 @@ namespace
             const std::string ModelName = ModelAt(Address);
             if (ModelName.empty()) continue;
             Models.emplace(ModelName, Address);
-            for (uint32_t J = FirstInstance; J < FirstInstance + Count && J < InstanceCount; J++)
+            for (uint64_t J = FirstInstance; J < (uint64_t)FirstInstance + Count && J < InstanceCount; J++)
             {
                 const int64_t P = Instances + (int64_t)J * 24;
                 Maps::Instance In = Maps::PackedPlacement(Img, P, false);
@@ -1022,7 +1011,7 @@ namespace
         // ---- ComWorld's lights (com_map: count u32 0x30, 0xa0-byte records at 0x38: the type byte
         // 1, colour 32, direction 44, origin 68, radius 80, cosHalfFovOuter 108, the definition 0x98)
         LightLayout L;
-        L.Count = 0x30, L.Array = 0x38, L.Size = 0xa0, L.TypeAt = 1;
+        L.Count = 0x30, L.Array = 0x38, L.Size = 0xa0, L.TypeAt = 1, L.Shadow = 2;
         L.Color = 32, L.Dir = 44, L.Origin = 68, L.Radius = 80, L.CosHalfFov = 108, L.Def = 0x98;
         AddPrimaryLights(Scene, L);
         AddMapEnts(Scene);
@@ -1038,6 +1027,9 @@ namespace
         const char* Title() const override { return "Call of Duty: Modern Warfare (2019)"; }
         const char* Engine() const override { return "IW8"; }
         std::vector<std::string> Aliases() const override { return { "mw2019-disk-export" }; }
+        // read on the free part only (multiplayer and Warzone, about 180 of the full game's ~950
+        // zones): the campaign's zones were never walked
+        const char* PartlyTested() const override { return "Tested on multiplayer and Warzone only: campaign assets may be incomplete"; }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return std::make_unique<IW8Zone>(std::string(), std::string(), nullptr); }
         bool ImagesFromCdn() const override { return true; }
         // the char_heads setting (its zones' CharacterHeads)

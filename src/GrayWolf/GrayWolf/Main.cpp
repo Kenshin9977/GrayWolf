@@ -236,6 +236,8 @@ static int RunCli(const CliOptions& Options)
 
     if (!Options.ImportHashCsv.empty()) return RunImportHashCsv(Options);
 
+    if (!Options.ImportHashSlinger.empty()) return RunImportHashSlinger(Options);
+
 
     if (!Options.Bo4DecryptHex.empty() || !Options.Bo4DecryptDiskHex.empty()) return RunBo4Decrypt(Options);
 
@@ -268,7 +270,7 @@ static const char* const kHelpOrder[] = {
     "xanimbin-dump", "xanimbin-selftest", "xanimbin-to-seanim", "xanimbin-rewrite", "xanimbin-compare", "xanimbin-export-dir",
     "oat-fx", "oat-fx-export", "oat-xmodel-materials", "oat-weapon", "oat-rawfiles", "gen-disc", "acts-extract",
     "dump-model", "dump-glb", "render-glb-png", "ui", "ui-grid-shot", "ui-record", "anim-rigs", "preview-window", "render-model", "render-fx",
-    "sab-probe", "update-name-db", "update", "apply-update", "import-hash-csv", "bo4-decrypt", "file",
+    "sab-probe", "update-name-db", "update", "apply-update", "import-hash-csv", "import-hash-slinger", "bo4-decrypt", "file",
 };
 
 // CLI11 front end: a subcommand alone means "run headless". Shared options

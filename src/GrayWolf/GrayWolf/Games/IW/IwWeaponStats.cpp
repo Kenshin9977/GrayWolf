@@ -1798,13 +1798,23 @@ bool Merge(const Layout& L, const std::string& Dir, size_t& Rows, std::string& E
         Rows = Merged;
         return true;
     }
+    // a weapon id's first entry is the one the tables read (each keeps the first per id): a patch
+    // zone's, else the first read (WeaponStatsTable::PatchWins); the others stay after it
+    std::map<std::string, std::pair<size_t, std::vector<std::string>>> FirstOf;
     for (const auto& F : Files)
     {
         std::ifstream In(F, std::ios::binary);
         Map J = Map::parse(In, nullptr, false);
         if (J.is_discarded()) continue;
-        Zones.push_back(J.value("zone", F.stem().string()));
-        for (auto& W : J["weapons"]) Weapons.push_back(W);
+        const std::string Zone = J.value("zone", F.stem().string());
+        Zones.push_back(Zone);
+        for (auto& W : J["weapons"])
+        {
+            Weapons.push_back(W);
+            const auto [It, New] = FirstOf.try_emplace(W["id"].get<std::string>(), Weapons.size() - 1, std::vector<std::string>());
+            if (!New && WeaponStatsTable::PatchWins(It->second.second, Zone)) std::swap(Weapons[It->second.first], Weapons.back());
+            It->second.second.push_back(Zone);
+        }
         for (auto& [K, X] : J["tunables"].items()) Tunables[K] = X;
         for (auto& [K, X] : J["animpkgs"].items()) Pkgs[K] = X;
         for (auto& [K, X] : J["suits"].items()) Suits[K] = X;

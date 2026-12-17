@@ -33,6 +33,8 @@ namespace
                             { "spawnShapeRange", 0x84, T::Range } };
         L.StateFields = { { "flags", 0x10, T::Hex64 } };
         L.MaterialAtlasRows = 0xb, L.MaterialAtlasCols = 0xc;   // MaterialInfo textureAtlasRowCount, ColumnCount
+        // the iw7 tables: particle_sim_animation 0x78 (f9efd30), vectorfield sub fields 0x50 (fa0e130)
+        L.ParticleSimSize = 0x78, L.VectorFieldSub = 0x50;
         L.ElementTypes = { "billboardSprite", "beam", "cloud", "sparkCloud", "decal", "flare", "geoTrail", "lightOmni", "lightSpot",
                            "model", "orientedSprite", "runner", "tail", "vectorField", "volumetric" };
 

@@ -288,7 +288,7 @@ namespace
         M.SModelCount = 0x8a0, M.Surfaces = 0x968, M.SModels = 0x978, M.SModelSize = 0xb0;
         M.SurfaceTris = 14, M.SurfaceBaseIndex = 16;
         M.Clip = "col_map_sp", M.DynSize = 0x78, M.DynDestroyed = 56;
-        M.Lights.Size = 0x78, M.Lights.Color = 4, M.Lights.Dir = 16, M.Lights.Origin = 40, M.Lights.Radius = 52, M.Lights.CosHalfFov = 56;
+        M.Lights.Size = 0x78, M.Lights.Color = 4, M.Lights.Dir = 16, M.Lights.Origin = 40, M.Lights.Radius = 52, M.Lights.CosHalfFov = 56, M.Lights.Shadow = 1;
         M.ImageNameAt = ImageNameAt;
         M.EntityKeys = IW6Keys::EntityKeys;
         // clipMap_t's brushes (the iw6 tables' col_map_sp, MW3's 64-bit shapes): a ClipInfo at 0x10

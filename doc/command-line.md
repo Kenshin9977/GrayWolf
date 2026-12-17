@@ -47,7 +47,9 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   searchable index of an export and saved filters.
 - `open-map`: a map in Blender ([Maps](maps.md#opening-a-map-in-blender)).
 - Names: `update`, `update-name-db` (the community [cod-name-db](https://github.com/echo000/cod-name-db)),
-  `import-hash-csv`.
+  `import-hash-slinger <checkout>` (the names of a checkout of
+  [hash-slinging-slasher](https://github.com/KingslayerKyle/hash-slinging-slasher), each checked
+  against its key, into `package_index`), `import-hash-csv`.
 
 ## Environment variables
 

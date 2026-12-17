@@ -33,6 +33,13 @@ namespace Treyarch
     struct LightFields
     {
         int64_t Size = 0, Color = 0, Dir = 0, CosHalfFov = 0, Radius = 0, Origin = 72;
+        int64_t Feather = -1;   // the spot's fov_feather, 0..1 (-1: the game keeps none, as Black Ops III)
+        // Dir holds where the light shines (Black Ops 4: its spots' fixtures lie the other way),
+        // negated into Maps::Light::Dir; else toward the light, as the other games keep it
+        bool DirShines = false;
+        // the u32 shadow quality (Black Ops III 132: 1 casts no shadow, the Radiant PRIMARY_NOSHADOWMAP 1;
+        // 3 a shadow map; another value is left unknown); -1: not read
+        int64_t ShadowQuality = -1;
     };
     void Lights(ByteView Image, int64_t List, uint32_t Count, const LightFields& F, Maps::MapScene& Scene);
 

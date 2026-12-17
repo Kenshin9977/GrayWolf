@@ -234,6 +234,7 @@ namespace
         L.SModelModel = 0x38;
         L.SurfaceSize = 0x50, L.SurfaceFirstVertex = 0xc, L.SurfaceTris = 0x2a, L.SurfaceBaseIndex = 0x2c, L.SurfaceMaterial = 0x30;
         L.LightCount = 8, L.Lights = 0xc, L.LightSize = 0xc4;
+        L.LightAttenuation = 0x48, L.LightFalloff = 0x60;   // OAT's T6 ComPrimaryLight dAttenuation, falloff
         // baked lighting: GfxSurface's lightmapIndex u8 0x34 (31: none), the packed vertex's
         // lightmap UV at 32, GfxWorldDraw's lightmapCount +0xc and lightmaps +0x10 (the surface's
         // index N: "*lightmapN_secondary", the only page set the PC shaders bind, t13); its

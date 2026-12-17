@@ -517,7 +517,7 @@ namespace
             if (E.path().extension() == ".json") Files.push_back(E.path());
         std::sort(Files.begin(), Files.end());
         std::map<std::string, std::string> Strings;
-        WeaponStatsTable::Weapons Weapons;   // the first facts
+        WeaponStatsTable::Weapons Weapons;   // a patch zone's facts, else the first (WeaponStatsTable::Keep)
         std::map<std::string, Json> Attachments;   // by name, the first facts defining it
         std::vector<std::string> Zones;
         for (const auto& F : Files)
@@ -537,12 +537,7 @@ namespace
             Zones.push_back(Zone);
             for (const auto& P : J["strings"])
                 if (P.is_array() && P.size() == 2) Strings.try_emplace(P[0].get<std::string>(), P[1].get<std::string>());
-            for (const auto& W : J["weapons"])
-            {
-                auto& Slot = Weapons[W["name"].get<std::string>()];
-                if (Slot.second.empty()) Slot.first = W;
-                Slot.second.push_back(Zone);
-            }
+            for (const auto& W : J["weapons"]) WeaponStatsTable::Keep(Weapons, W["name"].get<std::string>(), W, Zone);
             if (J.contains("attachments"))
                 for (const auto& [N, V] : J["attachments"].items())
                     if (!Attachments.contains(N)) Attachments[N] = V;

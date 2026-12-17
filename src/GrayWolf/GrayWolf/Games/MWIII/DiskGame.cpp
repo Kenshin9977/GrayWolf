@@ -964,6 +964,8 @@ namespace
             float Angles[3] = { 0, 0, 0 };
             Maps::EntityFloats(E, "origin", In.Origin, 3);
             if (Maps::EntityFloats(E, "angles", Angles, 3)) Maps::AnglesToAxis(Angles, In.Axis);
+            Maps::EntityFloats(E, "modelscale", &In.Scale, 1);
+            if (In.Scale != 1.0f) Counter("map_entity_models_scaled")++;
             Scene.DynamicInstances.push_back(In);
             Models.emplace(Found->first, Found->second);
         }
@@ -1046,6 +1048,21 @@ namespace
             if (Colors != 0 && (int64_t)Colors + K * 4 + 4 <= End) std::memcpy(V.Color, Img.data() + B + Colors + K * 4, 4);
             return true;
         };
+        // a blended surface's other UV sets: DtLayers pairs a vertex in a row, the first its Uv
+        const Maps::WorldBuilder::FetchUvs MoreUvs = [&](uint32_t Key, float* Out, uint32_t Max) -> uint32_t {
+            const uint32_t Sf = Key >> 16, K = Key & 0xffff;
+            if (Sf >= SurfaceCount || SurfData[Sf] < 0) return 0;
+            const int64_t D = SurfData[Sf];
+            const auto Z = Zones.find(At<uint32_t>(Img, D + DtZone));
+            if (Z == Zones.end() || Z->second.Buffer < 0) return 0;
+            const uint32_t Layers = std::max<uint32_t>(At<uint32_t>(Img, D + DtLayers), 1);
+            const int64_t Uv = (int64_t)At<uint32_t>(Img, D + DtUvs) + K * 8 * Layers;
+            const uint32_t N = std::min(Layers - 1, Max);
+            for (uint32_t L = 0; L < N; L++)
+                if (Uv + (L + 2) * 8 <= (int64_t)Z->second.BufferSize)
+                    std::memcpy(Out + L * 2, Img.data() + Z->second.Buffer + Uv + (L + 1) * 8, 8);
+            return N;
+        };
         // brush model 0 is the level, the others its movers (no brushes: every surface the level)
         const bool NoBrushes = BrushArray < 0 || Brushcount == 0;
         const auto Range = [&](uint32_t B) {
@@ -1081,7 +1098,7 @@ namespace
                     !Mesh.Triangle(Material, Sf << 16 | X[0], Sf << 16 | X[1], Sf << 16 | X[2]))
                     Counter("map_triangles_unread") += 1;
             }
-        });
+        }, MoreUvs);
 
         // the static models: collections of placements of one model each
         const int64_t Dp = World + Dpvs;
@@ -1226,6 +1243,11 @@ namespace
     class ModernWarfare3Game final : public DiskGame::IDiskGame
     {
     public:
+        // an asset named since the install index was built: the hash name it keeps (IwctxReaders)
+        std::vector<std::string> IndexAliases(DiskGame::Kind K, const std::string& Name) const override
+        {
+            return IwctxReaders::HashedAliases(K, Name);
+        }
         explicit ModernWarfare3Game(bool Campaign) : Campaign(Campaign) {}
         const char* Id() const override { return Campaign ? "mwiii_sp" : "mwiii"; }
         const char* Title() const override

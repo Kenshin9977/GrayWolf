@@ -1,8 +1,9 @@
 #pragma once
 
 // Port: a MapScene written in one format. The map exporter (Maps::WriteMapFiles) asks each
-// enabled writer in turn - the .glb always, the Cast scene with map_cast, the Radiant source with map_radiant - with one
-// failure and counter handling; another format is one more implementation of this.
+// enabled writer in turn - the .glb always, the Cast scene with map_cast, the Radiant source with
+// map_radiant, the lights as JSON always - with one failure and counter handling; another format is
+// one more implementation of this.
 
 #include "MapScene.h"
 
@@ -61,4 +62,5 @@ namespace Maps
                                                 const std::string& Props = "all", const std::string& Fit = "fit");
     const ISceneWriter& CollisionWriter();   // MapCollisionWriter.cpp: the clip map's collision as JSON
     const ISceneWriter& NavmeshWriter();     // MapNavmeshWriter.cpp: the AI navigation mesh as JSON
+    const ISceneWriter& LightsWriter();      // MapLightsWriter.cpp: the primary lights as JSON (<map>_lights.json)
 }
