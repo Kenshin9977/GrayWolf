@@ -144,6 +144,12 @@ int GltfSceneWriter::AddMesh(const std::string& name, const std::vector<Part>& p
                 m_accessors.push_back({view, GL_UNSIGNED_BYTE, (int)p.verts->size(), "VEC4", true, {}, {}, false});
                 m.prims.back().weightsAcc = (int)m_accessors.size() - 1;
             }
+            if (p.layerWeights1 && p.layerWeights1->size() == p.verts->size() * 4)
+            {
+                const int view = PushView(p.layerWeights1->data(), p.layerWeights1->size(), TARGET_ARRAY);
+                m_accessors.push_back({view, GL_UNSIGNED_BYTE, (int)p.verts->size(), "VEC4", true, {}, {}, false});
+                m.prims.back().weights1Acc = (int)m_accessors.size() - 1;
+            }
             if (p.bakedLight && p.bakedLight->size() == p.verts->size() * 3)
             {
                 const int view = PushView(p.bakedLight->data(), p.bakedLight->size() * sizeof(float), TARGET_ARRAY);
@@ -163,6 +169,7 @@ int GltfSceneWriter::AddMesh(const std::string& name, const std::vector<Part>& p
                 m.prims.back().lightmapUvAcc = (int)m_accessors.size() - 1;
             }
             m.prims.back().lightmap = p.lightmap;
+            m.prims.back().primaryLight = p.primaryLight;
         }
     if (m.prims.empty())
         return -1;
@@ -270,6 +277,11 @@ void GltfSceneWriter::SetLightShadows(int node, bool shadows)
     if (node >= 0 && node < (int)m_nodes.size() && m_nodes[node].light >= 0) m_lights[m_nodes[node].light].shadows = shadows;
 }
 
+void GltfSceneWriter::SetLightFloats(int node, const std::string& key, const std::vector<float>& values)
+{
+    if (node >= 0 && node < (int)m_nodes.size() && m_nodes[node].light >= 0) m_lights[m_nodes[node].light].floats.emplace_back(key, values);
+}
+
 void GltfSceneWriter::SetSceneRoot(const std::array<float, 16>& matrix, const std::string& name)
 {
     m_hasRoot = true;
@@ -368,6 +380,8 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
                 attrs["TEXCOORD_" + std::to_string(k + 1)] = p.moreUvAcc[k];
             if (p.weightsAcc >= 0)
                 attrs["_LAYER_WEIGHTS"] = p.weightsAcc;
+            if (p.weights1Acc >= 0)
+                attrs["_LAYER_WEIGHTS_1"] = p.weights1Acc;
             if (p.lightAcc >= 0)
                 attrs["_BAKED_LIGHT"] = p.lightAcc;
             if (p.exposureAcc >= 0)
@@ -379,6 +393,8 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
                 prim["material"] = p.material;
             if (p.lightmap >= 0)
                 prim["extras"]["lightmap"] = p.lightmap;
+            if (!p.primaryLight)
+                prim["extras"]["primary_light"] = false;
             prims.push_back(prim);
         }
         doc["meshes"].push_back({{"name", m.name}, {"primitives", prims}});
@@ -400,7 +416,10 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
                 const double inner = std::max(0.0, std::min((double)l.innerCone, (double)l.outerCone * 0.999));
                 jl["spot"] = {{"innerConeAngle", inner}, {"outerConeAngle", (double)l.outerCone}};
             }
-            if (l.shadows >= 0) jl["extras"] = {{"shadows", l.shadows != 0}};
+            if (l.shadows >= 0) jl["extras"]["shadows"] = l.shadows != 0;
+            for (const auto& [key, values] : l.floats)
+                if (values.size() == 1) jl["extras"][key] = values[0];
+                else jl["extras"][key] = values;
             lights.push_back(jl);
         }
         doc["extensions"]["KHR_lights_punctual"] = {{"lights", lights}};

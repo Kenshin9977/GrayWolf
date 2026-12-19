@@ -2074,11 +2074,15 @@ namespace
     // spot shines down its -Z: "angles" "0 0 0" points it at the floor). fov_inner (the tools'
     // light description has it, the shipped maps leave it unset) the inner cone,
     // PRIMARY_NOSHADOWMAP the game's shadow flag where read (the tools' default: no shadow map),
-    // lit in the four lighting states. Another game's colour is written the same way: Black Ops keeps
-    // its Radiant's linear _color times intensity (Kino's 36 scripted lights), so the same value; World
-    // at War _color times intensity unconverted (gamma space); the others' scale against Black Ops
-    // III's is not known (to tune). The sun is left out (the shipped prefabs place no sun light).
-    Entity LightEntity(const Light& L)
+    // lit in the four lighting states. Another game's colour is written the same way: Black Ops and
+    // Black Ops II keep their Radiant's _color made linear times intensity (Kino's 36 scripted lights,
+    // haiti's 17 and karma's 5), so stops = log2(intensity), the key carrying over; CoD4 and World at
+    // War (Gamma: MapScene::GammaLights) keep _color times intensity in gamma space, so their hue is
+    // written as the game keeps it (sRGB-encoding it would turn World at War's 1 0.502 0 into 1 0.735
+    // 0), and stops is again log2(intensity). Whether the renderers light a given value alike is
+    // not known (to tune), nor the other games' keys. The sun is left out (the shipped prefabs place
+    // no sun light).
+    Entity LightEntity(const Light& L, bool Gamma)
     {
         constexpr double Deg = 180.0 / 3.14159265358979323846;
         Entity E;
@@ -2102,12 +2106,13 @@ namespace
         const float Bright = (std::max)(L.Color[0], (std::max)(L.Color[1], L.Color[2]));
         if (Bright > 0.0f)
         {
-            // _color is sRGB-encoded (the game's colour is linear): 0.96 is the game's 0.9114
+            // _color is sRGB-encoded (the game's colour is linear): 0.96 is the game's 0.9114; a
+            // gamma-space game's as it keeps it
             float Hue[3];
             for (int K = 0; K < 3; K++)
             {
                 const float C = L.Color[K] / Bright;
-                Hue[K] = C <= 0.0031308f ? 12.92f * C : 1.055f * std::pow(C, 1.0f / 2.4f) - 0.055f;
+                Hue[K] = Gamma ? C : C <= 0.0031308f ? 12.92f * C : 1.055f * std::pow(C, 1.0f / 2.4f) - 0.055f;
                 Hue[K] = std::round(Hue[K] * 10000.0f) / 10000.0f;
             }
             E["_color"] = Vec(Hue);
@@ -2206,7 +2211,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             const bool Held = std::any_of(Own.begin(), Own.end(), [&](const std::array<float, 3>& O) {
                 return std::fabs(O[0] - L.Origin[0]) < 1 && std::fabs(O[1] - L.Origin[1]) < 1 && std::fabs(O[2] - L.Origin[2]) < 1;
             });
-            if (L.Kind != Light::Type::Sun && !Held) Ents.push_back(LightEntity(L)), Stats.Lights++;
+            if (L.Kind != Light::Type::Sun && !Held) Ents.push_back(LightEntity(L, Scene.GammaLights)), Stats.Lights++;
         }
     }
     // fitting the map to Black Ops III's tools (a target that Fits, the map_fit setting): at Room of each

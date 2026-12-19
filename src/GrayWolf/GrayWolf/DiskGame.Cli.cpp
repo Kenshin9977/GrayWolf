@@ -60,6 +60,7 @@ namespace
         { "map_navmesh", "--map-navmesh", &CliOptions::MapNavmesh },
         { "map_lighting", "--map-lighting", &CliOptions::MapLighting },
         { "map_lighting_state", "--map-lighting-state", &CliOptions::MapLightingState },
+        { "map_effects", "--map-effects", &CliOptions::MapEffects },
         { "map_content", "--map-content", &CliOptions::MapContent },
         { "language", "--language", &CliOptions::Language },
         { "decompile", "--decompile", &CliOptions::Decompile },
@@ -532,7 +533,7 @@ namespace
     // disk-where <install> --game <id> --names a,b [--type kinds]: the zones the install index
     // (ZoneIndex, the kept file, else built) says define each asset, the smallest zone first; with
     // --name-filter instead, every indexed asset whose name or display name (ZoneIndex::Label: a
-    // camo's "Rosette") holds one of its substrings
+    // camo's "Rosette") holds one of its substrings, or whose weapon one names ("AK-27": WeaponNames::Query)
     int RunDiskWhere(const CliOptions& Options, const std::string& Install)
     {
         const auto Fail = [&](const std::string& Why) {
@@ -553,6 +554,17 @@ namespace
         auto Ix = ZoneIndex::Kept(*Game, O, Install, true);
         if (!Ix) Ix = ZoneIndex::Build(*Game, O, Install, nullptr, nullptr, Error);
         if (!Ix) return Fail(Error);
+        const WeaponNames::Table& Weapons = Ix->Weapons();
+        std::vector<WeaponNames::Query> Queries;
+        for (const auto& P : Parts) Queries.emplace_back(Weapons, P);
+        const auto Searched = [&](const std::string& Lower, const std::string& Name) {
+            const auto Any = [&](int Weapon) { return std::any_of(Queries.begin(), Queries.end(), [&](const auto& Q) { return Q.Matches(Lower, Weapon); }); };
+            if (Any(WeaponNames::None)) return true;
+            // its weapon only when the text names one
+            if (std::none_of(Queries.begin(), Queries.end(), [](const auto& Q) { return Q.NamesWeapon(); })) return false;
+            const int Weapon = Weapons.Find(Name);
+            return Weapon != WeaponNames::None && Any(Weapon);
+        };
         // each asset asked for: its zones (an asset defined in several zones: each)
         std::map<AssetId, std::vector<size_t>> Found;
         for (size_t Z = 0; Z < Ix->Zones().size(); Z++)
@@ -561,8 +573,11 @@ namespace
                 if (!Kinds.empty() && !Kinds.count(A.K)) continue;
                 const std::string N = ExportNaming::Lower(A.Name);
                 bool Wanted = std::find(Names.begin(), Names.end(), N) != Names.end();
-                const std::string Shown = Ix->Labelled() && !Parts.empty() ? ExportNaming::Lower(Ix->Shown(A)) : N;
-                for (size_t P = 0; !Wanted && P < Parts.size(); P++) Wanted = Shown.find(Parts[P]) != std::string::npos;
+                if (!Wanted && !Queries.empty())
+                {
+                    const std::string L = Ix->Labelled() ? Ix->Label(A) : std::string();
+                    Wanted = Searched(L.empty() ? N : ExportNaming::Lower(A.Name + " (" + L + ")"), A.Name);
+                }
                 if (Wanted) Found[A].push_back(Z);
             }
         std::string Lines;
@@ -572,9 +587,10 @@ namespace
         {
             std::stable_sort(Zones.begin(), Zones.end(), [&](size_t L, size_t R) { return Ix->Footprint(L) < Ix->Footprint(R); });
             Seen.insert(ExportNaming::Lower(A.Name));
+            const std::string Display = Ix->DisplayName(A);
             for (const size_t Z : Zones)
                 Lines += std::string("asset=") + KindName(A.K) + "\t" + A.Name + "\t" + Ix->Zones()[Z] + "\t" + std::to_string(Ix->Footprint(Z)) +
-                         (Ix->Label(A).empty() ? std::string() : "\t" + Ix->Label(A)) + "\n",
+                         (Display.empty() ? std::string() : "\t" + Display) + "\n",
                     Rows++;
         }
         // then those of the zones only the game's CDN holds, as their names tell (never indexed:
@@ -592,9 +608,9 @@ namespace
                     Wanted = true;
                     Seen.insert(W);
                 }
-            for (size_t P = 0; !Wanted && P < Parts.size(); P++) Wanted = N.find(Parts[P]) != std::string::npos;
-            if (!Wanted) continue;
-            Lines += std::string("asset=") + KindName(C.Id.K) + "\t" + C.Id.Name + "\t" + C.Zone + "\t" + std::to_string(C.Bytes) + "\t\t" +
+            if (!Wanted && !Searched(N, C.Id.Name)) continue;
+            Lines += std::string("asset=") + KindName(C.Id.K) + "\t" + C.Id.Name + "\t" + C.Zone + "\t" + std::to_string(C.Bytes) + "\t" +
+                     Weapons.NameOf(C.Id.Name) + "\t" +
                      (C.Cut ? "cdn_cut" : "cdn") + "\n";
             Rows++;
             OnCdn++;
@@ -618,7 +634,8 @@ namespace
     const GameCommand DiskWhereCommand{
         "disk-where",
         "The zones defining each asset, from the install index (kept, else built as disk-index): "
-        "asset=<kind> <name> <zone> <footprint> lines, the smallest zone first; --type limits the kinds",
+        "asset=<kind> <name> <zone> <footprint> [<display name>] lines, the smallest zone first; --type limits the kinds; "
+        "--name-filter finds a weapon's assets by its in-game name too (AK-27)",
         "The install folder",
         RunDiskWhere,
         AddDiskWhereOptions,

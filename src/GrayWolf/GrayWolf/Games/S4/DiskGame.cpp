@@ -420,18 +420,23 @@ namespace
         }
 
         // The names a bank file holds (u64 at 0x250: 128-byte entries, one per sound), by their FNV-1a
-        // (lower case), the hash a SAB v17 entry's key is
+        // (lower case), the hash a SAB v17 entry's key is. Only the header and the name table are read
+        // (the whole bank was, a byte at a time: 35 of common_mp's 51 s of sounds, warm)
         static void BankNames(const std::string& Path, std::unordered_map<uint64_t, std::string>& Out)
         {
-            std::ifstream F(Path, std::ios::binary);
-            std::vector<uint8_t> B((std::istreambuf_iterator<char>(F)), std::istreambuf_iterator<char>());
-            if (B.size() < 0x258 || ExportNaming::At<uint32_t>(B, 0) != 0x23585532) return;
-            const uint32_t Count = ExportNaming::At<uint32_t>(B, 0x14);
-            const uint64_t Names = ExportNaming::At<uint64_t>(B, 0x250);
-            if (Names == 0 || Names + (uint64_t)Count * 128 > B.size()) return;
+            std::ifstream F(Path, std::ios::binary | std::ios::ate);
+            if (!F) return;
+            const uint64_t Size = (uint64_t)F.tellg();
+            std::vector<uint8_t> H(0x258);
+            if (Size < H.size() || !F.seekg(0).read((char*)H.data(), (std::streamsize)H.size()) || ExportNaming::At<uint32_t>(H, 0) != 0x23585532) return;
+            const uint32_t Count = ExportNaming::At<uint32_t>(H, 0x14);
+            const uint64_t Names = ExportNaming::At<uint64_t>(H, 0x250);
+            if (Names == 0 || Names + (uint64_t)Count * 128 > Size) return;
+            std::vector<uint8_t> B((size_t)Count * 128);
+            if (!F.seekg((std::streamoff)Names).read((char*)B.data(), (std::streamsize)B.size())) return;
             for (uint32_t K = 0; K < Count; K++)
             {
-                const char* S = (const char*)B.data() + Names + (uint64_t)K * 128;
+                const char* S = (const char*)B.data() + (uint64_t)K * 128;
                 const std::string N(S, strnlen(S, 128));
                 if (!N.empty()) Out.emplace(ExportNaming::Fnv1a(ExportNaming::Lower(N)), N);
             }
@@ -641,7 +646,9 @@ namespace
     // Its data (128): the positions' scale f32 0 and offset 3 x f32 4 (21-bit packed, as a model's),
     // its transient zone u32 0x10, its UV layer count u32 0x1c, its vertex count u32 0x20, then its
     // streams' byte offsets in the zone's vertex bytes (u32 0x20 + 4 k): positions 1 (8 bytes),
-    // normals 2 (packed quaternion), 3 (8 bytes), colours 4 (0: none), UVs 5 (2 floats per layer):
+    // normals 2 (packed quaternion), 3 (8 bytes), colours 4 (0: none; 4 bytes, 8 when the data has
+    // more than four layers, layer k's weight its byte k: mp_shipment_s4's 22 data of 5-7 layers,
+    // byte 0 always 255, 1 to L-1 vary, L to 7 always 0), UVs 5 (2 floats per layer):
     // back to back (data 0 of mp_shipment_s4: 172 vertices, positions 4, normals 0x564 = 4 + 8 x
     // 172, 0x814, UVs 0xd74, the next data's positions 0x12d4 = 0xd74 + 8 x 172)
     constexpr int64_t DataSize = 128, DataScale = 0, DataOffset = 4, DataZone = 0x10, DataLayers = 0x1c, DataStreams = 0x20;
@@ -720,8 +727,9 @@ namespace
                 const Vector3 Normal = MeshDecode::UnpackPackedQuat(At<uint32_t>(Img, T.Vertices + N));
                 V.Normal[0] = Normal.X, V.Normal[1] = Normal.Y, V.Normal[2] = Normal.Z;
             }
-            if (const int64_t C = Stream(D, 4) + (int64_t)Local * 4; Stream(D, 4) != 0 && C + 4 <= (int64_t)T.VertexSize) std::memcpy(V.Color, Img.data() + T.Vertices + C, 4);
             const int64_t Layers = std::max<int64_t>(At<uint32_t>(Img, D + DataLayers), 1);
+            if (const int64_t C = Stream(D, 4) + (int64_t)Local * (Layers > 4 ? 8 : 4); Stream(D, 4) != 0 && C + 4 <= (int64_t)T.VertexSize)
+                std::memcpy(V.Color, Img.data() + T.Vertices + C, 4);
             if (const int64_t U = Stream(D, 5) + (int64_t)Local * 8 * Layers; U + 8 <= (int64_t)T.VertexSize)
                 for (int K = 0; K < 2; K++) V.Uv[K] = At<float>(Img, T.Vertices + U + K * 4);
             return true;
@@ -739,6 +747,16 @@ namespace
             for (uint32_t L = 0; L < N; L++)
                 if (U + (L + 2) * 8 <= (int64_t)Z->second.VertexSize) std::memcpy(Out + L * 2, Img.data() + Z->second.Vertices + U + (L + 1) * 8, 8);
             return N;
+        };
+        // data of more than four layers: layers 4 to 7's weights, its colour's second four bytes
+        const Maps::WorldBuilder::FetchWeights MoreWeights = [&](uint32_t Key, uint8_t* Out) {
+            uint32_t Local = 0;
+            const int64_t D = DataOf(Key, Local);
+            if (D < 0 || Stream(D, 4) == 0 || At<uint32_t>(Img, D + DataLayers) <= 4) return;
+            const auto Z = Zones.find(At<uint32_t>(Img, D + DataZone));
+            if (Z == Zones.end() || Z->second.Vertices < 0) return;
+            if (const int64_t C = Stream(D, 4) + (int64_t)Local * 8 + 4; C + 4 <= (int64_t)Z->second.VertexSize)
+                std::memcpy(Out, Img.data() + Z->second.Vertices + C, 4);
         };
         // A material's slots whose pointer lands on no image the walk read are left out, and a
         // material whose own name is no text is named by its address (both counted: none on
@@ -814,7 +832,7 @@ namespace
                 }
                 if (!Inside || !Mesh.Triangle(Material, Key[0], Key[1], Key[2])) Counter("map_triangles_unread")++;
             }
-        }, MoreUvs);
+        }, MoreUvs, {}, MoreWeights);
         Counter("map_surfaces_in_no_zone_here") += NoZone;
 
         // ---- the static models: collections of placements of one model each (first placement u32
@@ -865,6 +883,15 @@ namespace
         const char* Engine() const override { return "S4"; }
         std::vector<std::string> Aliases() const override { return { "s4", "vg" }; }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return std::make_unique<GameZone>(std::string(), std::string()); }
+
+        // its zones open on the index's workers, as Modern Warfare III's: their decompression and walk
+        // share nothing, the packages Open takes are TreyarchPackages' (its own lock), its handlers and
+        // fixups run under the session lock
+        bool IndexInParallel() const override { return true; }
+        // and its sounds weighed by a dry run all the same (one at a time, under the package lock):
+        // its zones list none (they are its banks' entries, named in the bank files), so without
+        // it the index would hold none of its 38 767 sounds (20 350 rows of 5 797 zones, 2026-12-18)
+        bool IndexWeighsSounds() const override { return true; }
 
         // the zones holding camos (global_mp and its regional twins, as Modern Warfare 2019's), which an
         // index of before them reads again

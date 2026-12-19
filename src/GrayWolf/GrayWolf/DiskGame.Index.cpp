@@ -686,9 +686,21 @@ std::string ZoneIndex::Label(const AssetId& A, const std::string& Role) const
     return R == It->second.end() ? std::string() : R->second;
 }
 
+const WeaponNames::Table& ZoneIndex::Weapons() const
+{
+    static const WeaponNames::Table Nothing;
+    return Owner != nullptr ? WeaponNames::Of(Owner->Id()) : Nothing;
+}
+
+std::string ZoneIndex::DisplayName(const AssetId& A) const
+{
+    std::string L = Labelled() ? Label(A) : std::string();
+    return L.empty() ? Weapons().NameOf(A.Name) : L;
+}
+
 std::string ZoneIndex::Shown(const AssetId& A) const
 {
-    const std::string L = Label(A);
+    const std::string L = DisplayName(A);
     return L.empty() ? A.Name : A.Name + " (" + L + ")";
 }
 

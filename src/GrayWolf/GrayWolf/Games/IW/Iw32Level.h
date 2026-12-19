@@ -40,6 +40,8 @@ protected:
         // GfxWorld's layer block (vertexLayerDataSize, vld.data; -1: not read): the layered
         // materials' later layers' UVs (Maps::NamedLayerUvs)
         int64_t LayerDataSize = -1, LayerData = -1;
+        // the primary lights' colours are in gamma space (Maps::MapScene::GammaLights: CoD4, World at War)
+        bool GammaLights = false;
     };
     virtual MapLayout Map() const = 0;
     // clipMap_t's brushes (MapCollision.h); none by default

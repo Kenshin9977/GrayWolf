@@ -7,15 +7,38 @@
   its releases), or SEModel, glTF/GLB, OBJ, Maya `.ma`, XNALara, SMD, xmodel_export/xmodel_bin
   (`--model-format`). Each model gets a `<model>.materials.json` sidecar (textures per slot,
   shading settings); Cast files carry the same materials.
+- **Models in Blender**: for the game's own shading, use the `<model>_import.py` written beside each
+  Cast or glTF model (GrayWolf's *Open in Blender*, or Blender's Text Editor > Open > Run Script).
+  It reads the `.materials.json`, where each value's channel and the game's curves are. Cast's own
+  Blender add-on takes a texture whole, so an export in Cast also splits the packed maps its
+  materials read (**Split maps** below) and the `.cast` names the split files in its slots. With
+  the split off, it names only the textures that read right whole, the packed ones as `extra0`,
+  `extra1`...
+- **Split maps**: `--split-maps` (GUI **Packed maps**) says when the packed maps are also written as
+  one standard file each (`<image>_normal`, `_roughness`, `_metalness`, `_ao`...; PNG, or TGA when
+  the images are TGA) beside the stored ones:
+  - `auto` (the default): for the models written in Cast, and for a map's Cast scene
+    (`--map-cast on`). Other formats get no extra file.
+  - `on`: for every model and map of the export folder, whatever the format.
+  - `off`: never. The files take room: two Modern Warfare 2019 characters in DDS go from 75 to
+    198 MB, two Black Ops III ones from 64 to 101 MB.
+
+  Earlier versions saved `off` for every game opened in the GUI, chosen or not: the first start of
+  this version sets those back to `auto`, once. To keep it off, choose **As stored** again.
+
+  The stored images are written either way, and the `.materials.json` describes those. A `.cast`
+  that is already in the folder and up to date is kept: to get the split names in one exported
+  before, export it to another folder or turn off skipping existing models.
 - **Materials**: the packed maps are read as each game stores them, in the Blender import scripts,
-  the preview and `--split-maps on` (one standard file per map: `_normal`, `_roughness`,
+  the preview and `--split-maps` (one standard file per map: `_normal`, `_roughness`,
   `_metalness`, `_ao`...). The normal of Infinite Warfare to Black Ops 7 is octahedral (green and
   alpha). The normal maps of Call of Duty 2 to Ghosts are two slopes, not a unit vector's x and y:
   their shaders light `normalize(x, y, 1)` (CoD4, World at War, MW2, Black Ops, MW3 and CoD Online:
   x = alpha × 4.08 − 2.08, y = green × 4.06452 − 2.06452; BO2 red and green × 4.015748 − 2.015748;
   Ghosts twice its signed red and green; CoD2 alpha and green × 2 − 1). With `patchnormals` on
-  (the default) the image is written as that normal, a plain XYZ normal map (green as the game
-  stores it, DirectX); off, as stored, the sidecar giving the slopes' channels, scale and bias,
+  (the default) a PNG, TGA or TIFF is written as that normal, a plain XYZ normal map (green as the
+  game stores it, DirectX); off, or in DDS (the game's own blocks, never patched), as stored, the
+  sidecar giving the slopes' channels, scale and bias,
   which the preview, the Blender scripts and `--split-maps` decode the same way.
   A gloss becomes a roughness through the game's own curve where it is known (Black Ops,
   BO2, BO3, BO4, Advanced Warfare, MWR, WWII, Infinite Warfare, MW2019 and the older IW games, read

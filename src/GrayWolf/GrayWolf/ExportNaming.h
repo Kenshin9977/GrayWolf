@@ -119,10 +119,12 @@ namespace ExportNaming
     }
 
     // "a,b" (or "a, b") keeps names containing a or b, case-insensitively; "=a" keeps the name a
-    // only; an empty filter keeps everything.
+    // only; an empty filter keeps everything. A part after WholeWords (WeaponNames::Table::Expanded's)
+    // is one or more of the name's words in a row: "ar_kite" in "sat_vm_ar_kite_idle", not in "car_kite".
     class NameFilter
     {
     public:
+        static constexpr char WholeWords = 1;   // (no asset's name nor typed text holds it)
         NameFilter() = default;
         explicit NameFilter(const std::string& Csv)
         {
@@ -146,6 +148,13 @@ namespace ExportNaming
             const std::string L = Lower(Name);
             for (const auto& P : Parts)
             {
+                if (P[0] == WholeWords)
+                {
+                    const auto Ends = [&](size_t I) { return I >= L.size() || !std::isalnum((unsigned char)L[I]); };
+                    for (size_t At = 0; (At = L.find(P.c_str() + 1, At)) != std::string::npos; At++)
+                        if ((At == 0 || Ends(At - 1)) && Ends(At + P.size() - 1)) return true;
+                    continue;
+                }
                 if (P[0] != '=') { if (L.find(P) != std::string::npos) return true; continue; }
                 // "=name": that name whole (or a path's last part)
                 const size_t Cut = L.find_last_of("/\\");

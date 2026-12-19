@@ -5,7 +5,8 @@
 
 `GrayWolf.exe mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over
 stdio: an agent (Claude Code, Claude Desktop, any MCP client) lists the installs, their zones,
-finds which zone defines an asset (camos by display name too), reads text assets and asset
+finds which zone defines an asset (camos by display name and weapons by in-game name too:
+`AK-27`), reads text assets and asset
 details, estimates and runs exports (Black Ops III mod tools files included), follows or cancels
 a background export, and gets a rendered preview of a model.
 
@@ -35,7 +36,8 @@ Claude Desktop, in `claude_desktop_config.json`:
   A client that supports MCP tasks can run `graywolf_export` as a task instead.
   `model_images` places each model's textures as the GUI's **Model textures** does: `true`/`"on"`
   (`models/<model>/images/`, the default), `"material"` (one folder per material) or
-  `false`/`"off"`; `image_lists` writes each material's `<material>_images.txt`
+  `false`/`"off"`; `split_maps` splits the packed maps (`true`, `false`; not given, only for Cast,
+  as the GUI and the command line do); `image_lists` writes each material's `<material>_images.txt`
   ([export formats](export-formats.md)).
 - `graywolf_preview_model`: a rendered PNG of a model.
 

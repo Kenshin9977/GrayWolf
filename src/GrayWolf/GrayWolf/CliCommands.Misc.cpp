@@ -601,6 +601,13 @@ static int SelfTest(std::string& Failures)
         Failed += (int)std::count(Discover.begin(), Discover.end(), '\n');
     }
 
+    // the weapons' in-game names: the matching, the search, the table shipped
+    if (const std::string Names = WeaponNames::SelfTest(); !Names.empty())
+    {
+        Failures += Names;
+        Failed += (int)std::count(Names.begin(), Names.end(), '\n');
+    }
+
     return Failed;
 }
 

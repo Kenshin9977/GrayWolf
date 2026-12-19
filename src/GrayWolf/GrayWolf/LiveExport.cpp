@@ -611,6 +611,7 @@ namespace
             Src.Techset = Mat.TechsetName;
             Src.Constants = Mat.Constants;
             Src.SortKey = Mat.SortKey;
+            Src.MultipliesTarget = Mat.MultipliesTarget;
             for (const auto& Image : Mat.Images)
             {
                 Materials::Role Hint = Materials::Role::Unknown;
@@ -659,6 +660,13 @@ namespace
 
     thread_local const LiveExport::ModelFileJobs* ModelFiles = nullptr;
 
+    // a LOD written with bones only is told in the run's report (ExportWriters::TakeEmptyModels)
+    void NoteIfEmpty(const WraithModel& Model)
+    {
+        if (std::all_of(Model.Submeshes.begin(), Model.Submeshes.end(), [](const WraithSubmesh& S) { return S.Faces.empty(); }))
+            ExportWriters::NoteEmptyModel(Model.AssetName);
+    }
+
     // A translated LOD's files and sidecar: now, or a job of the installed ModelFileJobs (the model
     // and its description moved into it; the settings are the run's, the same on any thread)
     void WriteLodFiles(std::unique_ptr<WraithModel> Model, const std::string& ExportPath, DescribedLod Described)
@@ -694,6 +702,7 @@ namespace
             auto Result = CoDXModelTranslator::TranslateXModel(*Model, Lod);
             if (Result == nullptr) return false;
             Result->AssetName += Suffix;
+            NoteIfEmpty(*Result);
             WriteLodFiles(std::move(Result), ExportPath, std::move(Described));
             return true;
         }
@@ -704,6 +713,7 @@ namespace
             auto Result = CoDXModelTranslator::TranslateXModel(*Model, Lod);
             if (Result == nullptr) throw std::runtime_error("the LOD was not translated");
             Result->AssetName += Suffix;
+            NoteIfEmpty(*Result);
             WriteModelFiles(Result, ExportPath, D->CastSlots(), D->Ok ? &D->Sidecar.Materials : nullptr);
             WriteSidecar(*D, Base);
         });

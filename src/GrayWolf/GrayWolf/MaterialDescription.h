@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <string>
@@ -133,13 +134,57 @@ namespace Materials
         // the mesh's UV set its maps sample (k: TEXCOORD_k, Cast u<k>); 0 the first
         int UVSet = 0;
         // drawn over the layers below by the vertex's layer weight (MapScene's LayerWeights: 1 G,
-        // 2 B, 3 A) in place of a mask; -1 none
+        // 2 B, 3 A; Surface::MoreWeights, a composite of more than four layers: 4 to 7 its R, G, B,
+        // A, "r1" to "a1" in the sidecar) in place of a mask; -1 none
         int Weight = -1;
+        // How it covers the layers below (the sidecar's "blend", omitted for Lerp), w its Weight or
+        // Mask, c and a its colour and alpha, all before the colour's gamma (Black Ops' layered
+        // shaders, "<op><k>c<k>" in the technique set): Lerp lerp(below, c, w); Alpha ("b")
+        // lerp(below, c, a w); Multiply ("m") below * lerp(1, c, w); Test ("t") c where a w >= 0.5;
+        // Add ("a") below + c a w
+        enum class Blend { Lerp, Alpha, Multiply, Test, Add };
+        Blend Over = Blend::Lerp;
+        // Black Ops' composites: its specular map, and its Normal, cover the material's own (as
+        // stored, before decoding) by the same cover as its colour: lerp by a w (Alpha, Add), w
+        // (Lerp, Multiply), a w >= 0.5 (Test); not a detail normal
+        Map Specular;
+        // its own occlusion, covering the material's by the same cover; none: it covers it by 1
+        // (Black Ops: a channel of Specular, when that map packs it)
+        Map Occlusion;
+    };
+
+    // A water surface, drawn from its shader's constants rather than a colour map: its own colour
+    // (linear, Color at a grazing view, Facing seen straight down) unless an Albedo draws it, its
+    // Fresnel reflection at normal incidence, its opacity and how its waves (the Normal) repeat:
+    // by the world position in each of WorldScale (repeats per game inch, 0 none; their slopes,
+    // times Strength, added), or by the UVs times UVScale.
+    struct WaterSurface
+    {
+        bool On = false;
+        float Color[3] = { 0, 0, 0 }, Facing[3] = { 0, 0, 0 };
+        float F0 = 0.02f, Opacity = 1.0f;
+        bool VertexAlpha = false;   // the opacity times the vertex colour's alpha (a shore's fade)
+        float WorldScale[2] = { 0, 0 };
+        float Strength = 1.0f, UVScale = 1.0f;
+    };
+
+    // A second colour covering the upward faces (snow on crates and rocks): its colour map, laid by
+    // the world position xy times TileScale (repeats per game inch), over the material's own by
+    // t = saturate(Amplitude (sqrt(x^0.1353 (1 - (1 - x)^7.389)) - 0.5) + 0.5), x = saturate(the world
+    // normal's z + (2 a - 1) Noise + Phase), a the map's alpha at the UVs times NoiseUVScale.
+    struct TopCover
+    {
+        Map Albedo;
+        float Gamma = 0.0f;   // as AlbedoGamma
+        float TileScale[2] = { 1, 1 }, NoiseUVScale = 1.0f, Noise = 0.0f, Phase = 0.0f, Amplitude = 1.0f;
+        bool Empty() const { return Albedo.Empty(); }
     };
 
     struct Description
     {
         std::string Name;
+        WaterSurface Water;
+        TopCover Cover;                 // empty: none
         Gradient Tint;                  // empty: none
         ColorTint Color;                // empty: none (applied before Tint)
         std::vector<Layer> Layers;      // when set, the colour (and roughness) is theirs; Normal is the base
@@ -284,6 +329,7 @@ namespace Materials
         std::vector<Image> Images;
         std::vector<std::vector<uint8_t>> Constants;   // the game's constant bytes, by its own block index
         int SortKey = -1;                               // the game's sort key, -1 when unknown
+        bool MultipliesTarget = false;                  // XMaterial_t::MultipliesTarget
         const Image* BySemantic(uint32_t Semantic) const;
     };
 
@@ -322,6 +368,9 @@ namespace Materials
     // BO1's layered shaders: F = s^2 + (1 - s^2) ...).
     enum class LegacyGloss { Iw, Treyarch };
     const IAdapter& LegacySpecularAdapter(bool AlphaIsRoughness, bool ColourGamma2, LegacyGloss Gloss);
+    // Whether the normal maps are written as unit x, y, z: "patchnormals" on, and an image format that
+    // decodes them (DDS keeps the game's own blocks, the patch not applied: ExportWriters::WriteImage)
+    bool NormalsPatched();
     // A game whose shaders read its normal maps as slopes (NormalSlope.h): the description's normal
     // as the file is written, "xyz" when the image was patched (unit X, Y, Z, "patchnormals" on),
     // else "slope" with the game's channels, scale and bias
@@ -383,6 +432,10 @@ namespace Materials
     // else white. Linear.
     void BaseColorFactor(const Description& D, float Rgb[3]);
 
+    // An IW engine material constant (GameReaders::AddIwMaterialConstants: block 0, MaterialConstantDef
+    // of 0x20, its name at +4 (char[12]), its float4 at +0x10) by name: false when it has none
+    bool IwConstant(const Source& M, const char* Name, float Out[4]);
+
     struct Sidecar
     {
         std::string Game, Adapter;
@@ -403,6 +456,8 @@ namespace Materials
     // (WithColourAlpha in the file, the rest as written): once the run's images are all written,
     // before a pass reads them (MaterialGdt, MaterialSplit, ModelImages). The materials changed.
     size_t SettleSidecars();
+    // Image: a colour map a sidecar of this process lost its metalness for (it holds no alpha)
+    bool LostMetalness(const std::filesystem::path& Image);
     bool ReadSidecar(const std::string& Path, Sidecar& S);
     // Every file path a sidecar holds (its descriptions' maps, its sources' images), to read or change
     void ForEachPath(Sidecar& S, const std::function<void(std::string& Path)>& F);

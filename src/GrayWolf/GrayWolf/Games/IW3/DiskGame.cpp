@@ -111,6 +111,7 @@ namespace
             MapLayout M{ 0x10, 0x14, 0x18, 0x28, -1, 0x30, 0x34, 0x150, 0x154, 0x38, 48, 50, 2,
                          0x244, 0x294, 0x30, 0x10, 0x29c, 0x4c, 0xf4, 0xf8, 0x60, 0x44, 4 };
             M.LayerDataSize = 0x3c, M.LayerData = 0x40;
+            M.GammaLights = true;   // its lit shaders use the colour maps as sampled (gamma-space lighting)
             return M;
         }
         XMaterial_t Material(uint64_t Address) const override { return GameModernWarfare::ReadXMaterial(Address); }

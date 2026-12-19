@@ -270,6 +270,13 @@ struct XMaterial_t
     // The game's sort key for the material when its reader knows it (the draw order class the
     // adapter reads the alpha mode from), else -1.
     int SortKey = -1;
+
+    // The game never draws it in the scene (a nodraw surface flag: shadow-only cards, gobos), when
+    // its reader knows (IDiskZone::MaterialDrawn).
+    bool NoDraw = false;
+    // Its blend multiplies the target (a portal that brightens or darkens what is behind it), when
+    // its reader knows.
+    bool MultipliesTarget = false;
 };
 
 struct XModelLod_t

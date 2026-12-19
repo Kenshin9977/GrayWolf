@@ -45,6 +45,13 @@ public:
     // own bank scan (Bo3ZoneSounds.cpp: ParseSAB's global CoDAssets state is unsafe on worker threads)
     // reuses the zm_genesis Salsa20 decrypt path.
     static void HandleSABEncryption(BinaryReader& Reader, const std::string& FilePath);
+    // The file holding a bank's bytes in clear: the bank itself, or zm_genesis' decrypted copy
+    // (written to %TEMP%\greyhound_sab the first time)
+    static std::string BankDataFile(const std::string& FilePath);
+
+    // LoadSound and LoadOpusSound open each bank once and keep its handle (the last 32 banks read,
+    // a bank changed on disk since reopened): closes them (the fuzzer rewrites its bank in place)
+    static void CloseBanks();
 
 private:
 

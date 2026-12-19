@@ -103,6 +103,12 @@ namespace Maps
                     else if (Look.Texels == SkyTexels::Squared) T[0] *= T[0], T[1] *= T[1], T[2] *= T[2];
                     else if (Look.Texels == SkyTexels::OverAlpha) A /= T[3] + 1e-6f;
                     T[0] *= A, T[1] *= A, T[2] *= A;
+                    if (Look.Tinted)
+                    {
+                        const float C[3] = { T[0], T[1], T[2] };
+                        const float* M = Look.Tint;
+                        for (int X = 0; X < 3; X++) T[X] = (std::max)(0.0f, C[0] * M[X] + C[1] * M[3 + X] + C[2] * M[6 + X]);
+                    }
                 }
             }
             return true;
@@ -176,6 +182,8 @@ namespace Maps
             if (Cube.empty()) continue;
             Look.Texels = SkyTexels::Squared;
             Look.OfModel = true;
+            float Clouds = 1;
+            bool Parm = false;
             // MaterialConstantDef: name hash u32, name char[12], float4
             const std::vector<uint8_t> None;
             const std::vector<uint8_t>& B = Mat.Constants.empty() ? None : Mat.Constants[0];
@@ -195,8 +203,12 @@ namespace Maps
                 {
                     Look.Texels = V[0] > 0 ? SkyTexels::OverAlpha : SkyTexels::Squared;
                     Look.Scale = V[1];
+                    Parm = true;
                 }
+                else if (Name.compare(0, 12, "cloudsHeight") == 0)
+                    Clouds = V[2];   // mc_sky_cubemap_hdr's brightness (Black Ops; its pixel shader: c20.z)
             }
+            if (!Parm && Clouds > 0) Look.Scale *= Clouds;
             return Cube;
         }
         return std::string();

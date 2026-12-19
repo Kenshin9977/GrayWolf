@@ -78,6 +78,11 @@ namespace ExportWriters
     };
     WriterTimes& Times();
 
+    // The model files written with no face (bones only), by name: LiveExport notes them, from any
+    // thread; the export that wrote them takes them for its report (the list is emptied)
+    void NoteEmptyModel(const std::string& Name);
+    std::vector<std::string> TakeEmptyModels();
+
     // The machine's physical cores (SMT siblings count once)
     unsigned PhysicalCores();
 

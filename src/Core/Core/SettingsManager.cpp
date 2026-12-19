@@ -128,6 +128,18 @@ void SettingsManager::LoadSettings(const std::string& SettingsName, const std::s
         SaveSettings();
 }
 
+void SettingsManager::ForgetOnce(const std::string& Marker, const std::string& Prefix, const std::string& Suffix,
+                                 const std::string& Value)
+{
+    std::lock_guard<std::recursive_mutex> G(SettingsLock);
+    if (SettingsCache.contains(Marker)) return;
+    std::erase_if(SettingsCache, [&](const auto& S) {
+        return S.second == Value && S.first.size() >= Prefix.size() + Suffix.size() && S.first.starts_with(Prefix) && S.first.ends_with(Suffix);
+    });
+    SettingsCache[Marker] = "done";
+    SaveSettings();
+}
+
 void SettingsManager::SaveSettings()
 {
     std::lock_guard<std::recursive_mutex> G(SettingsLock);

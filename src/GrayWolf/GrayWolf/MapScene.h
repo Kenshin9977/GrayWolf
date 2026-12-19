@@ -35,6 +35,9 @@ namespace Maps
         // pairs per vertex in a row; empty when the surface has one set
         uint32_t UvSets = 1;
         std::vector<float> MoreUvs;
+        // a blended surface of more than four layers: layers 4 to 7's weights (Vertex::Color holds
+        // 0 to 3's), four bytes per vertex; empty when it has four or fewer
+        std::vector<uint8_t> MoreWeights;
         // the level's baked light at each vertex (map_lighting: BakeLight), three linear floats a
         // vertex; empty when none
         std::vector<float> Light;
@@ -43,6 +46,9 @@ namespace Maps
         std::vector<float> Exposure;
         // the baked lightmap each vertex's triangles sample (a MapScene::Lightmaps entry's Index, -1:
         // none) and its UV in it (two floats per vertex, in one page); both empty when the game has none
+        // NoPrimary added to an index: the game draws no primary light over those triangles (the
+        // lightmap's Primary page, whose texels neighbouring surfaces share, is not theirs)
+        static constexpr int16_t NoPrimary = 0x100;
         std::vector<int16_t> Lightmaps;
         std::vector<float> LightmapUvs;
         size_t Triangles() const { return Indices.size() / 3; }
@@ -149,9 +155,14 @@ namespace Maps
         // whether the light casts shadows (the game's canUseShadowMap): -1 unknown
         int Shadows = -1;
         std::string Def;   // its light definition's name ("" none read)
-        // Black Ops II's distance fade, as the game keeps it (HasFalloff): dAttenuation (the radius squared
-        // on every light seen) and falloff (inches: where the light starts, its radius, where its fade in
-        // ends, where its fade out starts, as Black Ops' renderer reads the same four)
+        // an effect's light (map_effects): 0 the level's own, 1 a placed effect's, 2 a scripted effect's
+        // (one the level's script plays later). The game draws it live over the baked light.
+        int Effect = 0;
+        // Black Ops II's distance fade, as the game keeps it (HasFalloff): dAttenuation ((2 x radius)^2 on
+        // mp_nuketown_2020's 16 lights and 21 of haiti and karma's 22 scripted ones, the entity's
+        // falloffdistance^2 on the other) and falloff (inches: its Radiant's cut_on, radius, near_edge,
+        // far_edge: where the light starts, its radius, where its fade in ends, where its fade out
+        // starts, as Black Ops' renderer reads the same four)
         bool HasFalloff = false;
         float Attenuation = 0.0f;
         float Falloff[4] = { 0, 0, 0, 0 };
@@ -217,6 +228,7 @@ namespace Maps
         std::vector<Texture> Textures;
         std::vector<std::vector<uint8_t>> Constants;   // the game's constant blocks (the adapter's tint, layers)
         int SortKey = -1;                               // the game's sort key, -1 when unknown
+        bool MultipliesTarget = false;                  // XMaterial_t::MultipliesTarget
         std::shared_ptr<const TexelLayers> Texels;      // a terrain's layers by texel, null when none
     };
 
@@ -318,6 +330,8 @@ namespace Maps
         // the game's exposure reference at P (Black Ops III: its probes' exposures, weighted as the
         // light is): the light a camera there would expose for, before the map's EV limits; 0: none
         virtual float Exposure(const float P[3]) const { (void)P; return 0; }
+        // it lights the placed models only (Black Ops' light grid): the world keeps its own light
+        virtual bool ModelsOnly() const { return false; }
         // the lighting states the level has data for (Black Ops III: a volume's four, the others
         // dummies), the one read (Load) and choosing another (before Load or after: read again);
         // false when it is not one of them
@@ -339,13 +353,23 @@ namespace Maps
     // direction in world space (rgb * 2 - 1). The game's diffuse light: ambient + highlight *
     // saturate(dot(direction, N)). WriteMapFiles writes the pages as images (Files: "ambient",
     // "highlight", "direction" to the absolute paths written).
+    // A title whose reader decodes its lightmap itself (Black Ops: chroma and luminance pages, a
+    // tangent-space direction) gives Ambient instead of Rgba: linear RGB floats (Width x Height x 3),
+    // written as the "ambient" page; with Highlight (the same) and Slope (Width x Height x 2 bytes,
+    // the direction as a tangent-space slope (x, y) = byte / 255 * 4 - 2, the normal map's own
+    // slope space), the "highlight" and "direction" pages too, the direction page marked
+    // "direction_space": "tangent_slope" (its diffuse: MapGlbWriter's lightmaps extras).
     struct Lightmap
     {
         int Index = 0;
         std::string Source;                      // the game's image
         uint32_t Width = 0, Height = 0;          // a page
         std::vector<uint8_t> Rgba;               // the three pages, as stored
+        std::vector<float> Ambient, Highlight;   // or decoded by the reader
+        std::vector<uint8_t> Slope;
+        std::vector<float> Primary;              // the game's run-time primary lights baked (linear RGB, a page), or none
         std::map<std::string, std::string> Files;
+        bool TangentSlope = false;               // its direction page is Slope (written)
     };
 
     // A reflection probe: where it was captured (world space) and its cube image (a key of
@@ -354,6 +378,52 @@ namespace Maps
     {
         float Origin[3] = { 0, 0, 0 };
         std::string Image;
+    };
+
+    // The level's height fog as the game's scripts set it (setVolFog, game units): the fog reaches
+    // half its opacity HalfDistance past Start, its density halving every HalfHeight above BaseHeight;
+    // Color as the script gives it (gamma), Opacity its most
+    struct Fog
+    {
+        bool Set = false;
+        float Start = 0, HalfDistance = 0, HalfHeight = 0, BaseHeight = 0;
+        float Color[3] = { 0, 0, 0 };
+        float Opacity = 1;
+        // the fog as the game's shaders draw it, when its reader knows them (Linear): the colour in
+        // linear light (the script's as is, times its fog_scale), drawn towards SunColor as the view
+        // nears SunDir: sat((cos - SunCos[1]) / (SunCos[0] - SunCos[1])), equal cosines: no sun fog;
+        // the light let through min(1, 2^(Start / HalfDistance - ln 2 distance / HalfDistance density))
+        bool Linear = false;
+        float LinearColor[3] = { 0, 0, 0 }, SunColor[3] = { 0, 0, 0 }, SunDir[3] = { 0, 0, 1 }, SunCos[2] = { 1, 1 };
+    };
+
+    // The level's vision set (the game's post: film tints, saturation, tone curve): its name and
+    // dvars as the game's .vision file gives them ("r_filmSaturation" -> "0.6737 0.7509 0.6105")
+    struct Vision
+    {
+        std::string Name;
+        std::map<std::string, std::string> Dvars;
+        // The post those dvars make, as the game's own passes compute it (the game's reader fills
+        // it; Set false: none). Tone: y = sat(White * h(Scale * x)), x the linear scene colour,
+        // h(v) = (v(Av+CB)+DE)/(v(Av+B)+DF) - E/F (Curve: A..F; Tone false: no curve). Film, on
+        // the display value y: three zones (dark, mid, light), each c' = lerp(y, 1 - l, Bleach[z])
+        // with l = Luma . y, then Rows[z][k] . (c', 1) saturated per channel k; the zones blended
+        // by lerp(lerp(dark, mid, sat(l Zones[0] + Zones[1])), light, sat(l Zones[2] + Zones[3]))
+        struct Post
+        {
+            bool Set = false, Tone = false;
+            float Curve[6] = {};
+            float White = 1, Scale = 1;
+            float Rows[3][3][4] = {};
+            float Bleach[3] = {};
+            float Zones[4] = {};
+            float Luma[3] = {};
+            // Bloom, added to the tone curve's input x (Bloom false: none): v = sat(x Input), per
+            // channel r = Break sat(v / Break)^LoPower + (1 - Break) sat((v - Break) / (1 - Break))^HiPower,
+            // blurred (a Gaussian, Sigma of the frame's height; PreSigma before the remap), times Gain
+            bool Bloom = false;
+            float Input = 1, Break[3] = {}, LoPower[3] = {}, HiPower[3] = {}, Gain[3] = {}, Sigma = 0, PreSigma = 0;
+        } Film;
     };
 
     struct MapScene
@@ -367,6 +437,12 @@ namespace Maps
         std::vector<Instance> StaticInstances, DynamicInstances, SplinedInstances;
         std::vector<Group> Groups;                  // what Instance::Group numbers
         std::vector<Light> Lights;
+        // the lights' colours are in gamma space, as the game lights (its Radiant's _color, normalised to
+        // its brightest channel, times intensity, unconverted: CoD4, 102 of 102 scripted lights on
+        // killhouse, launchfacility_b, cargoship, mp_cargoship; World at War, 173 of 173 on
+        // nazi_zombie_prototype, nazi_zombie_factory, mp_bgate, ber2); false: linear (Black Ops and Black
+        // Ops II: the _color made linear from sRGB, times intensity)
+        bool GammaLights = false;
         std::map<std::string, Material> Materials;  // by name
         std::map<std::string, Image> Images;        // by name
         float AmbientColor[3] = { 0, 0, 0 };
@@ -378,6 +454,8 @@ namespace Maps
         float NavigationScale = 1;                  // world units per navigation unit (Black Ops 4: inches per metre)
         std::vector<Lightmap> Lightmaps;            // the baked lightmaps, when the game's reader reads them
         std::vector<ReflectionProbe> Probes;        // the reflection probes, when the game's reader reads them
+        Maps::Fog Fog;                              // the level's fog, when the game's reader finds it
+        Maps::Vision Vision;                        // the level's vision set, when the game's reader finds it
 
         // whether group G (Instance::Group) or one it sits under is hidden
         bool Hidden(int G) const

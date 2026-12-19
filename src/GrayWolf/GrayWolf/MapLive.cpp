@@ -35,6 +35,7 @@ std::string AddMaterial(MapScene& Scene, const XMaterial_t& M)
     Out.Techset = M.TechsetName;
     Out.Constants = M.Constants;
     Out.SortKey = M.SortKey;
+    Out.MultipliesTarget = M.MultipliesTarget;
     if (LayeredWorldMaterial(Name)) Out.Colors = VertexColors::LayerWeights;
     for (const XImage_t& I : M.Images)
     {
@@ -136,6 +137,33 @@ void KeepTerrain(MapScene& Scene, std::map<std::string, uint64_t>& Models)
         for (const Texture& T : M.Textures) Images.insert(T.Image);
     }
     std::erase_if(Scene.Images, [&](const auto& I) { return !Images.count(I.first); });
+}
+
+void KeepEffects(MapScene& Scene, const std::string& Mode)
+{
+    const int Keep = Mode == "off" ? 0 : Mode == "scripted" ? 2 : 1;
+    std::erase_if(Scene.Lights, [&](const Light& L) { return L.Effect > Keep; });
+    if (Keep >= 2) return;
+    // a scripted effect's groups dropped, the other groups renumbered, then their placements and the models only they placed
+    std::vector<int> NewIndex(Scene.Groups.size(), -1);
+    std::vector<Group> Kept;
+    for (size_t I = 0; I < Scene.Groups.size(); I++)
+        if (Scene.Groups[I].Kind != "effect_scripted") NewIndex[I] = (int)Kept.size(), Kept.push_back(Scene.Groups[I]);
+    if (Kept.size() == Scene.Groups.size()) return;
+    for (Group& G : Kept) G.Parent = G.Parent >= 0 ? NewIndex[G.Parent] : -1;
+    std::set<std::string> Dropped, Used;
+    for (auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances, &Scene.SplinedInstances })
+    {
+        std::erase_if(*List, [&](const Instance& In) {
+            const bool Drop = In.Group >= 0 && NewIndex[In.Group] < 0;
+            (Drop ? Dropped : Used).insert(In.Model);
+            return Drop;
+        });
+        for (Instance& In : *List) In.Group = In.Group >= 0 ? NewIndex[In.Group] : -1;
+    }
+    Scene.Groups = std::move(Kept);
+    for (const std::string& M : Dropped)
+        if (!Used.count(M)) Scene.Models.erase(M);
 }
 
 FILE* DebugFile()
@@ -349,6 +377,13 @@ bool WorldBuilder::Triangle(const std::string& Material, uint32_t A, uint32_t B,
             if (Sf.Vertices.empty()) Sf.UvSets = 1 + N;
             Sf.MoreUvs.insert(Sf.MoreUvs.end(), Uvs, Uvs + (Sf.UvSets - 1) * 2);
         }
+        // layers 4 to 7's weights, on a surface of more than four (0 past its last)
+        if (MoreWeights && Sf.UvSets > 4)
+        {
+            uint8_t W[4] = { 0, 0, 0, 0 };
+            MoreWeights(In[K], W);
+            Sf.MoreWeights.insert(Sf.MoreWeights.end(), W, W + 4);
+        }
         // a game with lightmaps: every vertex's (-1 and 0, 0 without one), the first triangle
         // reading a buffer vertex naming its lightmap
         if (LightmapUv)
@@ -368,13 +403,13 @@ bool WorldBuilder::Triangle(const std::string& Material, uint32_t A, uint32_t B,
 
 void BuildWorld(MapScene& Scene, uint32_t BrushCount, uint32_t SurfaceCount, const std::function<std::pair<uint32_t, uint32_t>(uint32_t)>& Range,
                 const WorldBuilder::Fetch& Read, const std::function<void(uint32_t, WorldBuilder&)>& Surface, const WorldBuilder::FetchUvs& MoreUvs,
-                const WorldBuilder::FetchLightmapUv& LightmapUv)
+                const WorldBuilder::FetchLightmapUv& LightmapUv, const WorldBuilder::FetchWeights& MoreWeights)
 {
     for (uint32_t B = 0; B < BrushCount; B++)
     {
         const auto [First, End] = Range(B);
         if (End <= First || First >= SurfaceCount) continue;
-        WorldBuilder Mesh(B == 0 ? "world" : "brushmodel_" + std::to_string(B), Read, MoreUvs, LightmapUv);
+        WorldBuilder Mesh(B == 0 ? "world" : "brushmodel_" + std::to_string(B), Read, MoreUvs, LightmapUv, MoreWeights);
         for (uint32_t S = First; S < End && S < SurfaceCount; S++) Surface(S, Mesh);
         if (!Mesh.Triangles()) continue;
         Scene.Objects.push_back(Mesh.Take());
@@ -425,7 +460,9 @@ size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch
                                                        : ExportNaming::At<uint64_t>(Img, Sf + L.Material);
         auto Found = Names.find(MatAddress);
         if (Found == Names.end()) Found = Names.emplace(MatAddress, MaterialOf(MatAddress)).first;
-        const uint8_t Lightmap = L.Lightmap >= 0 ? ExportNaming::At<uint8_t>(Img, Sf + L.Lightmap) : L.NoLightmap;
+        const uint8_t Page = L.Lightmap >= 0 ? ExportNaming::At<uint8_t>(Img, Sf + L.Lightmap) : L.NoLightmap;
+        const bool Primary = L.PrimaryLight < 0 || ExportNaming::At<uint8_t>(Img, Sf + L.PrimaryLight) != 0;
+        const int Lightmap = Page == L.NoLightmap ? -1 : Page + (Primary ? 0 : Surface::NoPrimary);
         for (uint32_t T = 0; T < Tris; T++)
         {
             const uint32_t I = BaseIndex + T * 3;
@@ -434,7 +471,7 @@ size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch
                 const uint32_t Local = ExportNaming::At<uint16_t>(Img, L.Indices + (int64_t)(I + K) * 2);
                 return L.VertexBytes ? Base + Local * L.VertexBytes : Local + Base;
             };
-            if (!Mesh.Triangle(Found->second, Idx(0), Idx(1), Idx(2), Lightmap == L.NoLightmap ? -1 : (int)Lightmap)) Bad++;
+            if (!Mesh.Triangle(Found->second, Idx(0), Idx(1), Idx(2), Lightmap)) Bad++;
         }
     }, MoreUvs, L.LightmapUv);
     return Bad;

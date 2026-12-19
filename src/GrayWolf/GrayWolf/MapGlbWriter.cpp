@@ -76,6 +76,8 @@ namespace
                         S.Lightmaps.push_back(L);
                         S.LightmapUvs.insert(S.LightmapUvs.end(), Sf.LightmapUvs.begin() + I * 2, Sf.LightmapUvs.begin() + I * 2 + 2);
                         if (More) S.MoreUvs.insert(S.MoreUvs.end(), Sf.MoreUvs.begin() + I * More * 2, Sf.MoreUvs.begin() + (I + 1) * More * 2);
+                        if (Sf.MoreWeights.size() == Nv * 4)
+                            S.MoreWeights.insert(S.MoreWeights.end(), Sf.MoreWeights.begin() + I * 4, Sf.MoreWeights.begin() + I * 4 + 4);
                         if (Sf.Light.size() == Nv * 3) S.Light.insert(S.Light.end(), Sf.Light.begin() + I * 3, Sf.Light.begin() + I * 3 + 3);
                         if (Sf.Exposure.size() == Nv) S.Exposure.push_back(Sf.Exposure[I]);
                     }
@@ -104,6 +106,7 @@ namespace
             {
                 nlohmann::json J = { { "index", L.Index }, { "source", L.Source }, { "width", L.Width }, { "height", L.Height } };
                 for (const auto& [Page, File] : L.Files) J[Page] = RelativeTo(File, Dir);
+                if (L.TangentSlope && L.Files.count("direction")) J["direction_space"] = "tangent_slope";
                 Maps.push_back(J);
             }
             Extras["lightmaps"] = {
@@ -111,10 +114,16 @@ namespace
                 { "primitive", "extras.lightmap" },
                 { "pages", { { "ambient", "HDR colour, linear (the game's rgb / a)" },
                              { "highlight", "HDR colour, linear (the game's rgb / a)" },
-                             { "direction", "the dominant light's direction, world space (Z up): rgb * 2 - 1" } } },
-                { "diffuse", "ambient + highlight * saturate(dot(direction, normal))" },
+                             { "direction", "the dominant light's direction, world space (Z up): rgb * 2 - 1; a map's "
+                                            "direction_space \"tangent_slope\": a tangent-space slope d = rg * 4 - 2" } } },
+                { "diffuse", "ambient + highlight * saturate(dot(direction, normal)); tangent_slope (n the normal map's slope): "
+                             "ambient * (0.4 + 0.6 exp(-|n|^2)) + highlight * saturate(w (1 + dot(d, n))), "
+                             "w = (0.4 + 0.6 exp(-|d|^2)) (0.4 + 0.6 exp(-|n|^2))" },
                 { "shading", "colour = albedo (linear) * diffuse * exposure (the game's hdrControl0.x, not stored in the map)" },
                 { "maps", Maps } };
+            if (std::any_of(Scene.Lightmaps.begin(), Scene.Lightmaps.end(), [](const Lightmap& L) { return L.Files.count("primary") != 0; }))
+                Extras["lightmaps"]["pages"]["primary"] = "HDR colour, linear: the light the game's primary lights add at run time, "
+                                                         "added to diffuse; not over a primitive whose extras hold primary_light false";
         }
         if (!Scene.Probes.empty())
         {
@@ -122,6 +131,52 @@ namespace
             for (const ReflectionProbe& P : Scene.Probes)
                 Probes.push_back({ { "origin", { P.Origin[0], P.Origin[1], P.Origin[2] } }, { "image", P.Image }, { "file", FileOf(P.Image) } });
             Extras["reflection_probes"] = Probes;
+        }
+        if (Scene.Fog.Set)
+        {
+            const Fog& F = Scene.Fog;
+            Extras["fog"] = { { "start", F.Start }, { "half_distance", F.HalfDistance }, { "half_height", F.HalfHeight },
+                              { "base_height", F.BaseHeight }, { "color", { F.Color[0], F.Color[1], F.Color[2] } }, { "max_opacity", F.Opacity },
+                              { "units", "game units, the scene's own (before the root's scale)" },
+                              { "opacity", "max_opacity * (1 - 2^-(max(0, distance - start) / half_distance * mean density)), the density "
+                                           "2^-((height - base_height) / half_height) along the view ray; color as the game's script gives it (gamma)" } };
+            if (F.Linear)
+                Extras["fog"]["linear"] = { { "color", std::vector<float>(F.LinearColor, F.LinearColor + 3) },
+                                            { "sun_color", std::vector<float>(F.SunColor, F.SunColor + 3) },
+                                            { "sun_dir", std::vector<float>(F.SunDir, F.SunDir + 3) }, { "sun_cos", { F.SunCos[0], F.SunCos[1] } },
+                                            { "formula", "the game's own, in linear light (in place of opacity and color above): opacity = max_opacity * "
+                                                         "(1 - min(1, 2^(start / half_distance - ln 2 * distance / half_distance * mean density))), "
+                                                         "colour = lerp(color, sun_color, sat((view . sun_dir - sun_cos[1]) / (sun_cos[0] - sun_cos[1]))), "
+                                                         "equal sun_cos: color; the sky is fogged too, at an infinite distance, without max_opacity" } };
+        }
+        if (!Scene.Vision.Dvars.empty())
+        {
+            Extras["vision"] = { { "name", Scene.Vision.Name }, { "dvars", Scene.Vision.Dvars } };
+            if (const auto& P = Scene.Vision.Film; P.Set)
+            {
+                auto& J = Extras["vision"]["post"];
+                if (P.Tone)
+                    J["tone"] = { { "curve", std::vector<float>(P.Curve, P.Curve + 6) }, { "white", P.White }, { "scale", P.Scale },
+                                  { "formula", "y = sat(white * h(scale * x)), h(v) = (v(Av+CB)+DE)/(v(Av+B)+DF) - E/F, x linear" } };
+                nlohmann::json Rows = nlohmann::json::array();
+                for (const auto& Z : P.Rows)
+                {
+                    nlohmann::json R = nlohmann::json::array();
+                    for (const auto& K : Z) R.push_back(std::vector<float>(K, K + 4));
+                    Rows.push_back(R);
+                }
+                J["film"] = { { "rows", Rows }, { "bleach", std::vector<float>(P.Bleach, P.Bleach + 3) },
+                              { "zones", std::vector<float>(P.Zones, P.Zones + 4) }, { "luma", std::vector<float>(P.Luma, P.Luma + 3) },
+                              { "formula", "on display y: l = luma.y, c = lerp(y, 1 - l, bleach[z]), zone z = sat(rows[z][k].(c, 1)), "
+                                           "out = lerp(lerp(dark, mid, sat(l zones[0] + zones[1])), light, sat(l zones[2] + zones[3]))" } };
+                if (P.Bloom)
+                    J["bloom"] = { { "input", P.Input }, { "break", std::vector<float>(P.Break, P.Break + 3) },
+                                   { "lo_power", std::vector<float>(P.LoPower, P.LoPower + 3) }, { "hi_power", std::vector<float>(P.HiPower, P.HiPower + 3) },
+                                   { "gain", std::vector<float>(P.Gain, P.Gain + 3) }, { "sigma", P.Sigma }, { "pre_sigma", P.PreSigma },
+                                   { "formula", "added to the tone's x (scale * linear): v = sat(blur_pre(x) input), r = break sat(v / break)^lo_power + "
+                                                "(1 - break) sat((v - break) / (1 - break))^hi_power, x += gain blur(r); blurs Gaussian, sigma "
+                                                "a fraction of the frame's height" } };
+            }
         }
         return Extras.empty() ? std::string() : Extras.dump();
     }
@@ -277,12 +332,16 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
             const Surface& S = Piece(K);
             const Part& P = Parts[K];
             const bool More = S.UvSets > 1 && S.MoreUvs.size() == S.Vertices.size() * (S.UvSets - 1) * 2;
-            const int Lightmap = S.Lightmaps.empty() ? -1 : S.Lightmaps.front();
+            const int Page = S.Lightmaps.empty() ? -1 : S.Lightmaps.front();
+            const bool Primary = Page < Surface::NoPrimary;
+            const int Lightmap = Primary ? Page : Page - Surface::NoPrimary;
             const bool Lit = Lightmap >= 0 && S.LightmapUvs.size() == S.Vertices.size() * 2;
             Stats.LightmappedSurfaces += Lit;
             Refs.push_back({ &P.V, &P.I, P.Material, More ? &S.MoreUvs : nullptr, More ? S.UvSets - 1 : 0,
                              P.Weights.empty() ? nullptr : &P.Weights, Lit ? &S.LightmapUvs : nullptr, Lit ? Lightmap : -1,
                              S.Light.empty() ? nullptr : &S.Light, S.Exposure.empty() ? nullptr : &S.Exposure });
+            if (!P.Weights.empty() && S.MoreWeights.size() == S.Vertices.size() * 4) Refs.back().layerWeights1 = &S.MoreWeights;
+            Refs.back().primaryLight = !Lit || Primary;
         }
         return W.AddMesh(MeshName, Refs);
     };
@@ -403,7 +462,12 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
         const Light& L = Scene.Lights[I];
         float Br = std::max(L.Color[0], std::max(L.Color[1], L.Color[2]));
         const float Inv = Br > 1e-4f ? 1.0f / Br : 1.0f;
-        const float R = L.Color[0] * Inv, G = L.Color[1] * Inv, B = L.Color[2] * Inv;
+        // the hue linear, as glTF wants it: a gamma-space game's (MapScene::GammaLights) made linear from sRGB
+        const auto Hue = [&](float C) {
+            C *= Inv;
+            return Scene.GammaLights ? (C <= 0.04045f ? C / 12.92f : std::pow((C + 0.055f) / 1.055f, 2.4f)) : C;
+        };
+        const float R = Hue(L.Color[0]), G = Hue(L.Color[1]), B = Hue(L.Color[2]);
         const std::string Name = "light_" + std::to_string(I);
         const float Ident[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         const float Shines[3] = { -L.Dir[0], -L.Dir[1], -L.Dir[2] };   // Light::Dir: toward the light
@@ -417,6 +481,17 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
                 : W.AddLightNode(Name, GltfSceneWriter::LightType::Point, R, G, B, Br * 2000.0f, L.Radius * S,
                                  GltfSceneWriter::MatrixFromAxis(Ident, L.Origin, 1.0f));
         if (L.Shadows >= 0) W.SetLightShadows(Node, L.Shadows != 0);
+        // an effect's light (map_effects): its colour as the game adds it over the baked light, linear,
+        // and its radius in game units (the import script adds it to the lightmap's light, as the game's
+        // omni light pass: colour x (1 - d^2/r^2)^2 x n.l)
+        if (L.Effect) W.SetLightFloats(Node, "effect", { L.Color[0], L.Color[1], L.Color[2], L.Radius, (float)L.Effect });
+        // Black Ops II's distance fade, in game units as <map>_lights.json gives it (the import
+        // script draws it in Cycles' light nodes: game_falloff)
+        if (L.HasFalloff && L.Kind != Light::Type::Sun)
+        {
+            W.SetLightFloats(Node, "falloff", { L.Falloff[0], L.Falloff[1], L.Falloff[2], L.Falloff[3] });
+            W.SetLightFloats(Node, "d_attenuation", { L.Attenuation });
+        }
         Stats.Lights++;
     }
     Stats.MissingTextures = Missing.size();

@@ -86,6 +86,24 @@ writes them as `_LAYER_WEIGHTS` (and a white `COLOR_0`); Blender's `LayerWeights
 (`"uv_set": k`) and its weight (`"weight": "g"`, `"b"` or `"a"`). The Blender import script draws
 each layer on its UV map over the layers below by its weight.
 
+A composite of more than four layers (Modern Warfare 2019 up to 5, Vanguard up to 7) has a second
+colour per vertex: R, G, B, A the weights of its fifth to eighth layers. The `.glb` writes it as
+`_LAYER_WEIGHTS_1`, Blender as the `LayerWeights1` attribute, the `.materials.json` as `"weight":
+"r1"` to `"a1"`. (Before, those surfaces' weights were read with the wrong spacing: on MW2019's
+mp_shipment 208 of their 576 vertices had wrong weights, on Vanguard's mp_shipment_s4 510 of 1 200.)
+
+Black Ops' composites (`*302n_132n_15n(<base>_<layer>_<layer>)`) carry the same UV sets and
+weights; their technique set names how each layer covers the ones below (`l_sm_r0c0n0s0x0_b1c1n1s1_b2c2n2s2x2`:
+a token `<op><k>` per layer). Read off Kino der Toten's layered shaders, with c and a the layer's
+colour map and its alpha on its UV set and w its weight, before the colour's gamma: `b` blends
+`lerp(below, c, a w)`, `m` multiplies `below x lerp(1, c, w)`, `t` draws c where `a w >= 0.5`, `a`
+adds `c a w`. The `.materials.json` gives each such layer `"blend"` (`alpha`, `multiply`, `test`,
+`add`), and Blender draws them so: Kino's hall floor gets its paper litter back (a `b` layer of 67
+floor composites), its walls their grime and blood. A layer's normal and specular maps
+(`"normal"`, `"specular"` in the layer) cover the base's by the same amount as its colour (the game
+blends the texels, or picks them, the same way), so the litter has its own bumps and gloss in
+Blender; the preview draws their base layer only.
+
 How this was read, and what is left out:
 
 - Modern Warfare III, from its shaders (`techsets_mp_jup_shipment_iw9`): an n-layer composite's
@@ -99,18 +117,27 @@ How this was read, and what is left out:
   176, MWII 80, MWIII 79, Vanguard 192, Black Ops 6 135, Black Ops 7 104, Modern Warfare 4's
   mp_rew_escape 150), its colour maps in the slots of layers 0 to n-1 (MW2019's
   `12n_22n_22n_13n_13n`: cement, dirt, dirt, puddle, puddle), and a vertex colour whose G, B, A
-  vary on its second to fourth layers and are 0 past its last. For MW2019, MWII, Vanguard and
-  Modern Warfare 4 that data is the evidence: their shaders were not read.
-- Composites in a `tw` folder (`tw/*28n_24n`) read no vertex colour (Modern Warfare III's and Black
-  Ops 6's shaders; their vertex colours are all white): their blend comes from the layers' maps,
-  not read. Blender draws their first layer only.
-- A composite is told by its name. One whose name the game does not ship (`xmaterial_<hash>`: a
-  few per map, but 2 108 on Modern Warfare 4's mp_rew_escape) keeps its UV sets and weights in the
-  `.glb`, but its `.materials.json` has no `layers`: Blender draws its first layer.
-- The game sharpens each weight by a height term (the layer's reveal map); Blender blends by the
-  weight alone. Layers past the fourth (MW2019 up to 5, Vanguard up to 7) have a UV set but no
-  weight channel known: Blender leaves them out. Vanguard's R also varies on composites; what it
-  holds is not established.
+  vary on its second to fourth layers and are 0 past its last. For MW2019, MWII and Vanguard
+  that data is the evidence: their shaders were not read. Modern Warfare 4's composite shaders
+  (`techsets_mp_rew_escape`) loop over the layers as Black Ops 7's: a two-layer one reads
+  `COLOR.xy`, a three-layer one `.xyz` (1 931 of the map's composites).
+- Composites in a `tw` folder (`tw/*28n_24n`) read no vertex colour (Modern Warfare III's, Black
+  Ops 6's and Modern Warfare 4's shaders; their vertex colours are all white): each upper layer
+  shows where its own mask map says (Modern Warfare 4's shader). Which of the material's maps is
+  that mask is not established, so Blender draws their first layer only.
+- A composite is told by its name. The map compiler makes these names, one set per map, and the
+  name lists GrayWolf reads only hold the ones someone found. A composite still named by its hash
+  (`xmaterial_<hash>`) keeps its UV sets and weights in the `.glb`, but its `.materials.json` has
+  no `layers`, and Blender draws its first layer. Modern Warfare 4's were found back from their
+  hashes on every map (67 959 names; on mp_rew_escape all 2 108 that were hashed) and ship in the
+  hash name packages: once they are installed, escape's composites with layers go from 148 to
+  2 192.
+- The game sharpens each weight by the layer's reveal map (a height map): with w the vertex
+  weight, r the reveal map and a, b two numbers of the material, it draws the layer by
+  `saturate((r - lo) / (hi - lo))`, where `lo = saturate(1 - w - a w^b)` and
+  `hi = saturate(1 - w + a (1 - w)^b)` (Modern Warfare III's and Modern Warfare 4's shaders). Where
+  the material keeps a, b and its reveal map is not established, so Blender blends by the weight
+  alone. Vanguard's R varies on composites of up to four layers; what it holds is not established.
 
 ## Sky
 
@@ -123,7 +150,7 @@ points (when the artists put it there).
 | Game | The sky image | Made from |
 |---|---|---|
 | CoD4, World at War, MW2, MW3, Ghosts, Advanced Warfare, Infinite Warfare, MW Remastered | a cube map (GfxWorld's sky) | its six faces, turned by worldspawn's `skyrotation` when it has one; an 8-bit cube read as sRGB, a BC6H one kept HDR. World at War's sky model (domes and cloud layers drawn over the cube) stays visible |
-| Black Ops, Black Ops II | a cube shown by the sky box model (`mc_sky_cubemap_hdr`, `mc_skycubemaphdr`) | its six faces, turned by the material's `skyBoxRotation` and read upside down when its size (w) is negative, as the shader does (a cube holding two skies); decoded as it does: Black Ops squares the texels, Black Ops II takes `rgb / a` times `skyColorParm.y` (HDR); the box model is hidden in Blender (`SKY_HIDES_MODEL`) |
+| Black Ops, Black Ops II | a cube shown by the sky box model (`mc_sky_cubemap_hdr`, `mc_skycubemaphdr`) | its six faces, turned by the material's `skyBoxRotation` and read upside down when its size (w) is negative, as the shader does (a cube holding two skies); decoded as it does: Black Ops squares the texels, times the material's `cloudsHeights.z`, worldspawn's `sky_intensity_factor0` (a level view) and the colour temperature its art script sets (`r_skyColorTemp`), Black Ops II takes `rgb / a` times `skyColorParm.y` (HDR); the box model is hidden in Blender (`SKY_HIDES_MODEL`) |
 | WWII | a 2D image of the sky's dome (`sky_c`) | projected back from the dome as the shader reads it (the rim 5° below the horizon, mirrored under it) |
 
 The panorama is made from the image's pixels whatever `--image-format` says (a PNG of a cube
@@ -137,7 +164,8 @@ when the painted sun is not where the map's light comes from, or the sky is over
 
 ## Baked lighting (Black Ops II)
 
-Black Ops II lights its world surfaces with baked lightmaps. A map export keeps them as data:
+Black Ops II (and Black Ops, below) lights its world surfaces with baked lightmaps. A map export
+keeps them as data:
 
 - each world surface's **lightmap UV** is the custom attribute `_LIGHTMAP_UV` (glTF `TEXCOORD_1`..
   stay the material layers' UVs) and its lightmap's number is the primitive's `extras.lightmap`
@@ -153,20 +181,56 @@ Black Ops II lights its world surfaces with baked lightmaps. A map export keeps 
   (game space) and its cube image. With `--image-format dds` a probe is a cube DDS (six faces,
   all mips: `*reflection_probe<N>`, BC3, HDR as `rgb / a`); PNG and TGA hold its first face only.
 
+**Black Ops** keeps its lightmaps differently (chroma pages and luminances), and GrayWolf decodes
+them as its world shaders do into the same three pages: `ambient` and `highlight` (linear HDR) and
+`direction`, here a slope in the surface's tangent space (`d = rg * 4 - 2`, the normal map's own
+space), marked `"direction_space": "tangent_slope"` in `extras.lightmaps`. Its diffuse light is
+`ambient * (0.4 + 0.6 e^-|n|²) + highlight * saturate(w (1 + d·n))`, with `n` the normal map's
+slope and `w = (0.4 + 0.6 e^-|d|²)(0.4 + 0.6 e^-|n|²)`.
+
+Black Ops also draws, at run time, one **primary light** over each lightmapped surface (the map's
+spot and omni lamps: Kino's teal and warm hall lights), masked by the shadow it baked into the
+lightmap. A Black Ops export bakes that light per lightmap texel, as the game's shaders compute it
+(falloff, cone, attenuation, the vertex normal), into a fourth page,
+`<map>_lightmap<N>_primary.hdr` (linear HDR, `"primary"` in `extras.lightmaps`), which the
+import script adds to the lightmap's light. The sun is one of them, drawn over the surfaces it
+lights: its colour and strength are the map's (`r_lightTweakSunLight` when the art script sets it),
+its shadow the one baked in the lightmap, which the game itself uses beyond its near shadow map (the
+shadow map's finer edges near the camera are not drawn). Many surfaces name no primary light: their
+primitives' extras hold `"primary_light": false` (Blender: the `graywolf_no_primary` attribute) and the
+page is not added to them, as its texels are shared with their neighbours'.
+
 The Blender import script adds a **Lightmap** UV map and a `graywolf_lightmap` attribute (the
 lightmap's number + 1, 0 for none) to the world objects, and lights the world's materials by them:
-a node group **GrayWolf Lightmap** decodes the pages as above, and each material emits its base
-colour times that light (`LIGHTMAP_EXPOSURE`, default 1, sets the emission strength). It is an
-approximation of the game's shader (no specular from the probes). `BAKED_LIGHT = False` at the top
+a node group **GrayWolf Lightmap** decodes the pages as above, with each material's normal map (its
+inputs **Normal** and **Slope**: the lightmapped light follows the bumps, as in the game), and each
+material emits its base colour times that light (`LIGHTMAP_EXPOSURE`, default 1, sets the emission
+strength). It is an approximation of the game's shader (no specular from the probes). See
+[Render settings](#render-settings) for what else lights the map. `BAKED_LIGHT = False` at the top
 of `<map>_import.py` (or `blender -P <map>_import.py -- --baked-light off`) keeps the data without
 wiring it; the same switch covers Black Ops III's baked light. Cast and Radiant exports do not
 carry the lightmaps. Black Ops III has no lightmaps (its world is lit by probe volumes), nor do the
-other games yet.
+other games yet. The lightmaps light the world only: the props (models placed by the map) are lit
+in the game by its **light grid**, which a Black Ops export reads too (below).
+
+**Black Ops' light grid.** A point every 32 inches across and 64 up, each with 56 packed light
+samples (the lightmaps' colour encoding). The export takes the mean of each point's samples, gives
+each placed model the grid's light at its origin (trilinear between the eight points around it) as
+its `extras.baked_light_cube`, with the sun's light on the faces turned to it where the grid's
+points see it, the samples scaled as the map's art script asks (`r_lightGridIntensity`,
+`r_lightGridContrast`), and names the source in the scene's
+`extras.baked_light` (`"models_only": true`: the world keeps its lightmaps). The import script makes
+a prop's material emit its base colour times that light (node group **GrayWolf baked light**), as
+the game lights its models; a material the world shares adds it to its lightmap's light. Kino's
+seats and rubble were black or lit by the sky stand-in; they are now the dim grey they are in the
+game. An earlier export read the lightmaps' 16-bit luminances by their high byte only: the ambient
+was a quarter too dark and half the highlight texels were 0 (fixed).
 
 The lightmaps hold the sky's light and the other baked lights, not the sun's: the game draws the
 sun as a primary light at run time, with its shadows (on mp_nuketown_2020 the lightmaps' dominant
-directions are blue sky light, not the sun's direction). The sun is the map's sun primary light,
-which the import script turns into a **sun** lamp: see [The sun](#the-sun).
+directions are blue sky light, not the sun's direction). On Black Ops II the sun is the map's sun
+primary light, which the import script turns into a **sun** lamp: see [The sun](#the-sun). On Black
+Ops it is in the primary page and in the light grid's light (above), and needs no lamp.
 
 The report counts `map_lightmaps`, `map_lightmap_pages` and `map_lightmapped_surfaces`.
 
@@ -341,6 +405,123 @@ balance the two with `SUN_STRENGTH` and `BAKED_LIGHT_SCALE` / `LIGHTMAP_EXPOSURE
 - Black Ops 4, Call of Duty and Call of Duty 2 give theirs as well; the other games' sun stays one
   of the `lights` (hidden in the viewport).
 
+## Render settings
+
+The import script sets Blender's render settings once, for the look of the game with no manual
+tweak; the Render, World and Color Management panels change them after. Its summary line
+(`GrayWolf: look: ...` in the console) says what it chose.
+
+- **The sky lights less when the lightmaps are wired** (Black Ops, Black Ops II). The lightmaps
+  already hold the sky's light; lit a second time by the world, the map looked washed out and flat,
+  with a grey sheen on every surface (on Kino, 40% of the image). The camera still sees the sky. The
+  world has two outputs, one per engine:
+  - **EEVEE**: the world lights at 0.25 of its strength (the props, which the lightmaps leave
+    unlit, would be black without it; the lightmapped surfaces take none of it, see below);
+  - **Cycles**: the world lights nothing, but Cycles' reflections still see it.
+
+  `WORLD_LIGHT` sets it: one number, or `(EEVEE, Cycles)`; `1` gives the old look. On the command
+  line: `-- --world-light 0.25,0`. Black Ops III keeps its world as it was (without it, zm_theater's
+  interior went from a quarter to more than half near-black), and so do maps without baked light.
+- **Cycles: the lightmapped surfaces light the props.** Their emission lights the props and the
+  surfaces without a lightmap, and nothing else (light linking: the collection **GrayWolf baked
+  light receivers**), which stands in for the game's light grid. On Black Ops III, whose surfaces
+  and props are all lit already, the baked emission lights nothing. `LIGHTMAP_LIGHTS_PROPS = False`
+  turns it off. EEVEE cannot light from emissive surfaces this way.
+- **Cycles' sampling** is set for a map: light tree on (many lights and emissive triangles), 256
+  samples with adaptive sampling (noise threshold 0.02), denoising in the render and the viewport.
+  The render engine stays EEVEE; switching to Cycles uses these settings.
+- **EEVEE's shadows**: the largest shadow pool Blender offers (Blender 5.2: 2 GB), and coarser shadow
+  maps past 64 shadowed lights (resolution scale 0.5; 0.25 past 256), so "Shadow buffer full" does
+  not appear (it did on Kino, 85 shadowed lights, and mp_nuketown_2020; none on zm_theater's 609).
+- **A lightmapped surface is lit by its lightmap alone** (`LIGHTMAP_ONLY`, default `True`): its
+  diffuse colour is black where `graywolf_lightmap` is set, so Blender's lamps and the world light
+  the props and the surfaces without a lightmap only. The game's lightmaps already hold its static
+  lamps and sky; lit again, Kino's walls were 17% brighter. Its emission (colour x lightmap) and
+  specular are unchanged.
+- **Exposure** (`EXPOSURE_EV`, Color Management > Exposure): with lightmaps, half a metering of
+  their median light, `0.5 * log2(1 / median)` within -2 and 0 EV: a bright map is darkened
+  (mp_nuked -0.3, mp_nuketown_2020 -0.5), a dark one is left dark (Kino 0: the game's world shader
+  writes `sqrt(colour² x light)`, which AgX or Standard at 0 EV already show; +1 EV made its
+  theatre a lit hall). Black Ops III's light is already exposed by the script's `EXPOSURE`; other
+  maps get 0. On the command line: `-- --exposure-ev 0.5`.
+- **Look** (`VIEW_LOOK`, Color Management > Look): with lightmaps, **AgX - Punchy**, for the
+  contrast of the games' own tone curve (Black Ops' visions set an S-curve, `r_sCurve*`); other
+  maps keep the scene's look. On the command line: `-- --view-look None`.
+- **Fog** (`FOG`, Black Ops): the map's height fog, as its art script sets it
+  (`maps/createart/<map>_art.gsc`, `maps/mp/createart/` for a multiplayer map: `setVolFog`'s start
+  distance, half distance, half height, base height, colour and its scale, the sun's fog colour,
+  direction and angles, opacity), is carried in the `.glb`
+  (the scene's `extras.fog`) and drawn on every material as the game's shaders do (`extras.fog.linear`):
+  each surface mixed, in linear light, toward the fog colour times its `fog_scale`, itself drawn
+  toward the sun's fog colour as the view nears the sun, by `max_opacity (1 - min(1, 2^(start / half
+  distance - ln 2 d / half distance x density)))`, the density halving every half height above the
+  base, averaged along the view ray (node group **GrayWolf Fog**). The sky is fogged too, whole at the
+  horizon and thinner overhead (the eye taken at the fog's base height). `FOG_SCALE` (default 1)
+  scales the fog colour. `FOG = False` (or
+  `-- --fog off`) leaves it out. Kino's fog is the one its script sets at load; the scripts change it
+  later (dog rounds).
+- **Unlit materials glow** (Black Ops): a material whose technique set is unlit (lamp glass, screens,
+  monitors, blinking lights: `mc_unlit_replace`, `mc_sw4_3d_animated_unlit`, `*unlitdecalblend_add`;
+  not the multiply decals) draws its colour as it is in the game; the materials sidecar gives it as
+  its emission (28 materials on Kino). An effect's material (`effect`, `effect_add`: not lit ones)
+  glows the same way.
+- **Multiply decals** (any game whose material blends by multiplying: Black Ops'
+  `unlitdecalblend_multiply`, dirt, a truck's lettering) darken what lies under them by their
+  colour and take no light: a Transparent BSDF of their colour, clear where their alpha cuts them
+  out, and no fog of their own. Drawn lit, mp_nuked's truck lettering turned black once the world
+  light stopped lighting the props.
+- **Effect lights** (`EFFECT_LIGHTS`, Black Ops, the export's `--map-effects`): see
+  [Effects](#effects-black-ops).
+- **Vision set** (`VISION`, Black Ops, Blender 5.0 or later): a map's vision
+  file (`vision/<name>.vision`, the name its art script's `VisionSetNaked` gives, else the map's) is
+  read from its zone, else from the game's `code_post_gfx` (the first maps': mp_nuked, mp_crisis,
+  mp_havoc...), else `vision/default.vision`, as the game does (mp_cairo, mp_stadium name a set no
+  zone holds). The sets a script swaps in play (zombie_cosmodrome's, when the power comes on) are not
+  followed. The `.glb` carries its dvars and the post the game
+  makes of them (`extras.vision.post`, read off Black Ops' executable and its `code_post_gfx`
+  shaders), and the script draws that post in the compositor (node group **GrayWolf vision**), with
+  the **Standard** view at 0 EV: the tone curve on the scene's light, `y = white x h(x)`,
+  `x = exposure x L` (`r_sCurve*`, Hable's form, white point 8; the exposure the map's own,
+  GfxWorld's: Kino 1.234), with the game's bloom added to `x` first (`r_bloom*`: the frame blurred,
+  remapped per channel by `r_bloomCurve*`, blurred by `r_bloomBlurRadius` and scaled by
+  `r_bloomColorScale`; Kino's curve lifts the blue of its dark frame most, which is where the game's
+  blue cast comes from; a vision without `r_bloomColorScale` has none), then the film the game bakes in its colour LUT:
+  for its dark, mid and light zones a colour matrix (colour temperature by a Bradford adaptation
+  from 6500 K, hue, saturation, tint and contrast: `r_filmColorTemp`, `r_filmHue`,
+  `r_filmSaturation`, `r_film*Tint`, `r_filmContrast`, `r_filmBleach`), blended by luminance between
+  `r_filmMidStart` and `r_filmMidEnd` with their feathers. The game runs the curve and the film on
+  every map, also those whose file leaves out `r_sCurveEnable` and `r_filmEnable`. The bloom's streaks and tint, and the
+  exposure volumes some rooms set, are left out; its blur sizes assume a 1080-line frame. Older Blenders skip it with a message.
+  `VISION = False` (or `-- --vision off`) leaves it out.
+- **Anisotropic filtering**: a user preference (Edit > Preferences > Viewport > Texture >
+  Anisotropic Filtering) that EEVEE's renders use, 2x by default: floors and walls seen at a grazing
+  angle blur. Set it to **16x**. The script sets it only for a command-line render (`blender -b`,
+  not saved), and prints this hint in Blender's window; `ANISOTROPIC = True` sets it for the
+  session there too (not saved), `False` never.
+
+## Effects (Black Ops)
+
+Much of a Black Ops map's light comes from its effects, not its lights: Kino's projector screen and
+beam, its teleporters, its lamps' halos. `--map-effects` (Load Game panel: **Map effects**) exports
+them:
+
+- **on** (default): each effect its createfx script places (`clientscripts/createfx/<map>_fx.csc`,
+  the effect each id loads read from `clientscripts/<map>_fx.csc`) gives its light elements (omni
+  lights: colour, radius) as point lights. An effect with no light but a lamp's glow (a looping
+  sprite of a `gfx_fxt_light_*` material) gives its brightest glow as a point light, a stand-in:
+  the game lights nothing there, its glow is a sprite. Kino: 12 lights, 23 glows.
+- **scripted**: also what the level's client script plays later, in the state an in-game player
+  sees: on Kino, once the screen is in place (`sip`), the projector's beam light and its screen, a
+  quad of the effect's sprite (its first film frame) in the group **effects (scripted: sip)**.
+- **off**: none.
+
+The lights are `.glb` lights like the map's own (below), with `extras.effect` (their linear colour,
+radius in inches, 1 placed or 2 scripted) and `"effect"` in `<map>_lights.json`. The game draws them
+live over its lightmaps, so the import script adds them to the baked light as its omni light pass
+does: `colour x (1 - min(1, d²/r²))² x saturate(n·l)` (node group **GrayWolf effect lights**, on the
+world's and the props' materials), and hides their lamps in render (collection **effect lights**,
+under **lights**). `EFFECT_LIGHTS = False` at the top of `<map>_import.py` renders the lamps instead.
+
 ## Lights
 
 A map's primary lights (its sun, spots and omni lights, as the game keeps them) go to every
@@ -350,26 +531,40 @@ destination:
   `range` is in metres (the game's radius × 0.0254: a node's scale does not apply to it) and the
   intensity is not scaled either (candela, lux for the sun: the colour's brightest channel, times
   2000 for a spot or omni and 4 for the sun, a rough match that CoD's non-physical lights leave to
-  tune). A spot keeps its inner cone (`innerConeAngle`, the angle the light starts to fade at) where
-  the game has one, and `extras.shadows` says whether the game lets the light cast shadows, where
-  it is read. A spot shines away from what holds it: the games keep a light's direction toward the
-  light (the sun's toward the sun; Black Ops 4 the other way), and the `.glb` turns it around
+  tune). The colour is the hue, linear; CoD4 and World at War keep their light colours in gamma
+  space (see the Radiant `.map` below), so their hue is made linear from sRGB first. A spot keeps
+  its inner cone (`innerConeAngle`, the angle the light starts to fade at) where the game has one,
+  `extras.shadows` says whether the game lets the light cast shadows, where it is read, and Black
+  Ops II's lights carry their distance fade as `extras.falloff` and `extras.d_attenuation` (game
+  units, as in `<map>_lights.json` below). A spot shines away from what holds it: the games keep
+  a light's direction toward the light (the sun's toward the sun; Black Ops 4 the other way), and
+  the `.glb` turns it around
   (earlier exports aimed the spots of every game but Black Ops 4 backwards).
 - **Blender** (`<map>_import.py`): a spot's size is twice the outer cone's half angle and its blend
   `1 − inner / outer` (as Blender's glTF importer reads the two cones; a game without an inner
   cone gives 1, a fade over the whole cone); the range is the lamp's custom distance, in metres; a
-  light the game casts no shadow from gets **Shadow** off.
+  light the game casts no shadow from gets **Shadow** off. A Black Ops II spot or omni light fades
+  as the game's shaders fade it, in **Cycles**: its light nodes (node group **GrayWolf Light
+  Falloff**) apply the game's fade in and fade out along the spot's axis (an omni light's distance)
+  and its `d_attenuation / d²` term, in place of Blender's inverse-square falloff, so that within
+  its reach a light gives what the plain lamp gives at 1 m. That part is the game's formula (a
+  test render matches it to the pixel); the spot's cone is still Blender's round cone and blend,
+  where the game's is a soft-edged superellipse that the export does not carry. EEVEE ignores a
+  light's nodes and shows the plain lamp. `GAME_FALLOFF = False` at the top of `<map>_import.py`
+  keeps the plain lamps in Cycles too.
 - **`<map>_lights.json`** (format `graywolf-lights`), beside the `.glb` with every export, for the
   Cast scene (Cast has no light node) and other tools: per light its `name` (the `.glb` node),
-  `type` (`sun`, `spot`, `point`), `origin`, `direction` (toward the light), `color` (linear, as
-  the game keeps it: its brightness is the intensity) and `radius`, all in game units (inches, Z
+  `type` (`sun`, `spot`, `point`), `origin`, `direction` (toward the light), `color` (as the game
+  keeps it: its brightness is the intensity; linear, but gamma space for CoD4 and World at War,
+  whose file says `"color_space": "gamma"`) and `radius`, all in game units (inches, Z
   up); a spot's `cos_half_fov_outer` and `outer_half_angle` (degrees), and its
   `cos_half_fov_inner` and `inner_half_angle` where the game has an inner cone; `shadows` and the
   light's definition (`def`, such as `white_light` or `ies_6`) where read; Black Ops II's spots and
-  omni lights also give the game's distance fade as it keeps it, `d_attenuation` (the radius
-  squared on every light seen) and `falloff` (four distances in inches: where the light starts, its
-  radius, where its fade in ends and where its fade out starts, as Black Ops' renderer reads them),
-  which no Blender lamp setting matches. The report counts `map_lights_json` and `map_lights_inner_cone`.
+  omni lights also give the game's distance fade as it keeps it, `d_attenuation` (in square
+  inches: twice the radius, squared, on almost every light seen) and `falloff` (four distances in
+  inches, its Radiant's `cut_on`, `radius`, `near_edge` and `far_edge`: the light starts at the
+  first and fades in until the third, fades out from the fourth to the second), which the Blender
+  script draws in Cycles (above). The report counts `map_lights_json` and `map_lights_inner_cone`.
 - **Radiant `.map`**: a `light` entity per spot and omni light, in Black Ops III Radiant's keys
   (`PRIMARY_TYPE` `PRIMARY_SPOT` / `PRIMARY_OMNI`, `origin`, `angles`, `_color`, `stops`, `radius`,
   `fov_outer`, `fov_inner`, `PRIMARY_NOSHADOWMAP`, the four `lightingstate` on), measured against
@@ -377,11 +572,17 @@ destination:
   2^`stops`, `fov_outer` the full cone in degrees, and the light's direction the entity's up axis
   (a spot shines down its −Z). Exported again, mp_sector's 254 lights give back the prefab's types,
   cones, directions, colours and shadow flags. Another game's light is written the same way
-  (`stops` the log2 of its colour's brightest channel): Black Ops keeps its colour as its Radiant's
-  linear `_color` times `intensity` (Kino der Toten's 36 scripted lights), so its lights carry over
-  as the game keeps them; World at War keeps `_color` times `intensity` unconverted (its lighting
-  predates the linear one), and how the other games' scales compare to Black Ops III's is not
-  known: tune their brightness. A light the map's own entities already
+  (`stops` the log2 of its colour's brightest channel). Where a game's own scripted lights show
+  how its Radiant's keys become the game's colour, the keys carry over: Black Ops and Black Ops II
+  keep `_color` made linear times `intensity` (Kino der Toten's 36 scripted lights, Haiti's 17 and
+  Karma's 5), so `stops` is the log2 of their `intensity` and `_color` the same; CoD4 and World at
+  War keep `_color` (its brightest channel 1) times `intensity` unconverted, in gamma space (102 of
+  102 lights on four CoD4 maps, 173 of 173 on four World at War maps; their lighting predates the
+  linear one), so their `_color` is written as the game keeps it (earlier exports sRGB-encoded it:
+  World at War's `1 0.502 0` became `1 0.735 0`) and `stops` is again the log2 of `intensity`.
+  Whether two games' renderers light the same value alike is not known, and the other games
+  (MW2, MW3 and the later ones) keep no light entity to measure their keys by: tune their
+  brightness. A light the map's own entities already
   hold (Black Ops' scripted lights) is not written twice; the sun is left out. The report counts
   `map_radiant_lights`.
 
@@ -400,6 +601,15 @@ Black Ops and Black Ops II's inner cone is the engine's own (1 − cos inner = 0
 outer) on every light), not the `fov_inner` their scripted lights' entities name. Kino der Toten
 (`zombie_theater`) has 89 lights: its sun, 76 spots and 12 omni lights (slot 0 of the game's 90 is
 empty).
+
+## Black Ops: water, snow and surfaces never drawn
+
+- The surfaces the game never draws in the scene (shadow casters, tool textures, the foliage's shadow
+  cards) are left out of the map.
+- **Water** (seas, pools, rivers, falls) is described in the `.materials.json` as `"water"`: its colour,
+  its reflection (`f0`), its opacity and how its waves repeat. Blender draws it with them. The fade by
+  depth and the refraction of the game are not drawn.
+- **Snow on props** (Call of the Dead) is `"top_cover"`: a second colour on the faces that look up.
 
 ## Opening a map in Blender
 

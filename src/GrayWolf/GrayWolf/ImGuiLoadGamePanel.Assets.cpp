@@ -57,7 +57,8 @@ namespace
 
 // Worker (the zone list's, an index build's, an export's): the index kept, one row per asset at
 // the first zone defining it, each name in lower case for the search, its display name after it
-// when the index has one ("sat_camo_prestige_183 (rosette)": a camo found by either)
+// when the index has one ("sat_camo_prestige_183 (rosette)": a camo found by either), and the weapon
+// it names (WeaponNames: "sat_vm_ar_kite_idle" found by AK-27)
 void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vector<DiskGame::CdnAsset> Cdn)
 {
     std::shared_ptr<const DiskGame::ZoneIndex> Shared(std::move(Ix));
@@ -68,6 +69,8 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vect
         Rows = std::make_shared<AssetRows>();
         Rows->Rows.reserve(Shared->Entries);
         Rows->Lower.reserve(Shared->Entries);
+        Rows->Weapons.reserve(Shared->Entries);
+        const WeaponNames::Table& Weapons = Shared->Weapons();
         const bool Labelled = Shared->Labelled();
         for (size_t Z = 0; Z < Shared->Zones().size(); Z++)
         {
@@ -77,7 +80,9 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vect
                 const auto In = Shared->DefinedIn(Defined[I]);
                 if (!In.empty() && In.front() != Z) continue;   // listed at its first zone only
                 Rows->Rows.emplace_back((uint32_t)Z, (uint32_t)I);
-                Rows->Lower.push_back(Lower(Labelled ? Shared->Shown(Defined[I]) : Defined[I].Name));
+                const std::string Label = Labelled ? Shared->Label(Defined[I]) : std::string();
+                Rows->Lower.push_back(Lower(Label.empty() ? Defined[I].Name : Defined[I].Name + " (" + Label + ")"));
+                Rows->Weapons.push_back((int16_t)Weapons.Find(Defined[I].Name));
             }
         }
         // then the models of the zones only the game's CDN holds, as their names tell
@@ -86,6 +91,7 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vect
         {
             Rows->Rows.emplace_back(AssetRows::OnCdn, C);
             Rows->Lower.push_back(Lower(Rows->Cdn[C].Id.Name));
+            Rows->Weapons.push_back((int16_t)Weapons.Find(Rows->Cdn[C].Id.Name));
         }
         Day = FileDay(Shared->File);
     }
@@ -165,11 +171,11 @@ void LoadGamePanel::Search()
     AssetHitZones = 0;
     if (!Rows || !Ix) return;
 
-    const std::string Query = Lower(AssetQueryBuf);
+    const WeaponNames::Query Query(Ix->Weapons(), AssetQueryBuf);
     std::vector<uint8_t> ZoneSeen(Ix->Zones().size(), 0);
     for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size(); R++)
     {
-        if (!Query.empty() && Rows->Lower[R].find(Query) == std::string::npos) continue;
+        if (!Query.Empty() && !Query.Matches(Rows->Lower[R], Rows->Weapons[R])) continue;
         const uint32_t Z = Rows->Rows[R].first;
         const DiskGame::AssetId& A = Rows->Id(*Ix, R);
         if (AssetPickedOnly && !AssetPicks.Has(R)) continue;
@@ -289,7 +295,7 @@ void LoadGamePanel::DrawAssetTab()
         // the search, "picked only", the kinds as chips with their counts
         const std::string PickedLabel = "Picked only (" + Thousands(AssetPicks.size()) + ")";
         ImGui::SetNextItemWidth(-(ImGui::CalcTextSize(PickedLabel.c_str()).x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x * 2));
-        ImGui::InputTextWithHint("##assetquery", "Search by name: ak47, zombie, nuketown\xE2\x80\xA6", AssetQueryBuf, sizeof(AssetQueryBuf));
+        ImGui::InputTextWithHint("##assetquery", "Search by name or weapon: AK-47, zombie, nuketown\xE2\x80\xA6", AssetQueryBuf, sizeof(AssetQueryBuf));
         ImGui::SameLine();
         ImGui::Checkbox(PickedLabel.c_str(), &AssetPickedOnly);
         const float Right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
@@ -369,7 +375,7 @@ void LoadGamePanel::DrawAssetTab()
                         PickList::Item(Row);
                         ImGui::Checkbox("##pick", &Picked);   // the scope applies it
                         ImGui::TableSetColumnIndex(1);
-                        if (ImGui::Selectable(Cdn ? A.Name.c_str() : Ix->Shown(A).c_str(), AssetFocus == (int)R,
+                        if (ImGui::Selectable(Ix->Shown(A).c_str(), AssetFocus == (int)R,
                                               ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick))
                         {
                             AssetFocus = (int)R;
@@ -410,7 +416,7 @@ void LoadGamePanel::DrawAssetTab()
         const DiskGame::AssetId A = Rows->Id(*Ix, (uint32_t)AssetFocus);
         const DiskGame::CdnAsset* Cdn = Rows->CdnOf((uint32_t)AssetFocus);
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(Cdn ? A.Name.c_str() : Ix->Shown(A).c_str());
+        ImGui::TextUnformatted(Ix->Shown(A).c_str());
         ImGui::PopTextWrapPos();
         ImGui::TextDisabled("%s", DiskGame::KindName(A.K));
         ImGui::Spacing();
@@ -553,6 +559,7 @@ void LoadGamePanel::DoPreview()
     DiskGame::ExportOptions Options = DiskOptions(Game, Install);
     Options.Settings[DiskGame::ModToolsOutput.Key] = "off";   // a preview never writes into a mod tools tree
     Options.Settings[DiskGame::CharacterHeads.Key] = "off";   // nor joins a body with its heads (the export does)
+    Options.Settings[DiskGame::SplitMaps.Key] = "off";        // nor splits maps: the viewer reads the sidecar's
     const DiskGame::AssetId A = PreviewWanted;
     std::shared_ptr<const DiskGame::ZoneIndex> Ix;
     {

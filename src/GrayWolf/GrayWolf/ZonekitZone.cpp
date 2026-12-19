@@ -1007,7 +1007,11 @@ void ZonekitZone::ExportLive(DiskGame::Kind K, const char* Type, const DiskGame:
     // the models' files written by a pool while the next model is read; a model whose files then
     // fail is counted as ExportModel's failures are
     std::optional<ExportWriters::ModelFilesOnPool> Files;
-    if (K == DiskGame::Kind::Model) Files.emplace();
+    if (K == DiskGame::Kind::Model)
+    {
+        Files.emplace();
+        ExportWriters::TakeEmptyModels();   // an earlier run's, cancelled
+    }
     // where the reading thread's time goes (time_model_*_ms)
     auto& Times = ExportWriters::Times();
     const uint64_t ReadUs = Times.ModelReadUs, TexturesUs = Times.ModelTexturesUs, TranslateUs = Times.ModelTranslateUs;
@@ -1070,6 +1074,16 @@ void ZonekitZone::ExportLive(DiskGame::Kind K, const char* Type, const DiskGame:
     auto Since = std::chrono::steady_clock::now();
     Settle();
     if (K == DiskGame::Kind::Model) Counter("time_model_files_drain_ms") += Ms(Since);
+    // written, but with no mesh: a model of bones only (tag_origin), or a mesh its reader missed
+    if (K == DiskGame::Kind::Model)
+        if (const auto Empty = ExportWriters::TakeEmptyModels(); !Empty.empty())
+        {
+            Counter("models_without_mesh") += Empty.size();
+            std::string Names;
+            for (size_t N = 0; N < Empty.size() && N < 8; N++) Names += (N ? ", " : "") + Empty[N];
+            T.Warnings.push_back(ZoneName + ": " + std::to_string(Empty.size()) + (Empty.size() == 1 ? " model file holds" : " model files hold") +
+                                 " no mesh, bones only: " + Names + (Empty.size() > 8 ? "..." : ""));
+        }
     // with char_heads on, the bodies written here with their heads
     if (K == DiskGame::Kind::Model && DiskGame::CharacterHeads.Of(C.Settings) != "off" && !C.Cancelled())
     {
@@ -1355,6 +1369,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
     std::map<std::string, uint64_t> Models;
     if (!ReadMap(Scene, Models) || !C.Wants(Kind::Map, Scene.Name)) return;
     if (DiskGame::MapContent.Of(C.Settings) == "terrain") Maps::KeepTerrain(Scene, Models);
+    Maps::KeepEffects(Scene, DiskGame::MapEffects.Of(C.Settings));
     Kt.Seen++;
     const Materials::IAdapter& Adapter = Materials::AdapterFor(LiveGame().Engine());
     Scene.Game = Adapter.Name();

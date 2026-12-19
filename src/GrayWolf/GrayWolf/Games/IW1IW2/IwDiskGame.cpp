@@ -453,7 +453,7 @@ namespace
             // is on, else as stored, two slopes s = 2 v - 1, x in alpha and y in green (CoD2's
             // vertex shader doubles the tangent and binormal and takes them off the normal:
             // lib/normalmap.hlsl, NormalSlope::Cod2)
-            Materials::SlopeNormals(D, NormalSlope::Cod2, PatchNormals());
+            Materials::SlopeNormals(D, NormalSlope::Cod2, Materials::NormalsPatched());
             D.Alpha = AlphaOf(M.Techset, M.Name);
             return D;
         }

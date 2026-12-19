@@ -45,8 +45,9 @@ namespace
         const float Origin[3] = { 0, 0, 0 };
         const bool Exposed = L.Exposure(Origin) > 0;
         std::vector<Surface*> Surfaces;
-        for (Mesh& M : Scene.Objects)
-            for (Surface& Sf : M.Surfaces) Surfaces.push_back(&Sf);
+        if (!L.ModelsOnly())   // a light for the models only leaves the world's surfaces their own
+            for (Mesh& M : Scene.Objects)
+                for (Surface& Sf : M.Surfaces) Surfaces.push_back(&Sf);
         std::for_each(std::execution::par, Surfaces.begin(), Surfaces.end(), [&](Surface* Sf) {
             Sf->Light.resize(Sf->Vertices.size() * 3);
             if (Exposed) Sf->Exposure.resize(Sf->Vertices.size());
@@ -101,7 +102,9 @@ namespace
     // Each baked lightmap's three pages (MapScene's Lightmap) as images in Dir, <map>_lightmap<N>_
     // <page>: the ambient and highlight colours decoded as the game's shader does (rgb / (a +
     // 1e-6)) into a Radiance .hdr (linear, HDR), the direction as it is stored (rgb: direction *
-    // 0.5 + 0.5, alpha opaque: the shader reads no alpha there) into a PNG. Lightmap::Files names them.
+    // 0.5 + 0.5, alpha opaque: the shader reads no alpha there) into a PNG; a lightmap its reader
+    // decoded (Ambient, Highlight, Slope) the same three pages, the direction its slope bytes in r, g.
+    // Lightmap::Files names them.
     // The sky's panorama (MapSky.h): made as an image sink wrote the cube (WatchSky), else from its
     // DDS file (an image no sink rewrote: an earlier run's), now or once the run's dependencies are
     // written (the zone that defines the image). Counted: map_sky_panorama (hdr: from a float
@@ -162,9 +165,37 @@ namespace
         for (Lightmap& L : Scene.Lightmaps)
         {
             const size_t Texels = (size_t)L.Width * L.Height;
-            if (Texels == 0 || L.Rgba.size() != Texels * 3 * 4) continue;
             const std::string Base = ExportNaming::SafeFileName(Map + "_lightmap" + std::to_string(L.Index) + "_");
             std::vector<float> Hdr(Texels * 4);
+            if (Texels && L.Ambient.size() == Texels * 3)   // decoded by its reader (MapScene.h)
+            {
+                for (const auto& [Name, Page] : { std::pair<const char*, const std::vector<float>*>{ "ambient", &L.Ambient }, { "highlight", &L.Highlight },
+                                                  { "primary", &L.Primary } })
+                {
+                    if (Page->size() != Texels * 3) continue;
+                    for (size_t K = 0; K < Texels; K++)
+                    {
+                        for (int C = 0; C < 3; C++) Hdr[K * 4 + C] = (*Page)[K * 3 + C];
+                        Hdr[K * 4 + 3] = 1.0f;
+                    }
+                    const std::filesystem::path File = Dir / (Base + Name + ".hdr");
+                    if (ExportWriters::WritePixels(Hdr.data(), L.Width, L.Height, true, File.string())) L.Files[Name] = File.string();
+                    else Counters["map_lightmap_pages_failed"]++;
+                }
+                if (L.Slope.size() == Texels * 2)   // the slope's bytes in r and g
+                {
+                    std::vector<uint8_t> Px(Texels * 4, 0);
+                    for (size_t K = 0; K < Texels; K++) Px[K * 4] = L.Slope[K * 2], Px[K * 4 + 1] = L.Slope[K * 2 + 1], Px[K * 4 + 3] = 255;
+                    const std::filesystem::path File = Dir / (Base + "direction.png");
+                    if (ExportWriters::WritePixels(Px.data(), L.Width, L.Height, false, File.string(), "PNG")) L.Files["direction"] = File.string();
+                    else Counters["map_lightmap_pages_failed"]++;
+                }
+                Counters["map_lightmap_pages"] += L.Files.size();
+                L.Ambient = std::vector<float>(), L.Highlight = std::vector<float>(), L.Primary = std::vector<float>();
+                L.Slope = std::vector<uint8_t>();
+                continue;
+            }
+            if (Texels == 0 || L.Rgba.size() != Texels * 3 * 4) continue;
             for (int Page = 0; Page < 2; Page++)
             {
                 const uint8_t* From = L.Rgba.data() + (size_t)Page * Texels * 4;

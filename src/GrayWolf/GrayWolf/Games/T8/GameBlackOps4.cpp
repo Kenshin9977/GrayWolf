@@ -700,140 +700,141 @@ struct Bo4BlendShapeInfo
 void GameBlackOps4::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel)
 {
     bool ExportColors = (SettingsManager::GetSetting("exportvtxcolor", "true") == "true");
+    // a LOD whose mesh is a name-only header no common zone defined (Bo4Meshes.h): no LOD the game
+    // ships whole is without surfaces (53 732 meshes over 33 zones)
+    if (ModelLOD.Submeshes.empty()) throw std::runtime_error("its mesh is in another zone, not found");
     auto MeshInfo = CoDAssets::GameInstance->Read<BO4XModelMeshInfoEx>(ModelLOD.LODStreamInfoPtr);
     const auto MeshData = MeshDecode::StreamedMesh(MeshInfo.StatusFlag, MeshInfo.XModelMeshBufferPtr, MeshInfo.XModelMeshBufferSize, ModelLOD.LODStreamKey,
                                                    (int32_t)MeshInfo.XModelMeshBufferSize);
+    if (MeshData.Data == nullptr) throw std::runtime_error(std::format("its mesh {:x} is not in the install's packages", ModelLOD.LODStreamKey));
 
-    if (MeshData.Data != nullptr)
+    // Reader over the mesh (don't close)
+    auto MeshReader = MemoryReader((int8_t*)MeshData.Data.get(), MeshData.Size, true);
+
+    uint32_t MaximumWeightIndex = ResultModel->BoneCount() - 1;
+
+    ResultModel->PrepareSubmeshes((uint32_t)ModelLOD.Submeshes.size());
+
+    // each vertex's blend shape deltas, when the mesh has shapes
+    std::vector<std::vector<std::pair<uint32_t, Vector3>>> Vertices;
+    bool HasShapes = false;
+
+    if (MeshInfo.BlendShapeCount != 0 && MeshInfo.BlendShapeCount <= 256)
     {
-        // Reader over the mesh (don't close)
-        auto MeshReader = MemoryReader((int8_t*)MeshData.Data.get(), MeshData.Size, true);
-
-        uint32_t MaximumWeightIndex = ResultModel->BoneCount() - 1;
-
-        ResultModel->PrepareSubmeshes((uint32_t)ModelLOD.Submeshes.size());
-
-        // each vertex's blend shape deltas, when the mesh has shapes
-        std::vector<std::vector<std::pair<uint32_t, Vector3>>> Vertices;
-        bool HasShapes = false;
-
-        if (MeshInfo.BlendShapeCount != 0 && MeshInfo.BlendShapeCount <= 256)
+        Vertices.resize(MeshInfo.VertexCount);
+        uint32_t Indexes[256];
+        for (uint32_t i = 0; i < MeshInfo.BlendShapeCount; i++)
         {
-            Vertices.resize(MeshInfo.VertexCount);
-            uint32_t Indexes[256];
-            for (uint32_t i = 0; i < MeshInfo.BlendShapeCount; i++)
-            {
-                auto TargetInfo = CoDAssets::GameInstance->Read<Bo4BlendShapeInfo>(MeshInfo.BlendShapeIndexes + i * sizeof(Bo4BlendShapeInfo));
-                ResultModel->BlendShapes.push_back(CoDAssets::GameStringHandler(TargetInfo.Name));
-                Indexes[TargetInfo.Index] = i;
-            }
-
-            MeshReader.SetPosition(MeshInfo.BlendShapesOffset);
-            auto TargetCount = MeshReader.Read<uint32_t>();
-            auto Offsets = std::make_unique<uint32_t[]>(TargetCount);
-            MeshReader.Read(TargetCount * sizeof(uint32_t), (int8_t*)Offsets.get());
-
-            for (uint32_t i = 0; i < TargetCount; i++)
-            {
-                MeshReader.SetPosition((uint64_t)MeshInfo.BlendShapesOffset + Offsets[i]);
-                auto VertexIndex = MeshReader.Read<uint32_t>();
-                auto ShapeCount = MeshReader.Read<uint32_t>();
-                // as many as the buffer can hold
-                Vertices[VertexIndex].reserve(Vertices[VertexIndex].size() +
-                                              std::min<size_t>(ShapeCount, (MeshReader.GetLength() - MeshReader.GetPosition()) / sizeof(Bo4GfxBlendShapeVert)));
-
-                for (uint32_t j = 0; j < ShapeCount; j++)
-                {
-                    auto ShapeValue = MeshReader.Read<Bo4GfxBlendShapeVert>();
-                    auto ShapeIndex = ShapeValue.FlagsAndShapeIndex >> 8;
-
-                    Vertices[VertexIndex].push_back(std::make_pair(
-                        (uint32_t)Indexes[ShapeIndex],
-                        Vector3(
-                            HalfFloats::ToFloat(ShapeValue.Unk0),
-                            HalfFloats::ToFloat(ShapeValue.Unk1),
-                            HalfFloats::ToFloat(ShapeValue.Unk2)
-                        )));
-                    HasShapes = true;
-                }
-            }
+            auto TargetInfo = CoDAssets::GameInstance->Read<Bo4BlendShapeInfo>(MeshInfo.BlendShapeIndexes + i * sizeof(Bo4BlendShapeInfo));
+            ResultModel->BlendShapes.push_back(CoDAssets::GameStringHandler(TargetInfo.Name));
+            Indexes[TargetInfo.Index] = i;
         }
 
-        // the vertex records carry 8 more bytes when extended (the first 4 seem to be a second UV,
-        // possibly for camo mapping); a surface is weighted when its flags say so, a bone past the
-        // model's own added (smod_bone<n>)
-        const MeshDecode::Regions Regions = MeshDecode::RegionsOf(MeshInfo);
-        std::vector<WeightsData> Weights;
-        for (auto& Submesh : ModelLOD.Submeshes)
+        MeshReader.SetPosition(MeshInfo.BlendShapesOffset);
+        auto TargetCount = MeshReader.Read<uint32_t>();
+        auto Offsets = std::make_unique<uint32_t[]>(TargetCount);
+        MeshReader.Read(TargetCount * sizeof(uint32_t), (int8_t*)Offsets.get());
+
+        for (uint32_t i = 0; i < TargetCount; i++)
         {
-            auto& Mesh = ResultModel->AddSubmesh();
+            MeshReader.SetPosition((uint64_t)MeshInfo.BlendShapesOffset + Offsets[i]);
+            auto VertexIndex = MeshReader.Read<uint32_t>();
+            auto ShapeCount = MeshReader.Read<uint32_t>();
+            // as many as the buffer can hold
+            Vertices[VertexIndex].reserve(Vertices[VertexIndex].size() +
+                                          std::min<size_t>(ShapeCount, (MeshReader.GetLength() - MeshReader.GetPosition()) / sizeof(Bo4GfxBlendShapeVert)));
 
-            // COD has 1 material per submesh
-            Mesh.AddMaterial(Submesh.MaterialIndex);
-
-            // The faces first: a surface can give the whole vertex pool up to its own last vertex
-            // (IGC heads: every surface starts at vertex 0), so the vertices read are the range
-            // its faces use, and the faces are rebased onto it.
-            // a stream outside the buffer fails the model
-            const uint64_t FacesAt = Regions.Faces + Submesh.FacesPtr * 2;
-            if (FacesAt + (uint64_t)Submesh.FaceCount * 6 > MeshData.Size)
-                throw std::out_of_range("faces outside the mesh buffer");
-            std::vector<uint16_t> Corners(Submesh.FaceCount * 3);
-            if (!Corners.empty())
-                std::memcpy(Corners.data(), MeshData.Data.get() + FacesAt, Corners.size() * 2);
-            uint32_t First = UINT32_MAX, Last = 0;
-            for (const uint16_t Index : Corners)
+            for (uint32_t j = 0; j < ShapeCount; j++)
             {
-                First = std::min<uint32_t>(First, Index);
-                Last = std::max<uint32_t>(Last, Index);
-            }
-            uint32_t VertexPtr = Submesh.VertexPtr, VertexCount = Submesh.VertexCount;
-            if (!Corners.empty() && Last < VertexCount)
-            {
-                VertexPtr += First;
-                VertexCount = Last - First + 1;
-            }
-            else
-                First = 0;
+                auto ShapeValue = MeshReader.Read<Bo4GfxBlendShapeVert>();
+                auto ShapeIndex = ShapeValue.FlagsAndShapeIndex >> 8;
 
-            const bool Weighted = ((uint8_t)Submesh.WeightCounts[0] & 2) > 0;
-            if (Weighted && !MeshDecode::ReadVertexWeights(MeshData.View(), Regions.Weights + (uint64_t)VertexPtr * 12, VertexCount, 0xFFFF,
-                                                           MaximumWeightIndex, nullptr, Weights))
-                throw std::out_of_range("weights outside the mesh buffer");
-            const auto Streams = MeshDecode::RegionStreams(Regions, VertexPtr, VertexCount, 0, 0, ExportColors);
-            if (!MeshDecode::VerticesFit(MeshData.View(), Streams, MeshDecode::RegionEncoding))
-                throw std::out_of_range("a submesh outside the mesh buffer");
-            Mesh.PrepareMesh(VertexCount, Submesh.FaceCount);
-            MeshDecode::DecodeVertices(MeshData.View(), Streams, MeshDecode::RegionEncoding, Weighted ? Weights.data() : nullptr, Mesh);
-            for (uint32_t i = 0; HasShapes && i < VertexCount && VertexPtr + i < MeshInfo.VertexCount; i++)
-                Mesh.Verticies[i].BlendShapeDeltas = Vertices[VertexPtr + i];
-
-            for (size_t F = 0; F + 2 < Corners.size(); F += 3)
-                Mesh.AddFace(Corners[F] - First, Corners[F + 1] - First, Corners[F + 2] - First);
-
-            // Surfaces sharing one vertex pool interleave their vertices: keep only the used ones
-            std::vector<uint32_t> Remap(Mesh.Verticies.size(), UINT32_MAX);
-            for (const auto& Face : Mesh.Faces)
-                for (const uint32_t Index : { Face.Index1, Face.Index2, Face.Index3 })
-                    if (Index < Remap.size()) Remap[Index] = 0;
-            uint32_t Kept = 0;
-            for (auto& R : Remap)
-                if (R == 0) R = Kept++;
-            if (Kept < Mesh.Verticies.size() && !Mesh.Faces.empty())
-            {
-                std::vector<WraithVertex> Used;
-                Used.reserve(Kept);
-                for (size_t V = 0; V < Remap.size(); V++)
-                    if (Remap[V] != UINT32_MAX) Used.push_back(std::move(Mesh.Verticies[V]));
-                Mesh.Verticies = std::move(Used);
-                for (auto& Face : Mesh.Faces)
-                    for (uint32_t* Index : { &Face.Index1, &Face.Index2, &Face.Index3 })
-                        if (*Index < Remap.size()) *Index = Remap[*Index];
+                Vertices[VertexIndex].push_back(std::make_pair(
+                    (uint32_t)Indexes[ShapeIndex],
+                    Vector3(
+                        HalfFloats::ToFloat(ShapeValue.Unk0),
+                        HalfFloats::ToFloat(ShapeValue.Unk1),
+                        HalfFloats::ToFloat(ShapeValue.Unk2)
+                    )));
+                HasShapes = true;
             }
         }
-
-        MeshDecode::AddWeightBones(*ResultModel, MaximumWeightIndex, 0, 0, "tag_origin");
     }
+
+    // the vertex records carry 8 more bytes when extended (the first 4 seem to be a second UV,
+    // possibly for camo mapping); a surface is weighted when its flags say so, a bone past the
+    // model's own added (smod_bone<n>)
+    const MeshDecode::Regions Regions = MeshDecode::RegionsOf(MeshInfo);
+    std::vector<WeightsData> Weights;
+    for (auto& Submesh : ModelLOD.Submeshes)
+    {
+        auto& Mesh = ResultModel->AddSubmesh();
+
+        // COD has 1 material per submesh
+        Mesh.AddMaterial(Submesh.MaterialIndex);
+
+        // The faces first: a surface can give the whole vertex pool up to its own last vertex
+        // (IGC heads: every surface starts at vertex 0), so the vertices read are the range
+        // its faces use, and the faces are rebased onto it.
+        // a stream outside the buffer fails the model
+        const uint64_t FacesAt = Regions.Faces + Submesh.FacesPtr * 2;
+        if (FacesAt + (uint64_t)Submesh.FaceCount * 6 > MeshData.Size)
+            throw std::out_of_range("faces outside the mesh buffer");
+        std::vector<uint16_t> Corners(Submesh.FaceCount * 3);
+        if (!Corners.empty())
+            std::memcpy(Corners.data(), MeshData.Data.get() + FacesAt, Corners.size() * 2);
+        uint32_t First = UINT32_MAX, Last = 0;
+        for (const uint16_t Index : Corners)
+        {
+            First = std::min<uint32_t>(First, Index);
+            Last = std::max<uint32_t>(Last, Index);
+        }
+        uint32_t VertexPtr = Submesh.VertexPtr, VertexCount = Submesh.VertexCount;
+        if (!Corners.empty() && Last < VertexCount)
+        {
+            VertexPtr += First;
+            VertexCount = Last - First + 1;
+        }
+        else
+            First = 0;
+
+        const bool Weighted = ((uint8_t)Submesh.WeightCounts[0] & 2) > 0;
+        if (Weighted && !MeshDecode::ReadVertexWeights(MeshData.View(), Regions.Weights + (uint64_t)VertexPtr * 12, VertexCount, 0xFFFF,
+                                                       MaximumWeightIndex, nullptr, Weights))
+            throw std::out_of_range("weights outside the mesh buffer");
+        const auto Streams = MeshDecode::RegionStreams(Regions, VertexPtr, VertexCount, 0, 0, ExportColors);
+        if (!MeshDecode::VerticesFit(MeshData.View(), Streams, MeshDecode::RegionEncoding))
+            throw std::out_of_range("a submesh outside the mesh buffer");
+        Mesh.PrepareMesh(VertexCount, Submesh.FaceCount);
+        MeshDecode::DecodeVertices(MeshData.View(), Streams, MeshDecode::RegionEncoding, Weighted ? Weights.data() : nullptr, Mesh);
+        for (uint32_t i = 0; HasShapes && i < VertexCount && VertexPtr + i < MeshInfo.VertexCount; i++)
+            Mesh.Verticies[i].BlendShapeDeltas = Vertices[VertexPtr + i];
+
+        for (size_t F = 0; F + 2 < Corners.size(); F += 3)
+            Mesh.AddFace(Corners[F] - First, Corners[F + 1] - First, Corners[F + 2] - First);
+
+        // Surfaces sharing one vertex pool interleave their vertices: keep only the used ones
+        std::vector<uint32_t> Remap(Mesh.Verticies.size(), UINT32_MAX);
+        for (const auto& Face : Mesh.Faces)
+            for (const uint32_t Index : { Face.Index1, Face.Index2, Face.Index3 })
+                if (Index < Remap.size()) Remap[Index] = 0;
+        uint32_t Kept = 0;
+        for (auto& R : Remap)
+            if (R == 0) R = Kept++;
+        if (Kept < Mesh.Verticies.size() && !Mesh.Faces.empty())
+        {
+            std::vector<WraithVertex> Used;
+            Used.reserve(Kept);
+            for (size_t V = 0; V < Remap.size(); V++)
+                if (Remap[V] != UINT32_MAX) Used.push_back(std::move(Mesh.Verticies[V]));
+            Mesh.Verticies = std::move(Used);
+            for (auto& Face : Mesh.Faces)
+                for (uint32_t* Index : { &Face.Index1, &Face.Index2, &Face.Index3 })
+                    if (*Index < Remap.size()) *Index = Remap[*Index];
+        }
+    }
+
+    MeshDecode::AddWeightBones(*ResultModel, MaximumWeightIndex, 0, 0, "tag_origin");
 }
 
 namespace

@@ -14,6 +14,7 @@
 #include "Games/GameModule.h"
 #include "MaterialDescription.h"
 #include "MaterialGdt.h"
+#include "CastMaterials.h"
 #include "MaterialSplit.h"
 #include "ModelImages.h"
 #include "MemoryBudget.h"
@@ -151,14 +152,36 @@ const Setting MapLightingState{ "map_lighting_state", "Map lighting state",
                                   { "all", "Each state with data (<map>_state<n>)" } },
                                 "0", { Kind::Map } };
 
+const Setting MapEffects{ "map_effects", "Map effects",
+                          { { "off", "None" }, { "on", "+ placed effects' lights" }, { "scripted", "+ lights and the scripted state (screens)" } },
+                          "on", { Kind::Map } };
+
 const Setting MapContent{ "map_content", "Map content", { { "all", "Everything" }, { "terrain", "Terrain only" } },
                           "all", { Kind::Map } };
 
 const Setting ScriptDecompile{ "decompile", "Compiled scripts and Lua", { { "off", "Bytecode" }, { "on", "Decompiled" } },
                                "off", { Kind::Script, Kind::Rawfile } };
 
-const Setting SplitMaps{ "split_maps", "Packed maps", { { "off", "As stored" }, { "on", "+ split (normal, roughness, AO...)" } },
-                         "off", { Kind::Model, Kind::Map } };
+const Setting SplitMaps{ "split_maps", "Packed maps",
+                         { { "auto", "+ split for Cast files" }, { "off", "As stored" }, { "on", "+ split (normal, roughness, AO...)" } },
+                         "auto", { Kind::Model, Kind::Map } };
+
+namespace
+{
+    bool SplitsFor(const Context& C, Kind K, bool Cast)
+    {
+        const std::string V = SplitMaps.Of(C.Settings);
+        return C.Kinds.count(K) && (V == "on" || (V == "auto" && Cast));
+    }
+}
+bool SplitsModelMaps(const Context& C)
+{
+    return SplitsFor(C, Kind::Model, SettingsManager::GetSetting("export_castmdl") == "true");
+}
+bool SplitsMapMaps(const Context& C)
+{
+    return SplitsFor(C, Kind::Map, MapCast.Of(C.Settings) == "on");
+}
 
 const Setting ModelImagesFolder{ "model_images", "Model textures",
                                  { { "off", "In images/ (shared)" }, { "on", "+ each model's images/ (hard links)" },
@@ -920,6 +943,8 @@ namespace
                         Parked.clear();
                         Why = MemoryBudget::CheckFits(Index->Footprint(Z), ZoneName);
                     }
+                    // counted in the report: what the zone would have given is missing from the export
+                    if (!Why.empty()) T.Counters["deps_refused_memory"]++;
                 }
                 if (Why.empty())
                 {
@@ -1333,6 +1358,8 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     };
     // every asset timed; the progress callback within a kind at most every 100 ms, and its last asset
     Context Run = C;
+    // a weapon's in-game name in the filter keeps the assets of its code names too
+    Run.NameFilter = WeaponNames::Of(Game.Id()).Expanded(C.NameFilter);
     if (Run.Limit > 0) Run.LimitSeen = std::make_shared<Context::Limited>();
     if (Cancel != nullptr) Run.Cancel = Cancel;
     // the install index made in the middle of a zone's export (a reader asking for it, its caller
@@ -1358,6 +1385,8 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         Run.Cancel });
     Run.Settings = Options.Settings;
     Run.Languages = Spoken;
+    // the models' .cast files name the split files the run writes for their packed maps
+    const Materials::CastSplitScope CastSplit(SplitsModelMaps(Run) || SplitsMapMaps(Run));
     if (!Options.ActsExe.empty()) Run.Settings["acts_exe"] = Options.ActsExe;
     if (!Options.GscToolExe.empty()) Run.Settings["gsc_tool_exe"] = Options.GscToolExe;
     if (!Options.GameExe.empty()) Run.Settings["game_exe"] = Options.GameExe;
@@ -1674,7 +1703,7 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         Mon.AddTime("material_gdt", Seconds(Start));
     }
     // the packed maps split into standard files, once the sidecars and textures are all written
-    if (SplitMaps.Of(Run.Settings) == "on" && (C.Kinds.count(Kind::Model) || C.Kinds.count(Kind::Map)) && !T.Cancelled)
+    if ((SplitsModelMaps(Run) || SplitsMapMaps(Run)) && !T.Cancelled)
     {
         const auto Start = std::chrono::steady_clock::now();
         MaterialSplit::WriteForRun(Run, T);

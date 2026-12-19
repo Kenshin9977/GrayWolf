@@ -107,7 +107,12 @@ struct MaterialLookup::State
         }
         const std::string& ZoneName = Index->Zones()[Z];
         std::string Error;
-        if (!MemoryBudget::CheckFits(Index->Footprint(Z), ZoneName).empty()) return Out;
+        if (!MemoryBudget::CheckFits(Index->Footprint(Z), ZoneName).empty())
+        {
+            // counted in the report: the materials this zone's book would have filled stay without images
+            T.Counters["material_books_refused_memory"]++;
+            return Out;
+        }
         std::vector<std::string> Paths;
         if (!Game.ResolveZones(Install, { ZoneName }, Options, Paths, Error) || Paths.empty()) return Out;
         auto Zone = Game.Open(Paths.front(), Options, Error);

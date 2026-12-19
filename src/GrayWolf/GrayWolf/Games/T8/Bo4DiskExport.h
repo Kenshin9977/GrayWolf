@@ -83,6 +83,9 @@ namespace Bo4DiskExport
     VirtualGameSession::Handlers LiveHandlers();
     void ServeZone(ByteView Zone, const ZoneAssets& Assets);
     void EndServe();
+    // Strings of another zone than the one served (Bo4Meshes), for an index with this bit set; until EndServe
+    constexpr uint32_t BesideString = 0x80000000u;
+    void ServeBesideStrings(const std::vector<std::string>* Strings);
     // ServeZone for as long as it lives, EndServe when it ends (an exception's unwinding too)
     class ServedZone
     {
@@ -145,6 +148,10 @@ namespace Bo4DiskExport
     // each zone (beside Zone, else from Packages into FfCache), kept in BookDir.
     std::vector<std::shared_ptr<const MaterialBook>> CommonMaterials(const std::string& Zone, CoDPackageCache* Packages,
                                                                      const std::string& FfCache, const std::string& BookDir);
+
+    // The zones holding what a level's headers name, as the game loads them (those of CommonMaterials,
+    // the mode's first, then core_bootstrap): each one's fast file, beside Zone, else from Packages into FfCache.
+    std::vector<std::string> CommonZoneFiles(const std::string& Zone, CoDPackageCache* Packages, const std::string& FfCache);
 
     // The zone's string table, the encrypted entries decrypted as the game's interning does.
     const std::vector<std::string>& ZoneStringTable(ByteView Zone);

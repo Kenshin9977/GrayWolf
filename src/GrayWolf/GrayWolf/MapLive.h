@@ -31,6 +31,9 @@ namespace Maps
     // The terrain alone (map_content terrain): the world meshes named "terrain*" and their materials
     // and images; models, instances, lights, entities and collision dropped
     void KeepTerrain(MapScene& Scene, std::map<std::string, uint64_t>& Models);
+    // map_effects: the effects' lights (Light::Effect) and a scripted effect's placements (in a group
+    // of Kind "effect_scripted") the setting leaves out dropped (Mode off, on, scripted)
+    void KeepEffects(MapScene& Scene, const std::string& Mode);
     // GH_MAPDEBUG=<file>: where a map reader writes what it read (its fields, raw), else nullptr
     FILE* DebugFile();
     // A placement's rotation from a quaternion (x, y, z, w) into Instance::Axis.
@@ -68,9 +71,12 @@ namespace Maps
         using FetchUvs = std::function<uint32_t(uint32_t Index, float* Out, uint32_t Max)>;
         // a vertex's lightmap UV (two floats to Out; false: none, 0, 0 kept)
         using FetchLightmapUv = std::function<bool(uint32_t Index, float* Out)>;
+        // a vertex of a surface of more than four layers: layers 4 to 7's weights (four bytes to Out)
+        using FetchWeights = std::function<void(uint32_t Index, uint8_t* Out)>;
         static constexpr uint32_t MaxMoreUvs = 7;
-        WorldBuilder(std::string Name, Fetch Read, FetchUvs MoreUvs = {}, FetchLightmapUv LightmapUv = {})
-            : Out{ std::move(Name), {} }, Read(std::move(Read)), MoreUvs(std::move(MoreUvs)), LightmapUv(std::move(LightmapUv)) {}
+        WorldBuilder(std::string Name, Fetch Read, FetchUvs MoreUvs = {}, FetchLightmapUv LightmapUv = {}, FetchWeights MoreWeights = {})
+            : Out{ std::move(Name), {} }, Read(std::move(Read)), MoreUvs(std::move(MoreUvs)), LightmapUv(std::move(LightmapUv)),
+              MoreWeights(std::move(MoreWeights)) {}
         // false when a vertex could not be read (the triangle is left out). Lightmap: the baked
         // lightmap the triangle samples (-1: none), kept with LightmapUv set: each vertex's in
         // Surface::Lightmaps, its UV in LightmapUvs (triangles stay grouped by material)
@@ -83,6 +89,7 @@ namespace Maps
         Fetch Read;
         FetchUvs MoreUvs;
         FetchLightmapUv LightmapUv;
+        FetchWeights MoreWeights;
         std::unordered_map<std::string, size_t> Group;                  // material -> surface
         std::vector<std::unordered_map<uint32_t, uint32_t>> Remap;      // per surface
         size_t Count = 0;
@@ -94,7 +101,7 @@ namespace Maps
     void BuildWorld(MapScene& Scene, uint32_t BrushCount, uint32_t SurfaceCount,
                     const std::function<std::pair<uint32_t, uint32_t>(uint32_t Brush)>& Range, const WorldBuilder::Fetch& Read,
                     const std::function<void(uint32_t Surface, WorldBuilder& Mesh)>& Surface, const WorldBuilder::FetchUvs& MoreUvs = {},
-                    const WorldBuilder::FetchLightmapUv& LightmapUv = {});
+                    const WorldBuilder::FetchLightmapUv& LightmapUv = {}, const WorldBuilder::FetchWeights& MoreWeights = {});
 
     // A GfxWorld's surfaces as every game lays them out (C2M's readers, BO4 and Ghosts): brush
     // models own ranges of surfaces (model 0 is the level), a surface a range of triangles in the
@@ -125,6 +132,8 @@ namespace Maps
         int64_t Lightmap = -1;
         uint8_t NoLightmap = 0xff;
         WorldBuilder::FetchLightmapUv LightmapUv;
+        // a surface's primary light, a u8 at this offset (-1: not read; 0: none, Surface::NoPrimary)
+        int64_t PrimaryLight = -1;
     };
     // Adds one world mesh per brush model with triangles; the triangles left out (a vertex not read).
     size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch& Read,

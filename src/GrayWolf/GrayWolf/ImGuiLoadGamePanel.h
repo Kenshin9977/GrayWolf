@@ -206,6 +206,7 @@ private:
         // (zone, its index in ZoneIndex::Defined(zone)), or (OnCdn, its index in Cdn)
         std::vector<std::pair<uint32_t, uint32_t>> Rows;
         std::vector<std::string> Lower;
+        std::vector<int16_t> Weapons;   // beside Lower: the weapon each names (ZoneIndex::Weapons), or none
         // the assets of the zones only the game's CDN holds (ZoneIndex::OnCdn), after the index's
         static constexpr uint32_t OnCdn = 0xFFFFFFFFu;
         std::vector<DiskGame::CdnAsset> Cdn;

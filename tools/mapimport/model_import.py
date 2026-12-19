@@ -227,7 +227,9 @@ def import_cast(path, col):
                     ob.shape_key_add(name="Basis")
                 co = np.asarray(node.props["vp"], np.float32) * SCALE
                 co[np.asarray(bs.props["vi"], np.int64)] = np.asarray(bs.props["vp"], np.float32) * SCALE
-                ob.shape_key_add(name=bs.one("n", "shape"), from_mix=False).data.foreach_set("co", co.ravel())
+                key = ob.shape_key_add(name=bs.one("n", "shape"), from_mix=False)
+                key.data.foreach_set("co", co.ravel())
+                key.value = 0.0   # Blender 5.2 adds a key at 1: every expression at once
                 counts["shapes"] += 1
     return counts
 

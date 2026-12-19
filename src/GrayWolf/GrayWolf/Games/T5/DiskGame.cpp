@@ -15,6 +15,11 @@
 #include "Games/Treyarch/TreyarchEffects.h"
 #include "Games/Treyarch/TreyarchGscOwners.h"
 #include "Games/Treyarch/TreyarchLevel.h"
+#include "Games/Treyarch/TreyarchLook.h"
+#include "Games/Treyarch/TreyarchMapEffects.h"
+#include "LightGrid.h"
+#include "PrimaryLights.h"
+#include "PackedZones.h"
 #include "ExportWriters.h"
 #include "GameBlackOps.h"
 #include "Games/IW3/Iw3Install.h"
@@ -81,6 +86,12 @@ namespace
         // GfxStaticModelDrawInst: cullDist, then the placement (origin, axis, scale; OAT's T5 struct)
         L.SModelPlacement = 4;
         L.SurfaceSize = 0x50, L.SurfaceFirstVertex = 0x1c, L.SurfaceTris = 0x22, L.SurfaceBaseIndex = 0x24, L.SurfaceMaterial = 0x30;
+        // Material's stateBitsEntry[130] at 0x28 (after the 0x28-byte MaterialInfo; 0xff where the
+        // technique set has no such technique, as its techniques[] slot is null): the scene is drawn
+        // with the emissive (5..9) and lit (0xa..0x72) techniques. wc_shadowcaster has only the
+        // shadow map builds, unlit and debug ones (2, 3, 4, 121, 122, 125), wc_tools 4, 115, 116,
+        // 125 (mp_berlinwall2, zombie_cod5_asylum, mp_nuked: the only world technique sets without)
+        L.MaterialTechniques = 0x28, L.DrawnTechniqueFirst = 5, L.DrawnTechniqueEnd = 0x73;
         L.LightCount = 8, L.Lights = 0xc, L.LightSize = 0xdc;
         // clipMap_t (0x14c, OAT's T5 struct, the t5 tables' col_map): dmaterial_t 0x48 (char[64],
         // surface, contents); cbrush_t 0x60 (mins, contents 0xc, maxs 0x10, numsides 0x1c, sides
@@ -272,6 +283,7 @@ namespace
         // loaders call DB_ConvertOffsetToAlias 0x19bf20: *p = *(block + offset)); a data one is
         // the place itself (DB_ConvertOffsetToPointer 0x1daca0)
         bool DerefAssetPointers() const override { return true; }
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
         VirtualGameSession::Handlers Handlers() override
         {
             Slots = ZoneStrings(Zone());
@@ -287,7 +299,488 @@ namespace
         // The level (TreyarchLevel.h, Black Ops' places below)
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override
         {
-            return ReadLevel(Scene, Models, Level(), GameBlackOps::ReadXMaterial);
+            auto L = Level();
+            // baked lighting: GfxSurface's lightmapIndex u8 0x34 (31: none), GfxWorldVertex's lmapCoord
+            // (two floats at 28), GfxWorldDraw's lightmapCount +0xc and lightmaps +0x10 (GfxLightmapArray
+            // 12 bytes: primary, secondary, secondaryB; OAT's T5 structs)
+            L.SurfaceLightmap = 0x34, L.NoLightmap = 31, L.VertexLightmapUv = 28, L.SurfacePrimaryLight = 0x36;
+            L.LightmapCount = 0x158 + 0xc, L.Lightmaps = 0x158 + 0x10, L.LightmapArraySize = 12;
+            L.LightmapRead = [this](int64_t Array, Maps::Lightmap& Lm) { return DecodeLightmap(Array, Lm); };
+            if (!ReadLevel(Scene, Models, L, GameBlackOps::ReadXMaterial)) return false;
+            ReadEffects(Scene);
+            // its fog and vision set: the map zone's maps/createart/<map>_art.gsc and vision/<name>.vision;
+            // a vision file the map zone lacks (the first maps': mp_crisis, mp_nuked, zombie_coast...) from
+            // code_post_gfx, which holds every shared one (common_mp the same 86 byte for byte)
+            ZoneBytes Shared;
+            bool SharedRead = false;
+            const TreyarchLook::Tweaks Set = TreyarchLook::Read(Scene, [&](const std::string& Want) {
+                std::string Text = RawfileText(Want);
+                if (!Text.empty() || Want.rfind("vision/", 0) != 0) return Text;
+                if (!SharedRead)
+                {
+                    SharedRead = true;
+                    std::string Error;
+                    if (!PackedZones::Read((fs::path(FastFilePath()).parent_path() / "code_post_gfx.ff").string(), Shared, Error)) Shared = ZoneBytes();
+                }
+                return StreamedRawfile(Shared, Want);
+            });
+            if (!Scene.Vision.Dvars.empty()) TreyarchLook::BlackOpsPost(Scene.Vision);
+            ReadExposure(Scene);
+            std::vector<T5PrimaryLights::Light> Lights = PrimaryLightsOf();
+            if (Set.SunLight >= 0 && Lights.size() > 1 && Lights[1].Type == 1)   // (Kino's 22 over its worldspawn's 13)
+                if (float* D = Lights[1].Diffuse, Most = (std::max)({ D[0], D[1], D[2] }); Most > 0)
+                    for (int K = 0; K < 3; K++) D[K] *= Set.SunLight / Most;
+            ReadLightGrid(Scene, Set, Lights);
+            ReadSkyLook(Scene, Set);
+            BakePrimaryLights(Scene, Lights);
+            return true;
+        }
+
+        // ComWorld's primary lights (ComPrimaryLight, 0xdc): 1 the sun, its colour sunlight x suncolor
+        std::vector<T5PrimaryLights::Light> PrimaryLightsOf() const
+        {
+            const int64_t Com = Root("com_map");
+            if (Com < 0) return {};
+            const auto& Z = Image();
+            const int64_t LightsAt = Off(PointerAt(Com + 0xc));
+            if (LightsAt < 0) return {};
+            std::vector<T5PrimaryLights::Light> Lights(At<uint32_t>(Z, Com + 8));
+            for (size_t K = 0; K < Lights.size(); K++)
+            {
+                const int64_t P = LightsAt + (int64_t)K * 0xdc;
+                T5PrimaryLights::Light& Li = Lights[K];
+                Li.Type = At<uint8_t>(Z, P);
+                Li.CosOuter = At<float>(Z, P + 0x30);
+                for (int C = 0; C < 3; C++)
+                    Li.Dir[C] = At<float>(Z, P + 0x14 + C * 4), Li.Origin[C] = At<float>(Z, P + 0x20 + C * 4), Li.Diffuse[C] = At<float>(Z, P + 0x48 + C * 4);
+                for (int C = 0; C < 4; C++)
+                    Li.Atten[C] = At<float>(Z, P + 0x68 + C * 4), Li.Falloff[C] = At<float>(Z, P + 0x78 + C * 4), Li.Angle[C] = At<float>(Z, P + 0x88 + C * 4),
+                    Li.AAbB[C] = At<float>(Z, P + 0x98 + C * 4);
+                if (FILE* Dbg = Maps::DebugFile(); Dbg && K < 4)
+                    std::fprintf(Dbg, "[map] primary light %zu type %u dir %g %g %g colour %g %g %g diffuse %g %g %g\n", K, Li.Type, Li.Dir[0], Li.Dir[1], Li.Dir[2],
+                                 At<float>(Z, P + 8), At<float>(Z, P + 0xc), At<float>(Z, P + 0x10), Li.Diffuse[0], Li.Diffuse[1], Li.Diffuse[2]);
+            }
+            return Lights;
+        }
+
+        // The sky's brightness and tint (mc_sky_cubemap_hdr's pixel shader: texel^2 x the matrix of
+        // r_skyColorTemp x cloudsHeights.z, read with the material, x skyColorMultiplier, code constant
+        // 0xc2): worldspawn's sky_intensity_factor0 to factor1 as the view climbs from angle0 to
+        // angle1, here for a level view
+        static void ReadSkyLook(Maps::MapScene& Scene, const TreyarchLook::Tweaks& Set)
+        {
+            std::vector<Maps::Entity> Ents;
+            if (!Scene.MapEnts.empty() && Maps::ParseEntities(Scene.MapEnts, Ents))
+                for (const Maps::Entity& E : Ents)
+                {
+                    const auto Class = E.find("classname");
+                    if (Class == E.end() || Class->second != "worldspawn") continue;
+                    float F0 = 1, F1 = 1, A0 = 0, A1 = 0;
+                    Maps::EntityFloats(E, "sky_intensity_factor0", &F0, 1), Maps::EntityFloats(E, "sky_intensity_factor1", &F1, 1);
+                    Maps::EntityFloats(E, "sky_intensity_angle0", &A0, 1), Maps::EntityFloats(E, "sky_intensity_angle1", &A1, 1);
+                    constexpr float Radian = 3.14159265f / 180;
+                    const float S0 = std::sin(A0 * Radian), S1 = std::sin(A1 * Radian);
+                    float T = std::fabs(S1 - S0) <= 1e-4f ? 0.0f : std::clamp(-S0 / (S1 - S0), 0.0f, 1.0f);
+                    T *= T;
+                    Scene.Sky.Look.Scale = (1 - T) * F0 + T * F1;
+                    break;
+                }
+            if (Set.SkyKelvin != 6500)
+            {
+                Scene.Sky.Look.Tinted = true;
+                TreyarchLook::ColorTemperature(Set.SkyKelvin, Scene.Sky.Look.Tint);
+            }
+            if (FILE* Dbg = Maps::DebugFile()) std::fprintf(Dbg, "[map] sky intensity %g, %g K\n", Scene.Sky.Look.Scale, Set.SkyKelvin);
+        }
+
+        // The primary lights the game draws over each lightmapped surface (PrimaryLights.h), baked
+        // into its lightmap's Primary page: ComWorld's lights, GfxSurface's lightmap 0x34 and primary
+        // light 0x36, the world's vertices (position 0, normal 36, lightmap UV 28) and indices
+        void BakePrimaryLights(Maps::MapScene& Scene, const std::vector<T5PrimaryLights::Light>& Lights)
+        {
+            const int64_t World = Root("gfx_map");
+            if (World < 0 || Lights.empty() || Scene.Lightmaps.empty()) return;
+            const auto& Z = Image();
+            const TreyarchLevelZone::Level32Layout L = Level();
+            const int64_t Surfaces = Off(PointerAt(World + L.Surfaces)), Vertices = Off(PointerAt(World + L.Vertices)),
+                          Indices = Off(PointerAt(World + L.Indices));
+            const uint32_t SurfaceCount = At<uint32_t>(Z, World + L.SurfaceCount), VertexCount = At<uint32_t>(Z, World + L.VertexCount),
+                           IndexCount = At<uint32_t>(Z, World + L.IndexCount);
+            if (Surfaces < 0 || Vertices < 0 || Indices < 0) return;
+            std::map<int, std::vector<T5PrimaryLights::Triangle>> Tris;
+            std::vector<T5PrimaryLights::Triangle> Casters;   // the sun's shadow
+            std::map<int64_t, bool> Skies;   // by material: a sky surface (wc_sky) holds the whole map
+            const auto IsSky = [&](int64_t Sf) {
+                const int64_t M = Off(PointerAt(Sf + L.SurfaceMaterial));
+                if (const auto It = Skies.find(M); It != Skies.end()) return It->second;
+                std::string Name = M < 0 ? std::string() : AssetName(Kind::Material, M);
+                Name.erase(0, Name.find_last_of('/') + 1);   // the scene's names: without wc/
+                const auto Mat = Scene.Materials.find(Name);
+                const bool Sky = Mat != Scene.Materials.end() && ExportNaming::Lower(Mat->second.Techset).find("_sky") != std::string::npos;
+                return Skies[M] = Sky;
+            };
+            for (uint32_t S = 0; S < SurfaceCount; S++)
+            {
+                const int64_t Sf = Surfaces + (int64_t)S * L.SurfaceSize;
+                const uint8_t Map = At<uint8_t>(Z, Sf + 0x34), Light = At<uint8_t>(Z, Sf + 0x36);
+                const uint8_t Flag = At<uint8_t>(Z, Sf + 0x37);
+                const bool Casts = (Flag & 1) != 0 && !IsSky(Sf), Drawn = Map != 31 && Light != 0 && Light < Lights.size();
+                if (!Casts && !Drawn) continue;
+                const uint32_t First = At<uint32_t>(Z, Sf + L.SurfaceFirstVertex), Base = At<uint32_t>(Z, Sf + L.SurfaceBaseIndex);
+                const uint16_t Count = At<uint16_t>(Z, Sf + L.SurfaceTris);
+                for (uint32_t T = 0; T < Count && (uint64_t)Base + T * 3 + 3 <= IndexCount; T++)
+                {
+                    T5PrimaryLights::Triangle Tr;
+                    Tr.Light = Light;
+                    bool Ok = true;
+                    for (int K = 0; K < 3 && Ok; K++)
+                    {
+                        const uint32_t Vi = First + At<uint16_t>(Z, Indices + ((int64_t)Base + T * 3 + K) * 2);
+                        if (Vi >= VertexCount) { Ok = false; break; }
+                        const int64_t V = Vertices + (int64_t)Vi * 44;
+                        const float Scale = ((float)At<uint8_t>(Z, V + 39) + 192.0f) / 32385.0f;
+                        for (int C = 0; C < 3; C++)
+                            Tr.V[K].Pos[C] = At<float>(Z, V + C * 4), Tr.V[K].Normal[C] = ((float)At<uint8_t>(Z, V + 36 + C) - 127.0f) * Scale;
+                        Tr.V[K].Uv[0] = At<float>(Z, V + 28), Tr.V[K].Uv[1] = At<float>(Z, V + 32);
+                    }
+                    if (Ok && Drawn) Tris[Map].push_back(Tr);
+                    if (Ok && Casts) Casters.push_back(Tr);
+                }
+            }
+            const int64_t Arrays = Off(PointerAt(World + 0x158 + 0x10));
+            size_t Lit = 0, Pages = 0;
+            std::unique_ptr<T5PrimaryLights::SunShadow> Shadow;
+            if (Lights.size() > 1 && Lights[1].Type == 1) Shadow = std::make_unique<T5PrimaryLights::SunShadow>(Lights[1].Dir, Casters);
+            for (Maps::Lightmap& Lm : Scene.Lightmaps)
+            {
+                const auto It = Tris.find(Lm.Index);
+                if (It == Tris.end() || Arrays < 0 || Lm.Ambient.size() != (size_t)Lm.Width * Lm.Height * 3) continue;
+                uint32_t W = 0, H = 0;
+                std::vector<float> Vis;
+                if (!ZonePixels(Off(PointerAt(Arrays + (int64_t)Lm.Index * 12)), W, H, Vis)) continue;
+                size_t N = 0;
+                Lm.Primary = T5PrimaryLights::Bake(Lights, It->second, Lm.Width, Lm.Height, Vis, W, H, Shadow.get(), N);
+                Lit += N, Pages++;
+            }
+            if (FILE* Dbg = Maps::DebugFile()) std::fprintf(Dbg, "[map] primary lights %zu, %zu pages, %zu texels lit, %zu casters (%zu sky materials)\n", Lights.size(), Pages, Lit, Casters.size(),
+                             (size_t)std::count_if(Skies.begin(), Skies.end(), [](const auto& S) { return S.second; }));
+        }
+
+        // The level's exposure (FUN_006c2170): GfxWorld+0xe0 where the camera is in no exposure volume
+        // (count +0x120, 0x18-byte volumes +0x124: u16 first plane, u8 plane count - 1, exposure float +4,
+        // -1: the primary light's; planes +0x12c, 16 bytes); the post's input is the linear colour times it
+        void ReadExposure(Maps::MapScene& Scene)
+        {
+            const int64_t World = Root("gfx_map");
+            if (World < 0) return;
+            const auto& Z = Image();
+            const float E = At<float>(Z, World + 0xe0);
+            const uint32_t Count = At<uint32_t>(Z, World + 0x120);
+            if (FILE* Dbg = Maps::DebugFile())
+            {
+                std::fprintf(Dbg, "exposure %g volumes %u\n", E, Count);
+                const int64_t V = Off(PointerAt(World + 0x124)), Pl = Off(PointerAt(World + 0x12c));
+                for (uint32_t K = 0; V >= 0 && K < Count && K < 64; K++)
+                {
+                    const int64_t At0 = V + (int64_t)K * 0x18;
+                    std::fprintf(Dbg, "  volume %u: plane %u n %u light %u exposure %g %g %g %g %g\n", K, At<uint16_t>(Z, At0), At<uint8_t>(Z, At0 + 2) + 1,
+                                 At<uint8_t>(Z, At0 + 3), At<float>(Z, At0 + 4), At<float>(Z, At0 + 8), At<float>(Z, At0 + 0xc), At<float>(Z, At0 + 0x10),
+                                 At<float>(Z, At0 + 0x14));
+                    for (uint32_t P = 0; Pl >= 0 && P <= At<uint8_t>(Z, At0 + 2); P++)
+                    {
+                        const int64_t Q = Pl + ((int64_t)At<uint16_t>(Z, At0) + P) * 16;
+                        std::fprintf(Dbg, "    plane %g %g %g %g\n", At<float>(Z, Q), At<float>(Z, Q + 4), At<float>(Z, Q + 8), At<float>(Z, Q + 12));
+                    }
+                }
+            }
+            if (Scene.Vision.Film.Set && E > 0) Scene.Vision.Film.Scale = E;
+        }
+
+        // a rawfile stored whole in a zone's bytes (a zone not opened: no session), by name: its
+        // RawFile (0xc: name -1, len 4, buffer -1 at 8) streamed with the name after it, then len
+        // bytes of text ("" when absent, or compressed: the vision files are stored plain)
+        static std::string StreamedRawfile(const ZoneBytes& Z, const std::string& Want)
+        {
+            const std::string Key = Want + '\0';
+            const auto* B = Z.data();
+            for (const uint8_t* At = B; Z.size() >= 12 && (At = std::search(At, B + Z.size(), Key.begin(), Key.end())) != B + Z.size(); At++)
+            {
+                const size_t Name = (size_t)(At - B);
+                if (Name < 12) continue;
+                uint32_t Ptr = 0, Len = 0, Buf = 0;
+                std::memcpy(&Ptr, B + Name - 12, 4), std::memcpy(&Len, B + Name - 8, 4), std::memcpy(&Buf, B + Name - 4, 4);
+                if (Ptr != 0xFFFFFFFFu || Buf != 0xFFFFFFFFu || Name + Key.size() + Len > Z.size()) continue;
+                return std::string(reinterpret_cast<const char*>(B + Name + Key.size()), Len);
+            }
+            return {};
+        }
+
+        // a rawfile of the zone by name, as text ("" when absent)
+        std::string RawfileText(const std::string& Want) const
+        {
+            for (const auto& I : Walk().Instances)
+            {
+                if (I.Parent >= 0 || !OwnerIs(I, "rawfile")) continue;
+                const std::string Nm = AssetName(Kind::Rawfile, I.Pos);
+                std::vector<uint8_t> Bytes;
+                bool Inflated = false;
+                if (Nm == Want && !IsReference(Kind::Rawfile, Nm, I.Pos) && RawfileData(I.Pos, Nm, Bytes, Inflated))
+                    return std::string(Bytes.begin(), Bytes.end());
+            }
+            return {};
+        }
+
+        // The level's effects as lights and quads (Games/Treyarch/TreyarchMapEffects.h): its createfx
+        // placements' omni lights, and the effects its client script plays on a struct once a notify
+        // comes (Scripted: their lights and oriented sprites, the quads in a group named after it)
+        void ReadEffects(Maps::MapScene& Scene)
+        {
+            // zombie_theater_fx.csc's projector_screen_fx(): on "sip" (screen in place) the screen and the
+            // projector's beam, on the structs struct_theater_screen and struct_theater_projector_beam
+            struct Scripted { const char* Map; const char* Struct; const char* Id; const char* Notify; };
+            static constexpr Scripted Table[] = { { "zombie_theater", "struct_theater_screen", "projector_screen_0", "sip" },
+                                                  { "zombie_theater", "struct_theater_projector_beam", "theater_projector_beam", "sip" } };
+            const std::string Map = fs::path(Scene.Name).stem().string();
+            // a zombies or campaign map's under clientscripts/, a multiplayer map's under clientscripts/mp/
+            std::string Dir = "clientscripts/";
+            auto Ids = TreyarchMapEffects::EffectIds(RawfileText(Dir + Map + "_fx.csc"));
+            if (Ids.empty()) Dir = "clientscripts/mp/", Ids = TreyarchMapEffects::EffectIds(RawfileText(Dir + Map + "_fx.csc"));
+            if (Ids.empty()) return;
+            auto Placements = TreyarchMapEffects::CreateFx(RawfileText(Dir + "createfx/" + Map + "_fx.csc"), Ids);
+            for (const Scripted& S : Table)
+            {
+                TreyarchMapEffects::Placement P;
+                const auto It = Ids.find(S.Id);
+                if (Map != S.Map || It == Ids.end() || !TreyarchMapEffects::Struct(Scene.MapEnts, S.Struct, P.Origin, P.Angles)) continue;
+                P.Id = S.Id, P.Fx = It->second, P.State = std::string("scripted: ") + S.Notify;
+                Placements.push_back(P);
+            }
+            std::map<std::string, int64_t> Effects;
+            for (const auto& I : Walk().Instances)
+                if (I.Parent < 0 && OwnerIs(I, "fx")) Effects.emplace(AssetName(Kind::Fx, I.Pos), I.Pos);
+            auto Z = EffectView();
+            std::map<std::string, uint64_t> MaterialAt;   // the quads' materials, as the effect reader meets them
+            const auto Reader = Treyarch::MaterialReader(GameBlackOps::ReadXMaterial, [this](uint64_t A) { return Off(A); });
+            Z.Material = [&](uint64_t A, Treyarch::EffectZone::MaterialInfo& Out) {
+                MaterialAt[Z.Asset(A, 4)] = A;
+                return Reader(A, Out);
+            };
+            std::map<std::string, TreyarchMapEffects::Parts> Read;
+            std::map<std::string, int> Groups;
+            for (const auto& P : Placements)
+            {
+                const auto E = Effects.find(P.Fx);
+                if (P.Fx.empty() || E == Effects.end()) { Counter("map_fx_unread")++; continue; }
+                const bool Quads = !P.State.empty();
+                const std::string Key = P.Fx + (Quads ? "|q" : "");
+                if (!Read.count(Key))
+                {
+                    std::string Json;
+                    Read[Key] = Treyarch::ReadEffect(Z, Treyarch::EffectLayout::Bo1, E->second, P.Fx, Json) ? TreyarchMapEffects::Read(Json, Quads)
+                                                                                                         : TreyarchMapEffects::Parts{};
+                }
+                const auto& Parts = Read[Key];
+                float Axis[9];
+                TreyarchMapEffects::Axis(P.Angles, Axis);
+                for (Maps::Light L : Parts.Lights)
+                {
+                    const float Off3[3] = { L.Origin[0], L.Origin[1], L.Origin[2] };
+                    for (int A = 0; A < 3; A++) L.Origin[A] = P.Origin[A] + Off3[0] * Axis[A] + Off3[1] * Axis[3 + A] + Off3[2] * Axis[6 + A];
+                    const bool Glow = L.Def == "glow";
+                    L.Def = (Glow ? "fx glow:" : "fx:") + P.Fx + (P.State.empty() ? "" : " (" + P.State + ")");
+                    L.Effect = P.State.empty() ? 1 : 2;
+                    Scene.Lights.push_back(L);
+                    Counter(Glow ? "map_fx_glow_lights" : "map_fx_lights")++;
+                }
+                for (const auto& Q : Parts.Quads)
+                {
+                    const auto M = MaterialAt.find(Q.Material);
+                    if (M == MaterialAt.end()) continue;
+                    const std::string Material = Maps::AddMaterial(Scene, GameBlackOps::ReadXMaterial(M->second));
+                    const std::string Model = "fx_quad_" + ExportNaming::SafeFileName(Q.Material);
+                    if (!Scene.Models.count(Model))
+                    {
+                        Maps::Surface Sf;
+                        Sf.Material = Material;
+                        const float Corner[4][2] = { { 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 } };   // left, up
+                        for (const auto& C : Corner)
+                        {
+                            Maps::Vertex V;
+                            V.Pos[0] = Q.Offset[0], V.Pos[1] = Q.Offset[1] + C[0] * Q.Half[0], V.Pos[2] = Q.Offset[2] + C[1] * Q.Half[1];
+                            V.Normal[0] = 1, V.Normal[1] = 0, V.Normal[2] = 0;
+                            const float S = (1 + C[0]) / 2, Tv = (1 - C[1]) / 2;   // its left is the viewer's right
+                            V.Uv[0] = Q.Uv[0] + S * (Q.Uv[2] - Q.Uv[0]), V.Uv[1] = Q.Uv[1] + Tv * (Q.Uv[3] - Q.Uv[1]);
+                            Sf.Vertices.push_back(V);
+                        }
+                        Sf.Indices = { 0, 1, 2, 0, 2, 3 };
+                        Scene.Models[Model].Name = Model;
+                        Scene.Models[Model].Surfaces.push_back(std::move(Sf));
+                    }
+                    auto G = Groups.find(P.State);
+                    if (G == Groups.end())
+                    {
+                        Maps::Group Grp;
+                        Grp.Name = "effects (" + P.State + ")";
+                        Grp.Kind = "effect_scripted";   // map_effects scripted keeps it (Maps::KeepEffects)
+                        G = Groups.emplace(P.State, (int)Scene.Groups.size()).first;
+                        Scene.Groups.push_back(Grp);
+                    }
+                    Maps::Instance In;
+                    In.Name = "fx_" + P.Id, In.Model = Model, In.Group = G->second;
+                    std::copy(Axis, Axis + 9, In.Axis);
+                    std::copy(P.Origin, P.Origin + 3, In.Origin);
+                    Scene.StaticInstances.push_back(In);
+                    Counter("map_fx_quads")++;
+                }
+            }
+        }
+
+        // The light grid (GfxWorld + 0x218, OAT's T5 GfxLightGrid: mins 8, maxs 0xe, rowAxis 0x14,
+        // colAxis 0x18, rowDataStart 0x1c, rawRowDataSize 0x20, rawRowData 0x24, entryCount 0x28,
+        // entries 0x2c, colorCount 0x30, colors 0x34): copied, decoded when the export asks
+        // (map_lighting, Games/T5/LightGrid.h)
+        void ReadLightGrid(Maps::MapScene& Scene, const TreyarchLook::Tweaks& Set, const std::vector<T5PrimaryLights::Light>& Lights)
+        {
+            const int64_t World = Root("gfx_map");
+            if (World < 0) return;
+            const auto& Z = Image();
+            const int64_t G = World + 0x218;
+            T5LightGrid::Raw R;
+            if (Set.Grid) R.Intensity = Set.GridIntensity, R.Contrast = Set.GridContrast;
+            if (Lights.size() > 1 && Lights[1].Type == 1)
+                for (int K = 0; K < 3; K++) R.Sun[K] = Lights[1].Diffuse[K], R.SunDir[K] = Lights[1].Dir[K];
+            for (int A = 0; A < 3; A++) R.Mins[A] = At<uint16_t>(Z, G + 8 + A * 2), R.Maxs[A] = At<uint16_t>(Z, G + 0xe + A * 2);
+            R.RowAxis = At<uint32_t>(Z, G + 0x14), R.ColAxis = At<uint32_t>(Z, G + 0x18);
+            if (R.RowAxis > 2 || R.Maxs[R.RowAxis] < R.Mins[R.RowAxis]) return;
+            const auto Copy = [&](int64_t Ptr, uint64_t N, auto& Out) {
+                const int64_t P = Off(PointerAt(Ptr));
+                if (P < 0 || N == 0 || P + (int64_t)N > (int64_t)Z.size()) return false;
+                Out.resize(N / sizeof(Out[0]));
+                std::memcpy(Out.data(), Z.data() + P, Out.size() * sizeof(Out[0]));
+                return true;
+            };
+            const uint64_t Rows = (uint64_t)R.Maxs[R.RowAxis] - R.Mins[R.RowAxis] + 1;
+            if (!Copy(G + 0x1c, Rows * 2, R.RowStart) || !Copy(G + 0x24, At<uint32_t>(Z, G + 0x20), R.Rows) ||
+                !Copy(G + 0x2c, (uint64_t)At<uint32_t>(Z, G + 0x28) * 4, R.Entries) || !Copy(G + 0x34, (uint64_t)At<uint32_t>(Z, G + 0x30) * 168, R.Colors))
+                return;
+            Scene.Lighting = T5LightGrid::Make(std::move(R));
+        }
+
+        // An in-zone image's texels, RGBA from 0 to 1 at the precision stored (A8R8G8B8 21, X8R8G8B8 22,
+        // R5G6B5 23, G16R16 34 in r and g: its 16 bits, Kino's ambient a quarter darker on the high
+        // byte alone and half its highlight texels 0; one level)
+        bool ZonePixels(int64_t Pos, uint32_t& W, uint32_t& H, std::vector<float>& Rgba)
+        {
+            const auto& Z = Image();
+            const int64_t Def = Pos < 0 ? -1 : Off(PointerAt(Pos));
+            if (Def < 0) return false;
+            W = At<uint16_t>(Z, Pos + ImageWidth), H = At<uint16_t>(Z, Pos + ImageHeight);
+            const uint32_t Format = At<uint32_t>(Z, Def + 4);
+            if (Format == 0x31545844 && W % 4 == 0 && H % 4 == 0)   // DXT1 (the primary lightmap)
+            {
+                const uint64_t Bytes = (uint64_t)W * H / 2;
+                if (W == 0 || Bytes > At<uint32_t>(Z, Def + 8) || Def + 0xc + (int64_t)Bytes > (int64_t)Z.size()) return false;
+                Rgba.assign((size_t)W * H * 4, 1.0f);
+                const uint8_t* S = Z.data() + Def + 0xc;
+                for (uint32_t By = 0; By < H / 4; By++)
+                    for (uint32_t Bx = 0; Bx < W / 4; Bx++, S += 8)
+                    {
+                        const uint16_t C0 = (uint16_t)(S[0] | S[1] << 8), C1 = (uint16_t)(S[2] | S[3] << 8);
+                        float P[4][3];
+                        for (int K = 0; K < 2; K++)
+                        {
+                            const uint16_t C = K ? C1 : C0;
+                            P[K][0] = ((C >> 11) & 31) / 31.0f, P[K][1] = ((C >> 5) & 63) / 63.0f, P[K][2] = (C & 31) / 31.0f;
+                        }
+                        for (int J = 0; J < 3; J++)
+                            if (C0 > C1)
+                                P[2][J] = (2 * P[0][J] + P[1][J]) / 3, P[3][J] = (P[0][J] + 2 * P[1][J]) / 3;
+                            else
+                                P[2][J] = (P[0][J] + P[1][J]) / 2, P[3][J] = 0;
+                        const uint32_t Bits = (uint32_t)(S[4] | S[5] << 8 | S[6] << 16 | (uint32_t)S[7] << 24);
+                        for (int T = 0; T < 16; T++)
+                        {
+                            const int I = (Bits >> (2 * T)) & 3;
+                            float* O = &Rgba[(((size_t)By * 4 + T / 4) * W + Bx * 4 + T % 4) * 4];
+                            O[0] = P[I][0], O[1] = P[I][1], O[2] = P[I][2];
+                        }
+                    }
+                return true;
+            }
+            const uint64_t N = (uint64_t)W * H, Bytes = N * (Format == 23 ? 2 : 4);
+            if ((Format != 21 && Format != 22 && Format != 23 && Format != 34) || N == 0 || Bytes > At<uint32_t>(Z, Def + 8) ||
+                Def + 0xc + (int64_t)Bytes > (int64_t)Z.size())
+            {
+                if (FILE* Dbg = Maps::DebugFile()) std::fprintf(Dbg, "[map] lightmap image format %u %ux%u unread\n", Format, W, H);
+                return false;
+            }
+            const uint8_t* S = Z.data() + Def + 0xc;
+            if (FILE* Dbg = Maps::DebugFile())
+                std::fprintf(Dbg, "[map] lightmap image format %u %ux%u levels %u flags %x size %u def %llx\n", Format, W, H, At<uint8_t>(Z, Def),
+                             At<uint8_t>(Z, Def + 1), At<uint32_t>(Z, Def + 8), (long long)Def);
+            Rgba.resize(N * 4);
+            for (uint64_t P = 0; P < N; P++)
+            {
+                float* O = &Rgba[4 * P];
+                if (Format == 23)   // R5G6B5: each field over its maximum
+                {
+                    const uint16_t V = (uint16_t)(S[2 * P] | (S[2 * P + 1] << 8));
+                    O[0] = ((V >> 11) & 31) / 31.0f, O[1] = ((V >> 5) & 63) / 63.0f, O[2] = (V & 31) / 31.0f, O[3] = 1;
+                }
+                else if (Format == 34)   // G16R16: two 16-bit UNORM (r low word, g high word)
+                {
+                    O[0] = (uint16_t)(S[4 * P] | (S[4 * P + 1] << 8)) / 65535.0f;
+                    O[1] = (uint16_t)(S[4 * P + 2] | (S[4 * P + 3] << 8)) / 65535.0f;
+                    O[2] = 0, O[3] = 1;
+                }
+                else
+                {
+                    O[0] = S[4 * P + 2] / 255.0f, O[1] = S[4 * P + 1] / 255.0f, O[2] = S[4 * P] / 255.0f;
+                    O[3] = Format == 21 ? S[4 * P + 3] / 255.0f : 1;
+                }
+            }
+            return true;
+        }
+
+        // A Black Ops lightmap as its world pixel shaders decode it (wc_l_sm_r0c0n0s0x0 on zombie_theater,
+        // 2026-12-18): lightmapSamplerSecondary is two pages stacked (top at v / 2, bottom at v / 2 + 1/2),
+        // lightmapSamplerSecondaryB one (its r, g times 31.875 the two luminances). Ambient = r_B *
+        // 31.875 * (4 top.r, 2 (1 - top.r - top.b), 4 top.b); highlight the same of the bottom page with
+        // g_B; their direction a tangent-space slope (top.g, bottom.g) * 4 - 2. Diffuse = ambient *
+        // (0.4 + 0.6 exp(-|n|^2)) + highlight * saturate(w (1 + dot(d, n))), w = (0.4 + 0.6
+        // exp(-|d|^2)) (0.4 + 0.6 exp(-|n|^2)), n the normal map's slope (the import script's lightmap
+        // group evaluates it per pixel). Written as three pages: ambient, highlight (linear RGB) and the
+        // slope d as stored (top.g, bottom.g bytes: MapScene.h's Lightmap::Slope).
+        bool DecodeLightmap(int64_t Array, Maps::Lightmap& Lm)
+        {
+            uint32_t W = 0, H = 0, Wb = 0, Hb = 0;
+            std::vector<float> Sec, SecB;
+            if (!ZonePixels(Off(PointerAt(Array + 4)), W, H, Sec) || !ZonePixels(Off(PointerAt(Array + 8)), Wb, Hb, SecB) || H % 2) return false;
+            const uint32_t Hp = H / 2;
+            Lm.Width = W, Lm.Height = Hp;
+            Lm.Ambient.resize((size_t)W * Hp * 3);
+            Lm.Highlight.resize((size_t)W * Hp * 3);
+            Lm.Slope.resize((size_t)W * Hp * 2);
+            Lm.TangentSlope = true;
+            for (uint32_t Y = 0; Y < Hp; Y++)
+                for (uint32_t X = 0; X < W; X++)
+                {
+                    const size_t K = (size_t)Y * W + X;
+                    const float* T = &Sec[K * 4];
+                    const float* B = &Sec[((size_t)(Y + Hp) * W + X) * 4];
+                    const float* L2 = &SecB[((size_t)(Y * Hb / Hp) * Wb + X * Wb / W) * 4];
+                    const float La = L2[0] * 31.875f, Lh = L2[1] * 31.875f;
+                    const float Tr = T[0], Tb = T[2], Br = B[0], Bb = B[2];
+                    const float Amb[3] = { 4 * Tr, 2 * (1 - Tr - Tb), 4 * Tb }, Hi[3] = { 4 * Br, 2 * (1 - Br - Bb), 4 * Bb };
+                    for (int C = 0; C < 3; C++)
+                    {
+                        Lm.Ambient[K * 3 + C] = (std::max)(0.0f, La * Amb[C]);
+                        Lm.Highlight[K * 3 + C] = (std::max)(0.0f, Lh * Hi[C]);
+                    }
+                    Lm.Slope[K * 2] = (uint8_t)std::lround(T[1] * 255), Lm.Slope[K * 2 + 1] = (uint8_t)std::lround(B[1] * 255);
+                }
+            if (FILE* Dbg = Maps::DebugFile()) std::fprintf(Dbg, "[map] lightmap %d %ux%u (B %ux%u)\n", Lm.Index, W, Hp, Wb, Hb);
+            return true;
         }
 
     private:
@@ -741,10 +1234,10 @@ namespace
         // ones the first level's, for its create-a-class players), the campaign's (<zone>_patch,
         // patch, common). The multiplayer types (mptype) are left out: no zone holds their bodies.
         std::vector<std::string> AnimOwnerDocuments() const override { return GscAnimOwners::Documents(); }
-        // the char_heads setting (its zones' CharacterHeads)
+        // the char_heads setting (its zones' CharacterHeads), map_effects (ReadEffects)
         const std::vector<DiskGame::Setting>& Settings() const override
         {
-            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads };
+            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::MapEffects };
             return Own;
         }
         void AnimOwners(const ExportOptions& Options, const std::vector<AnimZone>& Zones, ::AnimOwners::Book& Out) const override

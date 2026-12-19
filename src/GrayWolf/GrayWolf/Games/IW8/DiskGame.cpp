@@ -101,13 +101,53 @@ namespace
         return L;
     }
 
-    // The techsets_ zones defining what a zone's headers name: the zone's own, then the common and
-    // global ones, beside the .ff; pulled there from the install's storage (Packages) when missing
-    std::vector<fs::path> BookZones(const std::string& Path, CoDPackageCache* Packages)
+    // Whether an install keeps its zones as plain files, read where they are: the Steam one (the
+    // root, french\, worldwide\), as against Battle.net's CASC storage (.build.info), whose zones are
+    // pulled into the cache folder with their .fp patches
+    bool InPlace(const std::string& Install)
     {
-        const fs::path Dir = fs::path(Path).parent_path();
         std::error_code Ec;
-        if (!fs::exists(Dir / "techsets_common.ff", Ec) && Packages != nullptr)
+        return !Install.empty() && fs::is_directory(Install, Ec) && !fs::is_regular_file(fs::path(Install) / ".build.info", Ec);
+    }
+
+    // A zone of an in-place install by its file name: in its root, else in one of its folders (the
+    // language ones); empty when it has none
+    std::string InstallZone(const std::string& Install, const std::string& Name)
+    {
+        std::error_code Ec;
+        if (const fs::path P = fs::path(Install) / Name; fs::is_regular_file(P, Ec)) return P.string();
+        for (const auto& E : fs::directory_iterator(Install, fs::directory_options::skip_permission_denied, Ec))
+            if (E.is_directory(Ec))
+                if (const fs::path P = E.path() / Name; fs::is_regular_file(P, Ec)) return P.string();
+        return {};
+    }
+
+    // A file name against a pattern of * and ? (casc:<pattern>), case ignored
+    bool NameMatches(const std::string& Name, const std::string& Pattern)
+    {
+        const std::string N = ExportNaming::Lower(Name), P = ExportNaming::Lower(Pattern);
+        size_t I = 0, J = 0, Star = std::string::npos, Mark = 0;
+        while (I < N.size())
+        {
+            if (J < P.size() && (P[J] == '?' || P[J] == N[I])) I++, J++;
+            else if (J < P.size() && P[J] == '*') Star = J++, Mark = I;
+            else if (Star != std::string::npos) J = Star + 1, I = ++Mark;
+            else return false;
+        }
+        while (J < P.size() && P[J] == '*') J++;
+        return J == P.size();
+    }
+
+    // The techsets_ zones defining what a zone's headers name: the zone's own, then the common and
+    // global ones, beside the .ff; when missing there, an in-place install's own (a language
+    // folder's zone has none beside it), else pulled there from the install's storage (Packages)
+    std::vector<fs::path> BookZones(const std::string& Path, CoDPackageCache* Packages, const std::string& Install)
+    {
+        fs::path Dir = fs::path(Path).parent_path();
+        std::error_code Ec;
+        if (!fs::exists(Dir / "techsets_common.ff", Ec) && InPlace(Install))
+            Dir = Install;
+        else if (!fs::exists(Dir / "techsets_common.ff", Ec) && Packages != nullptr)
         {
             std::string Error;
             TreyarchPackages::ExtractFastFiles(Packages, "techsets_*.ff", Dir.string(), Error, ".fp");
@@ -215,8 +255,8 @@ namespace
     class IW8Zone final : public IWZone
     {
     public:
-        IW8Zone(const std::string& Path, std::string CacheDir, std::shared_ptr<CoDPackageCache> Packages)
-            : IWZone(Path), Books(MaterialLayout(), std::move(CacheDir), [Path, Packages] { return BookZones(Path, Packages.get()); })
+        IW8Zone(const std::string& Path, std::string CacheDir, std::shared_ptr<CoDPackageCache> Packages, const std::string& Install)
+            : IWZone(Path), Books(MaterialLayout(), std::move(CacheDir), [Path, Packages, Install] { return BookZones(Path, Packages.get(), Install); })
         {
             using namespace DiskGame;
             CamoPackages = Packages;
@@ -331,6 +371,7 @@ namespace
                 const fs::path Dir = fs::path(FastFilePath()).parent_path();
                 std::error_code Ec;
                 if (fs::exists(Dir / N, Ec)) return (Dir / N).string();
+                if (InPlace(Install)) return InstallZone(Install, N);
                 std::string Error;
                 // (an index build's workers pull their zones one at a time)
                 std::unique_lock<std::mutex> Pulling;
@@ -463,6 +504,7 @@ namespace
                     return Books.Find(Name, Out);
                 });
                 Beside.Serve();
+                Transients.Serve();
             }
         }
         // localize (0x10): the key at 0, the text at 8 encrypted with the string cipher
@@ -595,15 +637,15 @@ namespace
         // are loaded beside (Games/IW/IwBesideZones.h, the zone giving the most first), and each such
         // LOD pointed at the xmodelsurfs there and its surfaces, as the game's load-time fixup would
         // (lod.surfs = modelSurfs->surfs). Once per zone, before the models are read.
-        void LoadMeshesBeside(const DiskGame::Context& C)
+        using LodList = std::vector<std::pair<int64_t, uint64_t>>;   // a LOD's offset, its xmodelsurfs' key
+        // the LODs of the models Wanted says whose xmodelsurfs is a name-only header here
+        LodList LodsElsewhere(const std::function<bool(int64_t)>& Wanted)
         {
-            if (BesideTried) return;
-            BesideTried = true;
             const IWZone::LodLayout L = ModelLods();
-            std::vector<std::pair<int64_t, uint64_t>> Lods;   // a LOD's offset, its xmodelsurfs' key
+            LodList Lods;
             for (const auto& I : Walk().Instances)
             {
-                if (!OwnerIs(I, L.Owner) || !C.Wants(DiskGame::Kind::Model, AssetName(DiskGame::Kind::Model, I.Pos))) continue;
+                if (!OwnerIs(I, L.Owner) || !Wanted(I.Pos)) continue;
                 const int64_t N = std::min<int64_t>(At<uint8_t>(Image(), I.Pos + L.LodCount), L.MaxLods);
                 for (int64_t Lod = 0; Lod < N; Lod++)
                 {
@@ -614,6 +656,43 @@ namespace
                         Lods.emplace_back(Base, SurfsKey(Name.substr(1)));
                 }
             }
+            return Lods;
+        }
+        // Points each LOD whose xmodelsurfs one of From's zones holds at it and its surfaces; returns
+        // how many
+        size_t LinkLods(const IwBeside::Set& From, const LodList& Lods)
+        {
+            const IWZone::LodLayout L = ModelLods();
+            // each xmodelsurfs with surfaces in the zones loaded beside, by key: its served address and its surfaces'
+            const auto Text = [&From](uint64_t Address) {
+                std::string S;
+                for (const uint8_t* P; S.size() < 1024 && (P = From.Locate(Address + S.size(), 1)) != nullptr && *P != 0;) S.push_back((char)*P);
+                return S;
+            };
+            std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> Meshes;
+            for (const auto& Z : From.All())
+                for (const auto& I : Z->R.Instances)
+                    if (I.Owner < Z->R.OwnerNames.size() && Z->R.OwnerNames[I.Owner] == "xmodelsurfs" &&
+                        (uint64_t)I.Pos + L.ModelSurfsSurfs + 8 <= Z->Bytes.size())
+                        if (const uint64_t Surfs = ExportNaming::At<uint64_t>(Z->Bytes, I.Pos + L.ModelSurfsSurfs); From.Locate(Surfs, 1) != nullptr)
+                            if (const std::string Name = Text(ExportNaming::At<uint64_t>(Z->Bytes, I.Pos)); !Name.empty() && Name[0] != ',')
+                                Meshes.try_emplace(SurfsKey(Name), Z->Base + (uint64_t)I.Pos, Surfs);
+            size_t Linked = 0;
+            for (const auto& [Base, Key] : Lods)
+            {
+                const auto It = Meshes.find(Key);
+                if (It == Meshes.end()) continue;
+                Live().Poke((uint64_t)(Base + L.LodModelSurfs), It->second.first);
+                Live().Poke((uint64_t)(Base + L.LodSurfs), It->second.second);
+                Linked++;
+            }
+            return Linked;
+        }
+        void LoadMeshesBeside(const DiskGame::Context& C)
+        {
+            if (BesideTried) return;
+            BesideTried = true;
+            const LodList Lods = LodsElsewhere([&](int64_t Pos) { return C.Wants(DiskGame::Kind::Model, AssetName(DiskGame::Kind::Model, Pos)); });
             Counter("model_lods_elsewhere") += Lods.size();
             if (Lods.empty()) return;
             std::set<uint64_t> Wanted;
@@ -632,30 +711,9 @@ namespace
             const auto* Loaded = ExportWriters::ZoneProfile(Profile(), ProfileError);
             if (Loaded == nullptr || Paths.empty()) return;
             std::map<std::string, size_t> Counts;
-            Beside.Load(Paths, *Loaded, Live().Origin() + Image().size(), Counts);
+            Beside.Load(Paths, *Loaded, std::max<uint64_t>(Live().Origin() + Image().size(), Transients.End()), Counts);
             for (const auto& [K, N] : Counts) Counter(K) += N;
-            // each xmodelsurfs with surfaces in the zones loaded beside, by key: its served address and its surfaces'
-            const auto Text = [this](uint64_t Address) {
-                std::string S;
-                for (const uint8_t* P; S.size() < 1024 && (P = Beside.Locate(Address + S.size(), 1)) != nullptr && *P != 0;) S.push_back((char)*P);
-                return S;
-            };
-            std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> Meshes;
-            for (const auto& Z : Beside.All())
-                for (const auto& I : Z->R.Instances)
-                    if (I.Owner < Z->R.OwnerNames.size() && Z->R.OwnerNames[I.Owner] == "xmodelsurfs" &&
-                        (uint64_t)I.Pos + L.ModelSurfsSurfs + 8 <= Z->Bytes.size())
-                        if (const uint64_t Surfs = ExportNaming::At<uint64_t>(Z->Bytes, I.Pos + L.ModelSurfsSurfs); Beside.Locate(Surfs, 1) != nullptr)
-                            if (const std::string Name = Text(ExportNaming::At<uint64_t>(Z->Bytes, I.Pos)); !Name.empty() && Name[0] != ',')
-                                Meshes.try_emplace(SurfsKey(Name), Z->Base + (uint64_t)I.Pos, Surfs);
-            for (const auto& [Base, Key] : Lods)
-            {
-                const auto It = Meshes.find(Key);
-                if (It == Meshes.end()) continue;
-                Live().Poke((uint64_t)(Base + L.LodModelSurfs), It->second.first);
-                Live().Poke((uint64_t)(Base + L.LodSurfs), It->second.second);
-                Counter("model_lods_beside")++;
-            }
+            Counter("model_lods_beside") += LinkLods(Beside, Lods);
             Beside.Serve();
         }
 
@@ -664,6 +722,36 @@ namespace
         bool CamoTableCounted = false;
         IwBeside::Set Beside;   // the zones holding the xmodelsurfs this one names only (LoadMeshesBeside)
         bool BesideTried = false;
+        IwBeside::Set Transients;   // a level's transient zones, for its world (LoadTransients)
+
+        // A level's transient zones (*_tr.ff beside it; a campaign level keeps most of its world
+        // there: hometown's 2 212 world buffers name 8 transient zones, its own 16 buffers), which
+        // the game streams in as the player goes. The level holds one fx_map_trzone per transient
+        // zone, named as its file (proxywar's are pw_*_tr: no name prefix to go by). Loaded beside,
+        // walked and linked (Games/IW/IwBesideZones.h), placed above Above.
+        void LoadTransients(uint64_t Above)
+        {
+            std::string Error;
+            const auto* Loaded = ExportWriters::ZoneProfile(Profile(), Error);
+            if (Loaded == nullptr) return;
+            const fs::path Dir = fs::path(FastFilePath()).parent_path();
+            std::error_code Ec;
+            std::set<std::string> Names;
+            // the level names its transient zones: one fx_map_trzone per zone, named as its file
+            // (proxywar's are pw_*_tr)
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "fx_map_trzone"))
+                    if (std::string N = ExportNaming::Lower(StringAt(PointerAt(I.Pos)));
+                        N.ends_with("_tr") && N != ExportNaming::Lower(Name()) && fs::exists(Dir / (N + ".ff"), Ec))
+                        Names.insert(N);
+            Counter("map_transient_zones_listed") += Names.size();
+            std::vector<std::string> Paths;
+            for (const auto& N : Names) Paths.push_back((Dir / (N + ".ff")).string());
+            std::map<std::string, size_t> Counts;
+            Transients.Load(Paths, *Loaded, Above, Counts);
+            for (const auto& [K, N] : Counts) Counter(K) += N;
+            Counter("map_transient_zones_loaded") += Transients.All().size();
+        }
         // the readers' lookup into Books while the zone is served (after Books: it ends first)
         std::optional<CoDAssets::Scoped<decltype(GameModernWarfare4::ImagesElsewhere)>> ImagesServed;
     };
@@ -824,7 +912,9 @@ namespace
     constexpr int64_t SurfaceSize = 0x28, SurfVertices = 8, SurfTris = 10, SurfFirstIndex = 12, SurfMaterial = 0x10, SurfBuffer = 0x18;
     // A buffer record (88): its transient zone i32 0, uv layers i32 4, then byte offsets: the
     // positions (3 floats) in the zone's position data 8, the packed normals (u32) 12, the colours
-    // (4 bytes) 20 and the uvs (2 floats per layer) 24 in its other data
+    // 20 and the uvs (2 floats per layer) 24 in its other data. A colour is 4 bytes, 8 when the
+    // buffer has more than four layers (layer k's weight its byte k: mp_shipment's 8 five-layer
+    // buffers, 576 vertices: byte 0 always 255, 1-4 vary, 5-7 always 0)
     constexpr int64_t BufferSize = 88, BufLayers = 4, BufPositions = 8, BufNormals = 12, BufColors = 20, BufUvs = 24;
     // GfxWorldTransientZone (gfx_map_trzone, 0x148): position data size u32 0x10, other data size
     // u32 0x14, their pointers 0x18 and 0x20; index count u32 0xa8, the u16 indices at 0xb0
@@ -855,39 +945,129 @@ namespace
             std::fprintf(Dbg, "[map] %s surfaces %u at %llx buffers %u at %llx positions %llx (%lld) other %llx (%lld) indices %u at %llx brushes %d\n",
                          Scene.Name.c_str(), SurfaceCount, (long long)Surfaces, BufferCount, (long long)Buffers, (long long)Pos,
                          (long long)PosSize, (long long)Aux, (long long)AuxSize, IndexCount, (long long)Indices, BrushCount);
+        if (Dbg && Buffers >= 0)
+        {
+            std::map<int32_t, uint32_t> ByZone;
+            for (uint32_t B = 0; B < BufferCount && Buffers + (int64_t)(B + 1) * BufferSize <= Size; B++) ByZone[At<int32_t>(Img, Buffers + (int64_t)B * BufferSize)]++;
+            std::fprintf(Dbg, "[map] own transient zone %d '%s'; buffers by transient zone:", Tr < 0 ? -1 : At<int32_t>(Img, Tr + 8),
+                         Tr < 0 ? "" : StringAt(PointerAt(Tr)).c_str());
+            for (const auto& [Z, N] : ByZone) std::fprintf(Dbg, " %d:%u", Z, N);
+            std::fprintf(Dbg, "\n");
+        }
+
+        // the transient zones' data by their index (gfx_map_trzone: name 0, index i32 8): this
+        // zone's own, and the level's transient zones when its buffers name others (a campaign
+        // level: LoadTransients); a buffer whose transient zone is not found reads the own one
+        struct TrData
+        {
+            const uint8_t* Pos = nullptr;
+            int64_t PosSize = 0;
+            const uint8_t* Aux = nullptr;
+            int64_t AuxSize = 0;
+            const uint8_t* Idx = nullptr;
+            int64_t IndexCount = 0;   // the indices readable
+        };
+        TrData Own;
+        const int32_t OwnIndex = Tr < 0 ? -1 : At<int32_t>(Img, Tr + 8);
+        if (Pos >= 0 && Aux >= 0 && Pos <= Size && Aux <= Size)
+        {
+            Own.Pos = Img.data() + Pos, Own.PosSize = std::min<int64_t>(PosSize, Size - Pos);
+            Own.Aux = Img.data() + Aux, Own.AuxSize = std::min<int64_t>(AuxSize, Size - Aux);
+        }
+        if (Indices >= 0 && Indices <= Size) Own.Idx = Img.data() + Indices, Own.IndexCount = std::min<int64_t>(IndexCount, (Size - Indices) / 2);
+        std::unordered_map<int32_t, TrData> TrZones;
+        bool Elsewhere = false;
+        for (uint32_t B = 0; Buffers >= 0 && B < BufferCount && Buffers + (int64_t)(B + 1) * BufferSize <= Size; B++)
+            Elsewhere = Elsewhere || At<int32_t>(Img, Buffers + (int64_t)B * BufferSize) != OwnIndex;
+        if (Elsewhere)
+        {
+            if (Transients.Empty())
+            {
+                LoadTransients(std::max<uint64_t>(Live().Origin() + Img.size(), Beside.End()));
+                // the placed models whose meshes are the transient zones' (most of a level's props)
+                Counter("map_model_lods_transient") += LinkLods(Transients, LodsElsewhere([](int64_t) { return true; }));
+                Transients.Serve();
+            }
+            for (const auto& S : Transients.All())
+                for (const auto& I : S->R.Instances)
+                {
+                    if (I.Owner >= S->R.OwnerNames.size() || S->R.OwnerNames[I.Owner] != "gfx_map_trzone" || (uint64_t)I.Pos + TrIndices + 8 > S->Bytes.size()) continue;
+                    const auto Get32 = [&](int64_t At) { return ExportNaming::At<uint32_t>(S->Bytes, I.Pos + At); };
+                    const auto Get64 = [&](int64_t At) { return ExportNaming::At<uint64_t>(S->Bytes, I.Pos + At); };
+                    TrData D;
+                    D.PosSize = Get32(TrPosSize), D.AuxSize = Get32(TrAuxSize), D.IndexCount = Get32(TrIndexCount);
+                    D.Pos = Transients.Locate(Get64(TrPos), (uint64_t)std::max<int64_t>(D.PosSize, 1));
+                    D.Aux = Transients.Locate(Get64(TrAux), (uint64_t)std::max<int64_t>(D.AuxSize, 1));
+                    D.Idx = Transients.Locate(Get64(TrIndices), (uint64_t)std::max<int64_t>(D.IndexCount * 2, 1));
+                    const int32_t Index = (int32_t)Get32(8);
+                    if (D.Pos != nullptr && D.Aux != nullptr && D.Idx != nullptr && Index != OwnIndex && TrZones.emplace(Index, D).second)
+                        Counter("map_transient_zones_read")++;
+                    if (Dbg)
+                        std::fprintf(Dbg, "[map] transient zone %d '%s': positions %lld other %lld indices %lld%s\n", Index,
+                                     S->Name.c_str(),(long long)D.PosSize, (long long)D.AuxSize, (long long)D.IndexCount,
+                                     D.Pos && D.Aux && D.Idx ? "" : " (not located)");
+                }
+        }
+        const auto ZoneOf = [&](int64_t Rec) -> const TrData& {
+            if (TrZones.empty()) return Own;
+            const auto It = TrZones.find(At<int32_t>(Img, Rec));
+            return It == TrZones.end() ? Own : It->second;
+        };
+        const auto F32 = [](const uint8_t* P) {
+            float F;
+            std::memcpy(&F, P, 4);
+            return F;
+        };
         // a vertex: its buffer's number in the high 16 bits, its index in that buffer in the low
         const Maps::WorldBuilder::Fetch Fetch = [&](uint32_t Key, Maps::Vertex& V) {
             const uint32_t B = Key >> 16, I = Key & 0xffff;
-            if (B >= BufferCount || Buffers < 0 || Pos < 0 || Aux < 0) return false;
+            if (B >= BufferCount || Buffers < 0) return false;
             const int64_t Rec = Buffers + (int64_t)B * BufferSize;
+            const TrData& Z = ZoneOf(Rec);
+            if (Z.Pos == nullptr || Z.Aux == nullptr) return false;
             const int64_t P = At<int32_t>(Img, Rec + BufPositions) + (int64_t)I * 12;
-            if (P < 0 || P + 12 > PosSize) return false;
-            for (int K = 0; K < 3; K++) V.Pos[K] = At<float>(Img, Pos + P + K * 4);
+            if (P < 0 || P + 12 > Z.PosSize) return false;
+            for (int K = 0; K < 3; K++) V.Pos[K] = F32(Z.Pos + P + K * 4);
             const int64_t N = At<int32_t>(Img, Rec + BufNormals) + (int64_t)I * 4;
-            const int64_t Cl = At<int32_t>(Img, Rec + BufColors) + (int64_t)I * 4;
             const int32_t Layers = std::max(At<int32_t>(Img, Rec + BufLayers), 1);
+            const int64_t Cl = At<int32_t>(Img, Rec + BufColors) + (int64_t)I * (Layers > 4 ? 8 : 4);
             const int64_t Uv = At<int32_t>(Img, Rec + BufUvs) + (int64_t)I * 8 * Layers;
-            if (N >= 0 && N + 4 <= AuxSize)
+            if (N >= 0 && N + 4 <= Z.AuxSize)
             {
-                const Vector3 Normal = MeshDecode::UnpackPackedQuat(At<uint32_t>(Img, Aux + N));
+                uint32_t Packed;
+                std::memcpy(&Packed, Z.Aux + N, 4);
+                const Vector3 Normal = MeshDecode::UnpackPackedQuat(Packed);
                 V.Normal[0] = Normal.X, V.Normal[1] = Normal.Y, V.Normal[2] = Normal.Z;
             }
-            if (Cl >= 0 && Cl + 4 <= AuxSize) std::memcpy(V.Color, Img.data() + Aux + Cl, 4);
-            if (Uv >= 0 && Uv + 8 <= AuxSize)
-                for (int K = 0; K < 2; K++) V.Uv[K] = At<float>(Img, Aux + Uv + K * 4);
+            if (Cl >= 0 && Cl + 4 <= Z.AuxSize) std::memcpy(V.Color, Z.Aux + Cl, 4);
+            if (Uv >= 0 && Uv + 8 <= Z.AuxSize)
+                for (int K = 0; K < 2; K++) V.Uv[K] = F32(Z.Aux + Uv + K * 4);
             return true;
         };
         // a blended surface's other UV sets: BufLayers pairs a vertex in a row, the first its Uv
         const Maps::WorldBuilder::FetchUvs MoreUvs = [&](uint32_t Key, float* Out, uint32_t Max) -> uint32_t {
             const uint32_t B = Key >> 16, I = Key & 0xffff;
-            if (B >= BufferCount || Buffers < 0 || Aux < 0) return 0;
+            if (B >= BufferCount || Buffers < 0) return 0;
             const int64_t Rec = Buffers + (int64_t)B * BufferSize;
+            const TrData& Z = ZoneOf(Rec);
+            if (Z.Aux == nullptr) return 0;
             const int32_t Layers = std::max(At<int32_t>(Img, Rec + BufLayers), 1);
             const int64_t Uv = At<int32_t>(Img, Rec + BufUvs) + (int64_t)I * 8 * Layers;
             const uint32_t N = std::min((uint32_t)Layers - 1, Max);
             for (uint32_t L = 0; L < N; L++)
-                if (Uv >= 0 && Uv + (L + 2) * 8 <= AuxSize) std::memcpy(Out + L * 2, Img.data() + Aux + Uv + (L + 1) * 8, 8);
+                if (Uv >= 0 && Uv + (L + 2) * 8 <= Z.AuxSize) std::memcpy(Out + L * 2, Z.Aux + Uv + (L + 1) * 8, 8);
             return N;
+        };
+        // a buffer of more than four layers: layers 4 to 7's weights, its colour's second four bytes
+        const Maps::WorldBuilder::FetchWeights MoreWeights = [&](uint32_t Key, uint8_t* Out) {
+            const uint32_t B = Key >> 16, I = Key & 0xffff;
+            if (B >= BufferCount || Buffers < 0) return;
+            const int64_t Rec = Buffers + (int64_t)B * BufferSize;
+            const TrData& Z = ZoneOf(Rec);
+            if (Z.Aux == nullptr) return;
+            const int64_t Cl = At<int32_t>(Img, Rec + BufColors) + (int64_t)I * 8 + 4;
+            if (At<int32_t>(Img, Rec + BufLayers) > 4 && At<int32_t>(Img, Rec + BufColors) > 0 && Cl + 4 <= Z.AuxSize)
+                std::memcpy(Out, Z.Aux + Cl, 4);
         };
         std::unordered_map<uint64_t, std::string> Materials;
         const auto MaterialOf = [&](uint64_t Address) {
@@ -917,21 +1097,23 @@ namespace
                 return;
             }
             const std::string& Material = MaterialOf(PointerAt(Sf + SurfMaterial));
+            const TrData& Z = ZoneOf(Buffers + (int64_t)Buffer * BufferSize);
             for (uint32_t T = 0; T < Tris; T++)
             {
                 const int64_t I = (int64_t)FirstIndex + (int64_t)T * 3;
-                if (I + 2 >= IndexCount || Indices + (I + 3) * 2 > Size) break;
+                if (Z.Idx == nullptr || I + 3 > Z.IndexCount) break;
                 uint32_t Key[3];
                 bool Inside = true;
                 for (int K = 0; K < 3; K++)
                 {
-                    const uint16_t Local = At<uint16_t>(Img, Indices + (I + K) * 2);
+                    uint16_t Local;
+                    std::memcpy(&Local, Z.Idx + (I + K) * 2, 2);
                     Inside = Inside && Local < Vertices;
                     Key[K] = Buffer << 16 | Local;
                 }
                 if (!Inside || !Mesh.Triangle(Material, Key[0], Key[1], Key[2])) Counter("map_triangles_unread") += 1;
             }
-        }, MoreUvs);
+        }, MoreUvs, {}, MoreWeights);
 
         // ---- the static models: collections of placements of one model each, a placement its
         // origin (3 i32, 1/4096 units), its rotation (4 u16 over [-1, 1], x y z w) and its scale
@@ -1027,10 +1209,11 @@ namespace
         const char* Title() const override { return "Call of Duty: Modern Warfare (2019)"; }
         const char* Engine() const override { return "IW8"; }
         std::vector<std::string> Aliases() const override { return { "mw2019-disk-export" }; }
-        // read on the free part only (multiplayer and Warzone, about 180 of the full game's ~950
-        // zones): the campaign's zones were never walked
-        const char* PartlyTested() const override { return "Tested on multiplayer and Warzone only: campaign assets may be incomplete"; }
-        std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return std::make_unique<IW8Zone>(std::string(), std::string(), nullptr); }
+        // the campaign, co-op and the free part's multiplayer and Warzone zones read exactly (their
+        // block-5 layout checked against recordings); a few full-game multiplayer zones never recorded
+        // still place some reads wrong (58 index names not text)
+        const char* PartlyTested() const override { return "Tested on the campaign, co-op and part of multiplayer: a few multiplayer and Warzone zones (mp_wz_island, mp_broadcast2) may misname some models"; }
+        std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return std::make_unique<IW8Zone>(std::string(), std::string(), nullptr, std::string()); }
         bool ImagesFromCdn() const override { return true; }
         // the char_heads setting (its zones' CharacterHeads)
         const std::vector<DiskGame::Setting>& Settings() const override
@@ -1044,6 +1227,16 @@ namespace
                    std::string& Error) const override
         {
             if (Input.rfind("casc:", 0) != 0) return IDiskGame::Zones(Input, Options, Out, Error);
+            if (InPlace(Options.Install))
+            {
+                // the pattern against the zones' file names, the install's own files
+                std::vector<std::string> Names;
+                if (!ListZones(Options.Install, Options, Names, Error)) return false;
+                for (const auto& N : Names)
+                    if (NameMatches(fs::path(N).filename().string(), Input.substr(5))) Out.push_back((fs::path(Options.Install) / N).string());
+                if (Out.empty()) Error = "no fast file matches " + Input;
+                return !Out.empty();
+            }
             const auto P = Packages(Options, Error);
             if (P != nullptr) Out = TreyarchPackages::ExtractFastFiles(P.get(), Input.substr(5), FastFileDir(Options), Error, ".fp");
             if (P != nullptr && Out.empty()) Error = "no fast file matches " + Input + " " + Error;
@@ -1053,6 +1246,8 @@ namespace
         bool ListZones(const std::string& Install, const DiskGame::ExportOptions& Options, std::vector<std::string>& Names,
                        std::string& Error) const override
         {
+            // Steam's: its files, as any folder install's (the root, french\, worldwide\)
+            if (InPlace(Install)) return IDiskGame::ListZones(Install, Options, Names, Error);
             const auto P = TreyarchPackages::Open<XPAKCache>(Install);
             if (P != nullptr) Names = TreyarchPackages::ListFastFiles(P.get());
             if (Names.empty()) Error = "no fast file in " + Install;
@@ -1072,6 +1267,7 @@ namespace
         bool ResolveZones(const std::string& Install, const std::vector<std::string>& Names, const DiskGame::ExportOptions& Options,
                           std::vector<std::string>& Out, std::string& Error) const override
         {
+            if (InPlace(Install)) return IDiskGame::ResolveZones(Install, Names, Options, Out, Error);
             return TreyarchPackages::ExtractZones(TreyarchPackages::Open<XPAKCache>(Install).get(), Install, Names, FastFileDir(Options), Out, Error, ".fp");
         }
 
@@ -1118,6 +1314,11 @@ namespace
                 const fs::path Beside = fs::path(Zones[0].Zone).parent_path() / "global_stream_mp.ff";
                 std::error_code Ec;
                 if (fs::exists(Beside, Ec)) return { Beside.string() };
+                if (InPlace(Options.Install))
+                {
+                    const std::string Own = InstallZone(Options.Install, "global_stream_mp.ff");
+                    return Own.empty() ? std::vector<std::string>{} : std::vector<std::string>{ Own };
+                }
                 std::string Error;
                 const auto P = Options.Install.empty() ? nullptr : TreyarchPackages::Open<XPAKCache>(Options.Install);
                 return P == nullptr ? std::vector<std::string>{} : TreyarchPackages::ExtractFastFiles(P.get(), "global_stream_mp.ff", FastFileDir(Options), Error, ".fp");
@@ -1136,7 +1337,7 @@ namespace
                 Error = "could not open the packages of " + Options.Install;
                 return nullptr;
             }
-            auto Zone = std::make_unique<IW8Zone>(Path, (fs::path(FastFileDir(Options)) / "iw8_materials").string(), Packages);
+            auto Zone = std::make_unique<IW8Zone>(Path, (fs::path(FastFileDir(Options)) / "iw8_materials").string(), Packages, Options.Install);
             Zone->ServesPackages(std::move(Packages));
             Zone->SetInstall(this, Options, Options.Install);
             if (!Zone->Open(Error)) return nullptr;

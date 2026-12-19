@@ -1197,7 +1197,7 @@ void LoadGamePanel::DrawOptions()
         if (ImGui::IsItemDeactivatedAfterEdit()) Persist();
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip(Disk->FiltersByName() ? "Only the assets whose name contains one of these (comma-separated)"
+            ImGui::SetTooltip(Disk->FiltersByName() ? "Only the assets whose name contains one of these (comma-separated),\nor of a weapon by its whole in-game name (AK-27)"
                                                     : "This game's reader writes each kind whole: every asset is exported");
     }
 

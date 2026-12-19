@@ -36,7 +36,7 @@ namespace StoredNormals
     }
 
     // A material sidecar's normal as the file is written: "xyz" once Patch made it the unit normal
-    // (the live readers' too), "slope" (as stored, x in alpha) when "patchnormals" is off
+    // (the live readers' too), "slope" (as stored, x in alpha) when it is not (NormalsPatched)
     class Adapter final : public Materials::IAdapter
     {
     public:
@@ -45,7 +45,7 @@ namespace StoredNormals
         Materials::Description Describe(const Materials::Source& M) const override
         {
             Materials::Description D = Inner.Describe(M);
-            Materials::SlopeNormals(D, NormalSlope::IwDxt5nm, Patching());
+            Materials::SlopeNormals(D, NormalSlope::IwDxt5nm, Materials::NormalsPatched());
             return D;
         }
     private:

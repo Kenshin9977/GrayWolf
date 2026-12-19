@@ -35,6 +35,11 @@ last four only when named; the [data dumps](data-dumps.md) too).
 | Black Ops 7 | `bo7` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ | ✓ | – | ~ |
 | Modern Warfare 4 | `mw4`, `mw4sp` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ~ | ✓ | ~ | – | ~ |
 
+**Weapons by their in-game name**: the asset search (GUI, `disk-where`, MCP) finds a weapon's
+assets by the name players know, whatever its punctuation (`AK-27`, `ak27`, `.357`), and shows it
+beside them. Names are English; every game with weapons has them except `codol`. They are matched by
+the assets' code names: an asset whose name does not hold one is not found.
+
 `_sp` / `sp` ids are the campaigns. A few games were tested on part of the game only:
 [below](#tested-on-part-of-the-game).
 
@@ -106,8 +111,10 @@ textures, for one). The Load Game panel says so under the game's title, and `dis
 [report](https://github.com/Kenshin9977/GrayWolf/issues) with its export log (`export.log` in the
 output folder, or "Open export log") is welcome.
 
-- **Modern Warfare (2019)**, `mw2019`: tested on the free part only, multiplayer and Warzone (about
-  180 zones of the full game's 950). The campaign (`captive`, `embassy`...) is untested.
+- **Modern Warfare (2019)**, `mw2019`: tested on the campaign (its 14 levels), co-op (`cp_*`) and
+  the multiplayer and Warzone zones of the free part. A few other multiplayer and Warzone zones of the
+  full game (`mp_wz_island`, `mp_broadcast2`, `mp_layover_gw`, `mp_port2_gw`, `common_br_mp`) may
+  still name a few models `#model_<hash>` (58 of about 1 million assets).
 - **Black Ops 7**, `bo7`: tested on multiplayer and zombies. The install read held no campaign zone.
 
 ## Notes, kind by kind
@@ -165,7 +172,8 @@ output folder, or "Open export log") is welcome.
 - **Maps**: world geometry, static models, entities, lights, sky, collision (`--map-collision`), Black
   Ops III and Black Ops 4's AI navigation mesh (`--map-navmesh`) and,
   for Cold War, MWIII, Black Ops 6/7 and Modern Warfare 4, terrain. MW2019 places each scriptable's
-  first model and has no collision; MWIII and Black Ops 6 read their level collision from its Havok
+  first model and has no collision; a MW2019 campaign level reads its world and props from its
+  transient zones (`hometown_*_tr.ff`, `pw_*_tr.ff`...) beside it; MWIII and Black Ops 6 read their level collision from its Havok
   data (SDK 2021), Black Ops 7 and Modern Warfare 4 from theirs (SDK 2024). Black Ops 7 and Modern
   Warfare 4 write a scriptable whose states show different models as one node per state, the
   highest level (or the intact prop) shown and the others hidden: Modern Warfare 4's upgradable DMZ FOB buildings
@@ -173,8 +181,8 @@ output folder, or "Open export log") is welcome.
   assembled from its parts ([Maps](maps.md#scriptables-and-their-states)). MWIII terrain is its
   coarsest level only. Blended surfaces carry each layer's UV set (glTF `TEXCOORD_1`.., Cast
   `u1`..): WWII, MW2019, MWII, MWIII, Vanguard, Black Ops 6 and 7 and Modern Warfare 4, whose
-  layers Blender draws by their vertex weights ([Blended surfaces](maps.md#blended-surfaces)). Black Ops II also writes its baked lightmaps (UVs, the three pages as HDR/PNG images)
-  and its reflection probes ([Maps](maps.md#baked-lighting-black-ops-ii)). Black Ops III bakes its
+  layers Blender draws by their vertex weights ([Blended surfaces](maps.md#blended-surfaces)). Black Ops and Black Ops II also write their baked lightmaps (UVs, the three pages as HDR/PNG images;
+  Black Ops II its reflection probes too: [Maps](maps.md#baked-lighting-black-ops-ii)). Black Ops III bakes its
   probe lighting into every map ([Baked lighting](maps.md#baked-lighting-black-ops-iii); off or raw
   with `--map-lighting`). Both give their sun, a sun lamp in Blender over the baked light
   ([The sun](maps.md#the-sun)). Where a map goes (Blender, Radiant, the
@@ -273,7 +281,7 @@ Black Ops and Black Ops II).
 | Ghosts, Advanced Warfare, Infinite Warfare, MW Remastered, WWII | a `.ff` or the install folder, with the `.pak` / `.toc` files beside the zones |
 | Black Ops III | a `.ff`, with the `.xpak` files beside it |
 | Black Ops 4, Cold War, MW2 Campaign Remastered | the Battle.net storage: `casc:<zone>.ff --install <game>` |
-| Modern Warfare (2019) | a `.ff`, or `casc:<pattern> --install <game>` |
+| Modern Warfare (2019) | a `.ff`, or `casc:<pattern> --install <game>` (Battle.net); Steam keeps the zones as plain files in the install folder, read in place (`--install <folder>` for the dependencies) |
 | Vanguard (Steam) | a `.ff` with `--install <game>` for its `.xsub` files |
 | Modern Warfare II (Steam, Xbox app) | a `.ff` with `--install <game>` for its `.xsub` files (every file at the folder's root; the Xbox app's `<game>` is its `Content` folder, the campaign's zones in its `sp22` folder) |
 | MWIII, Black Ops 6, Black Ops 7, Modern Warfare 4 | a `.ff` with `--install <game>` for the streamed packages (Black Ops 7, Modern Warfare 4: Steam's `Call of Duty HQ` or Battle.net's `Call of Duty`, whose titles are in `_retail_`) |

@@ -20,7 +20,8 @@ in the background:
   [hash-slinging-slasher](https://github.com/KingslayerKyle/hash-slinging-slasher) (the names its
   contributors recover for Black Ops 4 to Modern Warfare 4, every asset type: effects, technique
   sets, Lua files... as well as models, images and sounds; each name is kept only if it hashes to
-  its key under its game's rule). GrayWolf itself never downloads them. A `package_index` you built yourself (one without
+  its key under its game's rule), and the names found for GrayWolf itself (Modern Warfare 4's
+  per-map blended materials). GrayWolf itself never downloads them. A `package_index` you built yourself (one without
   `hash-packages.json`) is never overwritten: `GrayWolf.exe update --force` replaces it.
 - **A newer GrayWolf** is only announced, in a bar under the menu: *Download*, then
   *Restart now*, replaces the program files (not your settings or `package_index`) once

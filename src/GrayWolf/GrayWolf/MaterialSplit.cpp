@@ -66,7 +66,7 @@ namespace
             N.Enc = D.NormalEnc;
             N.Slope = D.Slope;
             const bool Packed = D.NormalEnc == Materials::NormalEncoding::AG || D.NormalEnc == Materials::NormalEncoding::Oct
-                             || D.NormalEnc == Materials::NormalEncoding::Slope;
+                             || D.NormalEnc == Materials::NormalEncoding::Slope || NoZ(D);
             Put(Packed ? "normal_ag" : "normal", D.Normal, N);
         }
         // the roughness the file is named for: a gloss inverted, either through the game's gloss
@@ -194,6 +194,11 @@ namespace
     }
 }
 
+bool NoZ(const Materials::Description& D)
+{
+    return D.NormalEnc == Materials::NormalEncoding::XY && ExportNaming::Lower(fs::path(D.Normal.Path).extension().string()) == ".dds";
+}
+
 std::string Extension()
 {
     return ExportNaming::Lower(ExportWriters::ImageFormatSetting()) == "tga" ? ".tga" : ".png";
@@ -208,7 +213,7 @@ std::vector<std::pair<std::string, std::vector<Output>>> Plan(const std::vector<
     {
         std::set<std::string> Roles;
         for (const Read& R : List) Roles.insert(R.Role);
-        // packed: read in two roles, or a normal with x in alpha or octahedral (no other tool reads one)
+        // packed: read in two roles, or a normal with x in alpha, octahedral or without z (no other tool reads one)
         if (Roles.size() < 2 && !Roles.count("normal_ag")) continue;
         // an engine placeholder ("$white") is no texture of the asset's
         if (const std::string Stem = fs::path(Path).stem().string(); !Stem.empty() && Stem[0] == '$') continue;
@@ -223,31 +228,60 @@ std::vector<std::pair<std::string, std::vector<Output>>> Plan(const std::vector<
 
 void WriteForRun(const DiskGame::Context& C, DiskGame::Totals& T)
 {
-    const fs::path Root(C.OutRoot);
     // every packed image of the run once: its absolute path -> what it splits into
     std::map<fs::path, std::set<Output>> Jobs;
-    std::error_code Ec;
-    for (fs::recursive_directory_iterator It(Root, Ec), End; !Ec && It != End; It.increment(Ec))
-    {
-        const std::string Name = It->path().filename().string();
-        if (!It->is_regular_file(Ec) || Name.size() <= 15 || Name.compare(Name.size() - 15, 15, ".materials.json") != 0) continue;
+    std::set<fs::path> Black;   // the colour maps whose _metalness a .cast names, though they hold none
+    const auto Take = [&](const fs::path& File) {
         Materials::Sidecar Side;
-        if (!Materials::ReadSidecar(It->path().string(), Side))
+        if (!Materials::ReadSidecar(File.string(), Side))
         {
             T.Counters["split_maps_sidecars_unread"]++;
-            continue;
+            return;
         }
-        ModelImages::ToShared(Side, It->path());   // a model's images/ links: the shared files, split once
+        const fs::path Dir = File.parent_path();
+        std::vector<size_t> None;
+        for (size_t I = 0; I < Side.Materials.size(); I++)
+            if (const auto& D = Side.Materials[I]; D.Metalness.Empty() && !D.Albedo.Empty() && Materials::LostMetalness(Dir / fs::path(D.Albedo.Path)))
+                None.push_back(I);
+        ModelImages::ToShared(Side, File);   // a model's images/ links: the shared files, split once
+        for (const size_t I : None) Black.insert((Dir / fs::path(Side.Materials[I].Albedo.Path)).lexically_normal());
         for (auto& [Path, Outputs] : Plan(Side.Materials))
         {
-            auto& Job = Jobs[(It->path().parent_path() / fs::path(Path)).lexically_normal()];
+            auto& Job = Jobs[(Dir / fs::path(Path)).lexically_normal()];
             Job.insert(Outputs.begin(), Outputs.end());
         }
+    };
+    const auto Sidecars = [&](auto It) {
+        std::error_code Ec;
+        for (decltype(It) End; It != End; It.increment(Ec))
+        {
+            const std::string Name = It->path().filename().string();
+            if (It->is_regular_file(Ec) && Name.size() > 15 && Name.compare(Name.size() - 15, 15, ".materials.json") == 0) Take(It->path());
+            if (Ec) Ec.clear();
+        }
+    };
+    std::error_code Ec;
+    if (DiskGame::SplitMaps.Of(C.Settings) == "on") Sidecars(fs::recursive_directory_iterator(C.OutRoot, Ec));
+    else
+    {
+        // by default only what this run writes in Cast: its own models, not the whole folder's
+        if (DiskGame::SplitsModelMaps(C))
+            for (const fs::path& Dir : ModelImages::RunFolders(C, false)) Sidecars(fs::directory_iterator(Dir, Ec));
+        if (DiskGame::SplitsMapMaps(C))
+            Sidecars(fs::recursive_directory_iterator(fs::path(C.OutRoot) / DiskGame::KindFolder(DiskGame::Kind::Map), Ec));
+    }
+
+    const std::string Ext = Extension();
+    for (const fs::path& From : Black)
+    {
+        const fs::path To = fs::path(From).replace_filename(From.stem().string() + "_metalness" + Ext);
+        if (Fresh(To, From)) continue;
+        if (Save(To, 4, 4, 1, std::vector<uint8_t>(16, 0))) T.Counters["split_maps_files"]++;
+        else T.Counters["split_maps_unwritten"]++;
     }
     if (Jobs.empty()) return;
 
     const std::vector<std::pair<fs::path, std::set<Output>>> List(Jobs.begin(), Jobs.end());
-    const std::string Ext = Extension();
     std::atomic<size_t> Next{ 0 }, Done{ 0 }, Files{ 0 }, Unread{ 0 }, Unwritten{ 0 };
     const auto Work = [&] {
         for (size_t I; (I = Next++) < List.size() && !C.Cancelled(); Done++)

@@ -43,6 +43,8 @@ namespace Maps
         SkyTexels Texels = SkyTexels::Auto;
         float Turn = 0;   // degrees the game turns the sky about Z (worldspawn's skyrotation), counter-clockwise from above
         float Scale = 1;  // the texels times this (Black Ops II's skyColorParm.y)
+        bool Tinted = false;    // then the colour (a row) times Tint (Black Ops' r_skyColorTemp)
+        float Tint[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         bool Flip = false;      // the cube read upside down (Black Ops: skyBoxRotation.w < 0)
         bool OfModel = false;   // the image is the sky model's own (Black Ops): the panorama stands for the model
     };

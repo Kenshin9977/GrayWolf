@@ -172,9 +172,12 @@ def file_image(path, color):
                 UNREAD[path] = "not decoded" if os.path.exists(os.path.join(DIR, use)) else "missing"
                 bpy.data.images.remove(img)
                 img = None
-            elif not color:
-                img.colorspace_settings.is_data = True
+            else:
+                # alpha apart from the colour: it often holds other data (a reflectance, a gloss), and
+                # Blender's straight alpha multiplies the colour by it (a low one: black or white)
                 img.alpha_mode = "CHANNEL_PACKED"
+                if not color:
+                    img.colorspace_settings.is_data = True
         except Exception as e:
             UNREAD[path] = str(e)
             img = None
@@ -221,6 +224,7 @@ def tex_node(nt, m, color, y, vec=None):
     n = nt.nodes.new("ShaderNodeTexImage")
     n.image = img
     n.location = (-700, y)
+    n["graywolf_map"] = m["path"]   # its sidecar path (cover_maps finds the base's maps by it)
     if vec is not None:
         nt.links.new(vec, n.inputs["Vector"])
     return n
@@ -398,7 +402,8 @@ def layered(nt, d, uv, base_rough):
             own = un.outputs["UV"]
         luv = layer_uv(nt, own, Ly.get("uv_scale", [1, 1]), Ly.get("uv_rotation", 0.0), y)
         a = tex_node(nt, Ly.get("albedo"), True, y, luv)
-        c = (0.8, 0.8, 0.8, 1.0)
+        # a layer without a colour map keeps what is below (a gloss or normal layer: BO6's skin)
+        c = (0.8, 0.8, 0.8, 1.0) if color is None else color
         if a is not None:
             first = first or a
             tint = mix(nt, "RGBA", a.outputs["Alpha"], (1.0, 1.0, 1.0, 1.0), rgba(Ly.get("tint", [1, 1, 1])), y)
@@ -410,11 +415,12 @@ def layered(nt, d, uv, base_rough):
         if color is None or ("mask" not in Ly and "weight" not in Ly):
             color, rough, det = c, r, n
             continue
-        if "weight" in Ly:   # the vertex's layer weight (the mesh's LayerWeights, G B A)
+        if "weight" in Ly:   # the vertex's layer weight (LayerWeights G B A; "r1".."a1": LayerWeights1, layers 4 to 7)
+            wt = str(Ly["weight"])
             wn = nt.nodes.new("ShaderNodeVertexColor")
-            wn.layer_name = "LayerWeights"
+            wn.layer_name = "LayerWeights1" if wt.endswith("1") else "LayerWeights"
             wn.location = (-700, y + 200)
-            m = channel(nt, wn, Ly["weight"], y + 200)
+            m = channel(nt, wn, wt[0], y + 200)
         else:
             mk = Ly["mask"]
             muv = vmath(nt, "MULTIPLY", flip_v(nt, uv, y), tuple(mk.get("uv_scale", [1, 1])) + (1.0,), y=y)
@@ -424,6 +430,87 @@ def layered(nt, d, uv, base_rough):
         rough = mix(nt, "FLOAT", m, rough, r, y - 200)
         det = mix(nt, "VECTOR", m, det, n, y - 400)
     return color, rough, det, first
+
+
+def blended_layers(nt, d, uv, color, srgb):
+    """The layers after the first over the colour by their "blend" (GrayWolf's Materials::Layer::
+    Blend), c and a a layer's colour and alpha on its UV set, w its vertex weight: alpha
+    lerp(below, c, a w), multiply below * lerp(1, c, w), test c where a w >= 0.5, add below + c a w.
+    Returns the colour and each layer's cover (the layer, the factor its maps cover the base's by,
+    its UV) for cover_maps."""
+    covers = []
+    for i, Ly in enumerate(d["layers"][1:]):
+        y = 900 - 500 * i
+        mode = Ly.get("blend", "lerp")
+        own = uv
+        if Ly.get("uv_set", 0) > 0:
+            un = nt.nodes.new("ShaderNodeUVMap")
+            un.uv_map = "UVMap%d" % Ly["uv_set"]
+            un.location = (-1300, y)
+            own = un.outputs["UV"]
+        t = tex_node(nt, Ly.get("albedo"), srgb, y, own)
+        if t is None:
+            continue
+        w = 1.0
+        if "weight" in Ly:
+            wt = str(Ly["weight"])
+            wn = nt.nodes.new("ShaderNodeVertexColor")
+            wn.layer_name = "LayerWeights1" if wt.endswith("1") else "LayerWeights"
+            wn.location = (-700, y + 200)
+            w = channel(nt, wn, wt[0], y + 200)
+        aw = fmath(nt, "MULTIPLY", t.outputs["Alpha"], w, y=y + 100)
+        c = t.outputs["Color"]
+        if mode == "multiply":
+            color = vmath(nt, "MULTIPLY", color, mix(nt, "RGBA", w, (1.0, 1.0, 1.0, 1.0), c, y), y=y)
+            f = w
+        elif mode == "add":
+            color = vmath(nt, "ADD", color, vmath(nt, "SCALE", c, y=y, scale=aw), y=y)
+            f = aw
+        elif mode == "test":
+            f = fmath(nt, "GREATER_THAN", aw, 0.4999, y=y + 100)
+            color = mix(nt, "RGBA", f, color, c, y)
+        else:   # alpha (and lerp: by the weight alone)
+            f = aw if mode == "alpha" else w
+            color = mix(nt, "RGBA", f, color, c, y)
+        covers.append((Ly, f, own))
+    return color, covers
+
+
+def cover_maps(nt, d, covers):
+    """The layers' normal and specular maps over the base's (Black Ops' composites: the shaders
+    lerp the texels, or select them, by the colour's cover): every texture node of the base's map
+    feeds what it fed through a mix toward each layer's map, sampled on the layer's UV set. A base
+    without the map keeps none. The specular texels of a simple dielectric are its occlusion, not a
+    colour: a layer without an "occlusion" covers it by 1, and a layer with one covers a specular
+    colour by the dielectric's 0.2 (F0 0.04 before its square). Returns the texture nodes covered."""
+    done = 0
+    # the specular map's texels feed the roughness (its alpha) and the occlusion (a simple
+    # dielectric's g) too: each of those nodes is covered
+    packed = not (d.get("specular") or {}).get("path") and bool((d.get("occlusion") or {}).get("path"))
+    for key, of in (("normal", ("normal",)), ("specular", ("specular", "roughness", "occlusion"))):
+        base = {(d.get(k) or {}).get("path") for k in of} - {None}
+        mine = [(Ly, f, own) for Ly, f, own in covers if (Ly.get(key) or {}).get("path")]
+        if not base or not mine:
+            continue
+        for node in [n for n in nt.nodes if n.type == "TEX_IMAGE" and n.get("graywolf_map") in base]:
+            color = node.image is not None and node.image.colorspace_settings.name != "Non-Color"
+            uses = [(o.name, l.to_socket) for o in (node.outputs["Color"], node.outputs["Alpha"]) for l in o.links]
+            if not uses:
+                continue
+            col, alp = node.outputs["Color"], node.outputs["Alpha"]
+            for Ly, f, own in mine:
+                t = tex_node(nt, Ly[key], color, node.location.y - 150, own)
+                if t is None:
+                    continue
+                over = t.outputs["Color"]
+                if key == "specular" and packed != bool((Ly.get("occlusion") or {}).get("path")):
+                    over = (1.0, 1.0, 1.0, 1.0) if packed else (0.2, 0.2, 0.2, 1.0)
+                col = mix(nt, "RGBA", f, col, over, node.location.y)
+                alp = mix(nt, "FLOAT", f, alp, t.outputs["Alpha"], node.location.y - 50)
+            for name, to in uses:
+                nt.links.new(col if name == "Color" else alp, to)
+            done += 1
+    return done
 
 
 def tinted(nt, d, color, uv):
@@ -475,6 +562,11 @@ def sidecar_material(name, d, src):
     # a colour map that is not sRGB (Black Ops, BO2: c^2) is read as data and raised to its gamma
     albedo = tex_node(nt, d.get("albedo"), not gamma, 300)
     color = albedo.outputs["Color"] if albedo else None
+    # layers blended over the colour before its gamma (Black Ops' composites: "blend" per layer)
+    over = color is not None and any("blend" in Ly for Ly in d.get("layers") or [])
+    covers = []
+    if over:
+        color, covers = blended_layers(nt, d, uv, color, not gamma)
     if color is not None and gamma:
         g = nt.nodes.new("ShaderNodeGamma")
         g.location = (-450, 300)
@@ -482,11 +574,13 @@ def sidecar_material(name, d, src):
         nt.links.new(color, g.inputs["Color"])
         color = g.outputs[0]
     rough = det = None
-    if d.get("layers"):
+    if d.get("layers") and not over:
         color, rough, det, first = layered(nt, d, uv, base_rough)
         albedo = albedo or first
     if color is not None and not isinstance(color, tuple) and (d.get("tint") or d.get("color_tint")):
         color = tinted(nt, d, color, uv)
+    if color is not None and not isinstance(color, tuple) and d.get("top_cover"):
+        color = top_covered(nt, d["top_cover"], color)
     # the occlusion darkens the colour (Principled has no occlusion input)
     o = tex_node(nt, d.get("occlusion"), False, 500)
     if o is not None and color is not None and not isinstance(color, tuple):
@@ -568,7 +662,40 @@ def sidecar_material(name, d, src):
         if alpha is not None and src["alphaMode"] == "OPAQUE":
             src = {"alphaMode": "MASK", "alphaCutoff": d.get("alpha_cutoff", 0.5)}
     set_alpha(mat, nt, bsdf, albedo, src, alpha)
+    if covers:
+        cover_maps(nt, d, covers)
+    if d.get("multiply") and albedo is not None:
+        multiply_decal(mat, nt, albedo, src)
     return mat
+
+
+def multiply_decal(mat, nt, albedo, src):
+    """A multiply decal (Black Ops' unlitdecalblend_multiply: dirt, a truck's lettering) darkens what
+    lies under it by its colour and takes no light: a Transparent BSDF of its colour (clear where its
+    alpha cuts it out), in place of the lit surface that turned black once the world lit nothing"""
+    out = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+    if out is None:
+        return
+    tint = nt.nodes.new("ShaderNodeBsdfTransparent")
+    tint.location = (out.location.x - 200, out.location.y + 300)
+    nt.links.new(albedo.outputs["Color"], tint.inputs["Color"])
+    surface = tint.outputs[0]
+    if src.get("alphaMode", "OPAQUE") != "OPAQUE":
+        clear = nt.nodes.new("ShaderNodeBsdfTransparent")
+        clear.location = (out.location.x - 200, out.location.y + 450)
+        m = nt.nodes.new("ShaderNodeMixShader")
+        m.location = (out.location.x - 100, out.location.y + 350)
+        a = albedo.outputs["Alpha"]
+        if src.get("alphaMode") == "MASK":
+            a = fmath(nt, "GREATER_THAN", a, src.get("alphaCutoff", 0.5), y=out.location.y + 500)
+        nt.links.new(a, m.inputs[0])
+        nt.links.new(clear.outputs[0], m.inputs[1])
+        nt.links.new(tint.outputs[0], m.inputs[2])
+        surface = m.outputs[0]
+    nt.links.new(surface, out.inputs["Surface"])
+    if hasattr(mat, "surface_render_method"):   # a coloured transparency: blended
+        mat.surface_render_method = "BLENDED"
+    mat["graywolf_multiply"] = True
 
 
 def normal_only(d):
@@ -594,3 +721,106 @@ def invisible_material(name):
     return mat
 
 
+# ---- snow on the upward faces (the sidecar's "top_cover": Black Ops' dual_auto_blend)
+
+INCH = 0.0254   # a game inch in the imported scene (a map's SCALE)
+
+
+def top_covered(nt, c, color):
+    """COLOR under the cover's on the faces that look up, as Materials::TopCover gives it."""
+    y = 900
+    geo = nt.nodes.new("ShaderNodeNewGeometry")
+    geo.location = (-1300, y)
+    s = c.get("tile_scale", [1.0, 1.0])
+    top = tex_node(nt, c, not c.get("gamma"), y, vmath(nt, "MULTIPLY", geo.outputs["Position"], (s[0] / INCH, s[1] / INCH, 0.0), None, y))
+    if top is None:
+        return color
+    uvn = nt.nodes.new("ShaderNodeUVMap")
+    uvn.location = (-1300, y + 300)
+    k = c.get("noise_uv_scale", 1.0)
+    a = tex_node(nt, c, False, y + 300, vmath(nt, "MULTIPLY", uvn.outputs["UV"], (k, k, 1.0), None, y + 300)).outputs["Alpha"]
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    sep.location = (-900, y)
+    nt.links.new(geo.outputs["Normal"], sep.inputs[0])
+    n = c.get("noise", 0.0)
+    x = fmath(nt, "MULTIPLY_ADD", a, 2.0 * n, c.get("phase", 0.0) - n, y)
+    x = fmath(nt, "ADD", fmath(nt, "MAXIMUM", sep.outputs["Z"], 0.0, y=y), x, y=y, clamp=True)
+    t = fmath(nt, "SUBTRACT", 1.0, fmath(nt, "POWER", one_minus(nt, x, y), 7.389056, y=y), y=y)
+    t = fmath(nt, "SQRT", fmath(nt, "MULTIPLY", fmath(nt, "POWER", x, 0.135335, y=y), t, y=y), y=y)
+    amp = c.get("amplitude", 1.0)
+    t = fmath(nt, "MULTIPLY_ADD", t, amp, 0.5 - 0.5 * amp, y, clamp=True)
+    over = top.outputs["Color"]
+    if c.get("gamma"):
+        g = nt.nodes.new("ShaderNodeGamma")
+        g.location = (-450, y)
+        g.inputs["Gamma"].default_value = c["gamma"]
+        nt.links.new(over, g.inputs["Color"])
+        over = g.outputs[0]
+    return mix(nt, "RGBA", t, color, over, y)
+
+
+# ---- water (the sidecar's "water": Black Ops' seas, rivers and pools)
+
+
+def wants_vertex_alpha(d):
+    """A material fading by the vertex colour's alpha: its mesh needs the colours, all white or not."""
+    return bool(((d or {}).get("water") or {}).get("vertex_alpha"))
+
+
+def water_material(name, d, inch):
+    """A water surface: its colour (its own two, grazing and facing, or its colour map), its waves
+    and a Fresnel reflection of its F0. INCH: a game inch in the scene's units (world_scale is in
+    repeats per inch). The game fades it in over some 20 inches of depth and refracts what is under
+    it; here it is as opaque as its deep water."""
+    mat, nt, bsdf = new_material(name)
+    w = d["water"]
+    bsdf.inputs["Roughness"].default_value = d.get("roughness_value", 0.1)
+    bsdf.inputs["Metallic"].default_value = 0.0
+    f0 = min(max(w.get("f0", 0.02), 0.0), 0.95) ** 0.5
+    if "IOR" in bsdf.inputs:
+        bsdf.inputs["IOR"].default_value = (1.0 + f0) / (1.0 - f0)
+    uvn = nt.nodes.new("ShaderNodeUVMap")
+    uvn.location = (-1300, 0)
+    k = w.get("uv_scale", 1.0)
+    uv = vmath(nt, "MULTIPLY", uvn.outputs["UV"], (k, k, 1.0), None, 0)
+    color = None
+    if d.get("albedo"):
+        c = tex_node(nt, d["albedo"], False, 300, uv)   # the value as it is, not sRGB
+        color = c.outputs["Color"] if c is not None else None
+    else:
+        facing = nt.nodes.new("ShaderNodeLayerWeight")   # 0 facing, 1 grazing
+        facing.location = (-900, 300)
+        color = mix(nt, "RGBA", facing.outputs["Facing"], rgba(w["facing"]), rgba(w["color"]), 300)
+    if color is not None:
+        # under the reflection: lerp(colour x light, reflection, F). The lightmap's light is an
+        # emission, which the Principled shader does not take from
+        fr = nt.nodes.new("ShaderNodeFresnel")
+        fr.location = (-900, 500)
+        fr.inputs["IOR"].default_value = (1.0 + f0) / (1.0 - f0)
+        feed(nt, bsdf.inputs["Base Color"], vmath(nt, "SCALE", color, None, None, 300, one_minus(nt, fr.outputs[0], 500)))
+    world = [s for s in w.get("world_scale", []) if s > 0]
+    slopes = None
+    if d.get("normal") and world:
+        geo = nt.nodes.new("ShaderNodeNewGeometry")
+        geo.location = (-1300, -500)
+        for i, s in enumerate(world):
+            at = vmath(nt, "MULTIPLY", geo.outputs["Position"], (s / inch, s / inch, 0.0), None, -500 - 250 * i)
+            xy = normal_xy(nt, d["normal"], -500 - 250 * i, at)
+            slopes = xy if slopes is None or xy is None else vmath(nt, "ADD", slopes, xy, None, -500)
+    elif d.get("normal"):
+        slopes = normal_xy(nt, d["normal"], -500, uv)
+    if slopes is not None:
+        k = w.get("strength", 1.0)
+        normal_out(nt, bsdf, vmath(nt, "MULTIPLY", slopes, (k, k, 0.0), None, -500), bool(d["normal"].get("flip_y")), -500)
+        if world:   # waves laid on the world's axes, not the UVs'
+            bsdf.inputs["Normal"].links[0].from_node.space = "WORLD"
+    alpha = w.get("opacity", 1.0)
+    if w.get("vertex_alpha"):
+        col = nt.nodes.new("ShaderNodeVertexColor")
+        col.layer_name = "Col"
+        col.location = (-450, 450)
+        nt.links.new(fmath(nt, "MULTIPLY", col.outputs["Alpha"], alpha, y=450), bsdf.inputs["Alpha"])
+    else:
+        bsdf.inputs["Alpha"].default_value = alpha
+    mat.diffuse_color = tuple(w.get("color", [0.1, 0.1, 0.1])) + (1.0,)   # the solid view's colour
+    return mat

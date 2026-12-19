@@ -25,6 +25,12 @@ public:
     // Saves the settings file to the disk, must have loaded first
     static void SaveSettings();
 
+    // A default that changed: the saved settings named <Prefix>...<Suffix> whose value is Value are
+    // forgotten, once per settings file (Marker, saved with them), so they take the new default; the
+    // same value chosen later stays. After LoadSettings.
+    static void ForgetOnce(const std::string& Marker, const std::string& Prefix, const std::string& Suffix,
+                           const std::string& Value);
+
     static std::string GetSetting(const std::string& Key, const std::string& Default = "");
     static void SetSetting(const std::string& Key, const std::string& Value);
     // A setting the user chose when asked (the GUI's dialog, or an MCP client's question): as

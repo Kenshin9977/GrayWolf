@@ -68,9 +68,11 @@ namespace
     // game's interning (0x2756910) decrypts with 0x3c4c570 - the live cipher, DecryptString.
     // per thread: bo4-disk-export reads several zones at once
     thread_local std::vector<std::string> ZoneStrings;
+    thread_local const std::vector<std::string>* BesideStrings = nullptr;   // ServeBesideStrings'
 
     std::string DiskStringEntry(uint64_t Index)
     {
+        if (Index & BesideString) return VirtualGameSession::SlotString(BesideStrings, Index & ~(uint64_t)BesideString);
         return VirtualGameSession::SlotString(&ZoneStrings, Index);
     }
 
@@ -598,6 +600,12 @@ void EndServe()
 {
     LiveZoneBytes = {};
     LiveImages.clear();
+    BesideStrings = nullptr;
+}
+
+void ServeBesideStrings(const std::vector<std::string>* Strings)
+{
+    BesideStrings = Strings;
 }
 
 std::string LiveName(uint64_t Hash, const char* Prefix)
@@ -733,6 +741,17 @@ namespace
         return Out;
     }
 
+    // a common zone's fast file: beside Zone, else from the packages; "" when neither has it
+    std::string CommonZoneFile(const std::string& Zone, const std::string& Name, CoDPackageCache* Packages, const std::string& FfCache)
+    {
+        std::error_code Ec;
+        std::string Error;
+        std::string Ff = (fs::path(Zone).parent_path() / (Name + ".ff")).string();
+        if (fs::exists(Ff, Ec)) return Ff;
+        const auto Pulled = Packages ? TreyarchPackages::ExtractFastFiles(Packages, Name + ".ff", FfCache, Error) : std::vector<std::string>();
+        return Pulled.empty() ? std::string() : Pulled.front();
+    }
+
     // the zone's full materials; the first occurrence of a name gives its images
     MaterialBook BookOf(ByteView Zone, const ZoneAssets& Assets)
     {
@@ -828,14 +847,8 @@ std::vector<std::shared_ptr<const MaterialBook>> CommonMaterials(const std::stri
     fs::create_directories(BookDir, Ec);
     for (const std::string& Name : CommonZonesOf(Zone))
     {
-        // the common zone: beside this one, else from the packages
-        std::string Ff = (fs::path(Zone).parent_path() / (Name + ".ff")).string();
-        if (!fs::exists(Ff, Ec))
-        {
-            const auto Pulled = Packages ? TreyarchPackages::ExtractFastFiles(Packages, Name + ".ff", FfCache, Error) : std::vector<std::string>();
-            if (Pulled.empty()) continue;
-            Ff = Pulled.front();
-        }
+        const std::string Ff = CommonZoneFile(Zone, Name, Packages, FfCache);
+        if (Ff.empty()) continue;
         const fs::path Fd = fs::path(Ff).replace_extension(".fd");
         const uint64_t Sizes = fs::file_size(Ff, Ec) * 31 + (fs::exists(Fd, Ec) ? fs::file_size(Fd, Ec) : 0);
         const std::string File = (fs::path(BookDir) / (Name + "_" + Key + "_" + std::to_string(Sizes) + ".v2.book")).string();
@@ -858,6 +871,17 @@ std::vector<std::shared_ptr<const MaterialBook>> CommonMaterials(const std::stri
         Kept[File] = Book;
         Out.push_back(std::move(Book));
     }
+    return Out;
+}
+
+std::vector<std::string> CommonZoneFiles(const std::string& Zone, CoDPackageCache* Packages, const std::string& FfCache)
+{
+    std::vector<std::string> Names = CommonZonesOf(Zone);
+    std::reverse(Names.begin(), Names.end());
+    if (Lower(fs::path(Zone).stem().string()) != "core_bootstrap") Names.emplace_back("core_bootstrap");
+    std::vector<std::string> Out;
+    for (const std::string& Name : Names)
+        if (std::string Ff = CommonZoneFile(Zone, Name, Packages, FfCache); !Ff.empty()) Out.push_back(std::move(Ff));
     return Out;
 }
 

@@ -314,6 +314,7 @@
     <ClCompile Include="SABCache.cpp" />
     <ClCompile Include="SABSupport.cpp" />
     <ClCompile Include="Siren.cpp" />
+    <ClCompile Include="WeaponNames.cpp" />
     <ClCompile Include="WolffSetup.cpp" />
     <ClCompile Include="XPAKCache.cpp" />
     <ClCompile Include="XPAKSupport.cpp" />
@@ -418,6 +419,7 @@
     <ClInclude Include="CerberusCrypto.h" />
     <ClInclude Include="LuaExport.h" />
     <ClInclude Include="OatBridge.h" />
+    <ClInclude Include="WeaponNames.h" />
     <ClInclude Include="WmaSounds.h" />
     <ClInclude Include="ScriptExport.h" />
     <ClInclude Include="Gdt.h" />
@@ -527,7 +529,8 @@
   <!-- Ship the zonekit profiles (reader tables per game, Wolff's) next to the exe: zone-walk finds
        them at <exe dir>\zonekit\profiles\<game>, the material adapters its shading.txt, the gdt kind
        its gdt\<type>\ folders (Gdt.h), Cold War its strings.cipher.txt (Games\T9\StringCipher.h), the anim
-       preview its reference rigs, preview_rigs.json (AssetGrid\AnimRigs.h, from Resources).
+       preview its reference rigs, preview_rigs.json (AssetGrid\AnimRigs.h, from Resources), the asset
+       search the weapons' in-game names, weapon_names.json (WeaponNames.h, from Resources).
        The profiles come from the WOLFF (or WOLFF_SOURCE_DIR) checkout when set, else from a wolff
        checkout beside this one (..\wolff: a table changed there is picked up by the next build),
        else from the installed wolff package (share\wolff\profiles). -->
@@ -542,7 +545,7 @@
     <Message Importance="high" Text="zonekit profiles from $(GwWolffProfiles)" />
     <ItemGroup>
       <ZonekitProfile Include="$(GwWolffProfiles)\**\profile.json;$(GwWolffProfiles)\**\types.json;$(GwWolffProfiles)\**\tables.*.txt;$(GwWolffProfiles)\**\blocks.txt;$(GwWolffProfiles)\**\empties.txt;$(GwWolffProfiles)\**\shading.txt;$(GwWolffProfiles)\**\strings.cipher.txt;$(GwWolffProfiles)\**\gdt\**\*.json;$(GwWolffProfiles)\**\gdt\**\*.jsonc" />
-      <ZonekitProfile Include="$(MSBuildProjectDirectory)\..\Resources\preview_rigs.json" />
+      <ZonekitProfile Include="$(MSBuildProjectDirectory)\..\Resources\preview_rigs.json;$(MSBuildProjectDirectory)\..\Resources\weapon_names.json" />
     </ItemGroup>
     <Copy SourceFiles="@(ZonekitProfile)" DestinationFiles="@(ZonekitProfile->'$(OutDir)zonekit\profiles\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>

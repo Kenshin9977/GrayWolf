@@ -3,7 +3,7 @@
 // The packed maps of an export split into standard files beside them (the split_maps setting):
 // for every image a <model>.materials.json reads in more than one role (a "nog": gloss, normal,
 // occlusion; a specular map with its gloss in alpha; a colour with its metalness in alpha), or as
-// an "ag", "oct" or "slope" normal, one file per role in the layout other tools read: <stem>_normal
+// an "ag", "oct" or "slope" normal, or one without its z (NoZ), one file per role in the layout other tools read: <stem>_normal
 // (the unit x, y, z), <stem>_roughness (a gloss inverted, through the game's curve when known),
 // <stem>_ao, <stem>_metalness, <stem>_specular (rgb, sRGB),
 // <stem>_albedo (rgb), <stem>_thickness, <stem>_opacity. Only the descriptions are read, so a
@@ -36,6 +36,9 @@ namespace MaterialSplit
         bool operator<(const Output& O) const { return Suffix < O.Suffix; }
     };
 
+    // A normal map of two channels written as DDS: its file holds no z (as stored, blue is other data)
+    bool NoZ(const Materials::Description& D);
+
     // What the split of one material's images writes, by image path (as the description gives it):
     // the packed ones only. Materials of one sidecar: an image packed in one is split for all.
     std::vector<std::pair<std::string, std::vector<Output>>> Plan(const std::vector<Materials::Description>& Materials);
@@ -43,7 +46,9 @@ namespace MaterialSplit
     // The split files' extension: .tga when the images are TGA, else .png
     std::string Extension();
 
-    // Every sidecar under the run's output folder, its packed images split (kept when newer than
-    // their source). Counters: split_maps_images, split_maps_files, split_maps_unread.
+    // The packed images of the run split (kept when newer than their source): split_maps=on, every
+    // sidecar under its output folder; auto, its models' (and its maps') written in Cast. A colour a
+    // .cast names the _metalness of, though its format holds no alpha: a 4x4 black one.
+    // Counters: split_maps_images, split_maps_files, split_maps_unread.
     void WriteForRun(const DiskGame::Context& C, DiskGame::Totals& T);
 }

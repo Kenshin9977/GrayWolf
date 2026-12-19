@@ -76,7 +76,7 @@ What each one exports, kind by kind, and what it reads: [doc/games.md](doc/games
 
 A few games were built and tested on part of the game only: their other modes may be incomplete
 ([detail](doc/games.md#tested-on-part-of-the-game)), and a report with the export log is welcome.
-- `mw2019`: multiplayer and Warzone only (the campaign is untested).
+- `mw2019`: campaign, co-op and part of multiplayer and Warzone (a few full-game multiplayer zones may misname some models).
 - `bo7`: multiplayer and zombies only (the campaign is untested).
 
 ## Documentation
@@ -105,7 +105,11 @@ and [CoDLuaDecompiler](https://github.com/Nico-Posada/CoDLuaDecompiler) to decom
 and [FFmpeg](https://ffmpeg.org) to decode WMA sounds. The names of hashed assets come from the
 community's [cod-name-db](https://github.com/echo000/cod-name-db) (echo000) and
 [hash-slinging-slasher](https://github.com/KingslayerKyle/hash-slinging-slasher) (KingslayerKyle and
-its contributors). The model preview's environments
+its contributors). The weapons' in-game names come from SadSlothXL's
+[COD-Weapon-codenames](https://github.com/SadSlothXL/COD-Weapon-codenames), with the author's
+agreement, and the sources it credits: [The Stig](https://github.com/Stiggary), the
+[Call of Duty Wiki](https://callofduty.fandom.com/wiki/Call_of_Duty_Wiki) and the CoD HQ Weapons
+Database. The model preview's environments
 (`environments\`) are baked from [Poly Haven](https://polyhaven.com) HDRIs, CC0 (public domain):
 Studio Small 09 and Empty Warehouse 01 by Sergej Majboroda, Kloofendal Overcast and Kloofendal 48d
 Partly Cloudy by Greg Zaal (`environments\NOTICE.txt`). The model viewport's ambient occlusion is

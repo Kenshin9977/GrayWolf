@@ -18,7 +18,11 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   `--limit`, `--type`, `--languages`, `--report <file>` (a run's counts, as `key=value` lines),
   `--name-filter`, and the format options ([Export formats](export-formats.md)). A format given
   here holds for that run only.
+- `--name-filter a,b`: the assets whose name contains `a` or `b`, `=name` that name only. A weapon's
+  whole in-game name (`AK-27`, `ak27`, `"ak 27"`) keeps the assets of its code name (`ar_kite`) too.
 - The output does not reach a pipe: use `--report <file>` to read a run's result from a script.
+  `result=ok` says the run ended: `failures=` counts what was not written, one `failure` line each,
+  and `models_without_mesh=` the model files written with bones only, the first ones named on a `warning` line.
 - A map's geometry alone, fast (no image read or written), for top-down and navigation tools:
   `disk-export --game <id> <map .ff> --type map --map-textures none [--map-collision on] [--map-navmesh on]`
   ([Maps](maps.md#geometry-only); `--map-navmesh`, Black Ops III and 4: [AI navigation mesh](maps.md#ai-navigation-mesh)).
@@ -30,6 +34,9 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   Blender, `-- --baked-light off` keeps Black Ops II's and III's baked light unwired, and
   `-- --exposure local|median|off` chooses how Black Ops III's is exposed
   ([Exposure](maps.md#exposure-black-ops-iii)).
+- Black Ops' placed effects as lights: `--map-effects on|off|scripted` (default on); `scripted` also
+  exports what the level's script plays later (Kino's projector screen and beam):
+  [Effects](maps.md#effects-black-ops).
 
 ## Other commands
 
@@ -38,7 +45,9 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   settings, whether its full-size images are on its CDN.
 - `mcp`: GrayWolf for AI agents ([MCP](mcp.md)).
 - `identify`: a game or an asset from its name or hash. `coverage`: what one fast file gives,
-  per asset type. `disk-where`: which zone defines an asset (camos by display name too).
+  per asset type. `disk-where`: which zone defines an asset (`--names`, or
+  `--name-filter`: camos by display name and weapons by in-game name too, `AK-27` gives `sat_vm_ar_kite_*`;
+  the name shown is the fifth column).
 - Containers: `casc-list`, `casc-extract`, `xpak-index`, `xsub-index`, `xsub-extract`,
   `ifs-extract`, `zone-decompress`, `decompress-ff`, `oat-extract`.
 - Rendering: `render-model` (software, `--gpu`, `--turntable N`), `render-anim`,

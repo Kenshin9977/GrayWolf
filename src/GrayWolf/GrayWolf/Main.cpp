@@ -431,6 +431,9 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
             { "remove_mdl_basename", "false" },
             { "unit", "Centimeter" }
         });
+        // Up to 0.21 the Load Game panel saved split_maps' old default, "off", for each game it
+        // showed: nobody's choice, and it would keep the split from Cast exports (now "auto")
+        SettingsManager::ForgetOnce("split_maps_auto", "disk_", "_split_maps", "off");
 
 #ifndef _DEBUG
         int argc = __argc;

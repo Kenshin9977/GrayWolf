@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <unordered_set>
 
 namespace
 {
@@ -141,12 +142,16 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
         return Name;
     };
     // the baked lightmaps: each surface's (a u8), each packed vertex's UV in it
-    if (L.SurfaceLightmap >= 0 && Packed && L.VertexLightmapUv >= 0)
+    // (packed: two UNORM16; Records44: two floats)
+    if (L.SurfaceLightmap >= 0 && L.VertexLightmapUv >= 0)
     {
-        W.Lightmap = L.SurfaceLightmap, W.NoLightmap = L.NoLightmap;
-        W.LightmapUv = [&Img, Vertices, Bytes, Stride, &L](uint32_t Key, float* Out) {
-            if (Vertices < 0 || (uint64_t)Key + Stride > Bytes || Vertices + (int64_t)Key + Stride > (int64_t)Img.size()) return false;
-            for (int K = 0; K < 2; K++) Out[K] = (float)At<uint16_t>(Img, Vertices + Key + L.VertexLightmapUv + K * 2) / 65535.0f;
+        W.Lightmap = L.SurfaceLightmap, W.NoLightmap = L.NoLightmap, W.PrimaryLight = L.SurfacePrimaryLight;
+        W.LightmapUv = [&Img, Vertices, Bytes, Stride, Packed, VertexCount, &L](uint32_t Key, float* Out) {
+            if (Vertices < 0 || (Packed ? (uint64_t)Key + Stride > Bytes : Key >= VertexCount)) return false;
+            const int64_t V = Vertices + (Packed ? (int64_t)Key : (int64_t)Key * Stride);
+            if (V + Stride > (int64_t)Img.size()) return false;
+            for (int K = 0; K < 2; K++)
+                Out[K] = Packed ? (float)At<uint16_t>(Img, V + L.VertexLightmapUv + K * 2) / 65535.0f : At<float>(Img, V + L.VertexLightmapUv + K * 4);
             return true;
         };
     }
@@ -166,20 +171,54 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
                 }
             return N;
         };
+    // the surfaces whose material the renderer never draws in the scene (no technique of the drawn
+    // types: Level32Layout::MaterialTechniques)
+    std::unordered_set<uint32_t> Undrawn;
+    if (L.MaterialTechniques >= 0 && W.Surfaces >= 0)
+    {
+        std::map<uint32_t, bool> Drawn;
+        for (uint32_t S = 0; S < W.SurfaceCount; S++)
+        {
+            const uint32_t Address = At<uint32_t>(Img, W.Surfaces + (int64_t)S * L.SurfaceSize + L.SurfaceMaterial);
+            auto It = Drawn.find(Address);
+            if (It == Drawn.end())
+            {
+                const int64_t M = Off(Address);
+                bool Any = M < 0;   // a material not in the zone: kept
+                for (int T = L.DrawnTechniqueFirst; !Any && T < L.DrawnTechniqueEnd; T++)
+                    Any = M + L.MaterialTechniques + T < (int64_t)Img.size() && Img[(size_t)(M + L.MaterialTechniques + T)] != 0xff;
+                It = Drawn.emplace(Address, Any).first;
+            }
+            if (!It->second) Undrawn.insert(S);
+        }
+        if (!Undrawn.empty())
+        {
+            W.Skip = &Undrawn;
+            Counter("map_surfaces_undrawn") += Undrawn.size();
+        }
+    }
     if (const size_t Bad = Maps::AddWorld(Scene, W, Read, MaterialOf)) Counter("map_triangles_unread") += Bad;
     if (!Records.empty()) Counter("map_layer_uv_materials") += Records.size();
 
     // ---- the baked lightmaps (their secondary images: three pages, MapScene's Lightmap) and the
     // reflection probes (their cubes written by the image kind)
-    if (L.LightmapCount >= 0 && L.Lightmaps >= 0 && L.LightmapPixels)
+    if (L.LightmapCount >= 0 && L.Lightmaps >= 0 && (L.LightmapPixels || L.LightmapRead))
     {
         const int64_t Arrays = Off(PointerAt(World + L.Lightmaps));
         const int32_t Count = At<int32_t>(Img, World + L.LightmapCount);
         for (int32_t K = 0; Arrays >= 0 && K < Count && K < 64; K++)
         {
-            const int64_t Secondary = Off(PointerAt(Arrays + (int64_t)K * 8 + 4));
+            const int64_t Entry = Arrays + (int64_t)K * L.LightmapArraySize;
+            const int64_t Secondary = Off(PointerAt(Entry + 4));
             Maps::Lightmap Lm;
             Lm.Index = K;
+            if (L.LightmapRead)
+            {
+                Lm.Source = Secondary >= 0 ? AssetName(DiskGame::Kind::Image, Secondary) : std::string();
+                if (L.LightmapRead(Entry, Lm)) Scene.Lightmaps.push_back(std::move(Lm));
+                else Counter("map_lightmaps_unread")++;
+                continue;
+            }
             Lm.Source = Secondary >= 0 ? AssetName(DiskGame::Kind::Image, Secondary) : std::string();
             uint32_t Wd = 0, Ht = 0;
             if (Secondary < 0 || !L.LightmapPixels(Secondary, Wd, Ht, Lm.Rgba) || Ht % 3 != 0 || Lm.Rgba.size() != (size_t)Wd * Ht * 4)

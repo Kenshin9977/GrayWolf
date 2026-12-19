@@ -19,7 +19,8 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
     App.add_option("--report", Options.Report, "Write the result report to this file")->group("Shared options");
     App.add_flag("--export-all", Options.ExportAll, "Export every asset matching --type/--limit/--name-filter")->group("Shared options");
     App.add_option("--name-filter", Options.NameFilter,
-        "Comma separated substrings, matches any (case-insensitive); =name matches that name only")->group("Shared options");
+        "Comma separated substrings, matches any (case-insensitive); =name matches that name only; "
+        "a weapon's whole in-game name (AK-27) matches its assets")->group("Shared options");
     App.add_option("--model-format", Options.ModelFormat,
         "cast|semodel|obj|ma|xna|xmodel_export|xmodel_bin|smd|gltf|glb|none, or a comma list (cast,semodel)")->group("Shared options");
     App.add_option("--anim-format", Options.AnimFormat,
@@ -67,10 +68,11 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    "Radiant GDT with --map-radiant on)")
         ->group("Shared options");
     App.add_option("--split-maps", Options.SplitMaps,
-                   "on|off: also write the packed maps the exported materials read (a \"nog\": gloss, normal, occlusion; a "
+                   "auto|on|off: also write the packed maps the exported materials read (a \"nog\": gloss, normal, occlusion; a "
                    "specular with its gloss in alpha; a colour with its metalness in alpha) split into standard files beside "
-                   "them: <image>_normal (x, y, z), _roughness, _ao, _metalness, _specular, _albedo (off: as stored; the "
-                   ".materials.json sidecars describe the stored files either way)")
+                   "them: <image>_normal (x, y, z), _roughness, _ao, _metalness, _specular, _albedo. auto (the default): for the models "
+                   "and maps written in Cast, whose material slots then name them; off: as stored (the .materials.json sidecars "
+                   "describe the stored files either way)")
         ->group("Shared options");
     App.add_option("--model-images", Options.ModelImages,
                    "on|material|off: also give each exported model its own models/<model>/images/ folder holding the textures its "
@@ -150,6 +152,11 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    "0|1|2|3|all (0): which of the map's lighting states --map-lighting reads (Black Ops III: most maps "
                    "have data for state 0 only, zm_factory for 0 and 1); all: one .glb per state with data, "
                    "<map>_state<n>.glb beside <map>.glb, the states without data skipped")
+        ->group("Shared options");
+    App.add_option("--map-effects", Options.MapEffects,
+                   "off|on|scripted (on): the map's placed effects as lights (Black Ops: its createfx placements' "
+                   "light elements, a lamp's glow as a stand-in); scripted also exports what the level's client script "
+                   "plays later (Kino: the projector's screen and beam)")
         ->group("Shared options");
     App.add_option("--map-content", Options.MapContent,
                    "all|terrain: the whole map, or its terrain alone (meshes and their materials; no models, "

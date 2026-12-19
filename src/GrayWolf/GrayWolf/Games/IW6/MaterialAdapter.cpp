@@ -18,7 +18,7 @@ namespace
     protected:
         void Refine(const Materials::Source&, Materials::Description& D, bool) const override
         {
-            Materials::SlopeNormals(D, NormalSlope::Ghosts, SettingsManager::GetSetting("patchnormals", "true") == "true");
+            Materials::SlopeNormals(D, NormalSlope::Ghosts, Materials::NormalsPatched());
             if (!D.Specular.Empty()) D.SpecularGamma = 2.0f;
         }
     };

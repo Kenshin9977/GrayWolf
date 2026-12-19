@@ -1,5 +1,7 @@
 #pragma once
 
+#include "WeaponNames.h"
+
 // The template every game's offline extraction fills in. A game gives an IDiskGame (what it is,
 // which zones to read, how to open one, the settings it takes) and its zones an IDiskZone (an
 // exporter per asset kind it supports). Export is the one use case: the zone loop, the kinds, the
@@ -280,6 +282,10 @@ namespace DiskGame
     // 0-3, or all (one .glb per state with data, <map>_state<n> beside <map>). Hidden, as
     // map_lighting: the command line's (--map-lighting-state)
     extern const Setting MapLightingState;
+    // map_effects: the level's placed effects (Black Ops: its createfx placements) as lights: off, on
+    // (their light elements, and a lamp's glow as a stand-in), scripted (also what the level's client
+    // script plays later, as its scripted state: Kino's projector screen and beam once "sip")
+    extern const Setting MapEffects;
     // map_content: everything, or the terrain alone (its meshes "terrain*" and their materials: a
     // quick look at a terrain, and the regress's terrain witnesses)
     extern const Setting MapContent;
@@ -287,8 +293,13 @@ namespace DiskGame
     // compiled Lua files (LuaExport.h), else written as bytecode (ScriptExport.h)
     extern const Setting ScriptDecompile;
     // split_maps: also the packed maps the models' and maps' materials read (a "nog", a specular
-    // with its gloss in alpha) split into standard files beside them (MaterialSplit.h)
+    // with its gloss in alpha) split into standard files beside them (MaterialSplit.h). auto, the
+    // default: for what the run writes in Cast, whose slots name whole files (CastMaterials.h)
     extern const Setting SplitMaps;
+    struct Context;
+    // split_maps as it applies to this run's models (export_castmdl) and to its maps (map_cast)
+    bool SplitsModelMaps(const Context& C);
+    bool SplitsMapMaps(const Context& C);
     // model_images: each model's textures also in its own models/<model>/images/ folder (material:
     // images/<material>/), hard links to the shared images/ files (no disk space), which its files
     // then name (ModelImages.h)
@@ -1054,10 +1065,15 @@ namespace DiskGame
         // the zones holding the part (IDiskZone::Parts), in ListZones order
         std::vector<size_t> PartIn(const std::string& Type, uint64_t Hash) const;
         // an asset's text for Role as the install's language says it (IDiskZone::Labels), "" for none;
-        // Shown: its name and its display name, "sat_camo_prestige_183 (Rosette)"
         std::string Label(const AssetId& A, const std::string& Role = "name") const;
+        // what an asset is shown with: its label, else its weapon's in-game name (WeaponNames, by its
+        // code name: not in the index), "" for neither; Shown: its name and that one,
+        // "sat_camo_prestige_183 (Rosette)"
+        std::string DisplayName(const AssetId& A) const;
         std::string Shown(const AssetId& A) const;
         bool Labelled() const { return !Labels.empty(); }
+        // the weapons of the index's game
+        const WeaponNames::Table& Weapons() const;
         // What the zones only the game's CDN hold define, as their names tell (IDiskGame::AssetsOnCdn,
         // a name cut short completed from this index's models when only one fits), but those this
         // index finds elsewhere; worked out once, kept with the index (not in its file)

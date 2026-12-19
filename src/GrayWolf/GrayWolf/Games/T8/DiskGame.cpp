@@ -8,6 +8,7 @@
 #include "Bo4Camos.h"
 #include "Bo4DiskExport.h"
 #include "Bo4EffectNames.h"
+#include "Bo4Meshes.h"
 #include "DBGameAssets.h"
 #include "DiskGame.h"
 #include "DiskGameSizes.h"
@@ -23,6 +24,7 @@
 #include "Games/Treyarch/TreyarchWeaponStats.h"
 #include "XPAKCache.h"
 #include "MapLive.h"
+#include "MemoryBudget.h"
 #include "WraithX.h"
 #include "ZonekitZone.h"
 #include "WraithNameIndex.h"
@@ -100,11 +102,13 @@ namespace
             // told once rather than as one runtime_error per model
             Exports(Kind::Model, [this](const Context& C, Totals& T) {
                 const size_t Before = Pkg ? 0 : Counter(NeedInstall);
+                LoadMeshesElsewhere(C, T, Kind::Model);
                 ExportLive(Kind::Model, ModelType(), C, T);
                 if (!Pkg) TellNeedInstall(Kind::Model, Counter(NeedInstall) - Before, T);
             });
             Exports(Kind::Map, [this](const Context& C, Totals& T) {
                 const size_t Before = Pkg ? 0 : Counter(NeedInstall);
+                LoadMeshesElsewhere(C, T, Kind::Map);
                 ExportMap(C, T);
                 if (!Pkg) TellNeedInstall(Kind::Map, Counter(NeedInstall) - Before, T);
             });
@@ -411,6 +415,63 @@ namespace
         {
             return K == DiskGame::Kind::Model && Pkg == nullptr && MeshInPackages(Pos) ? NeedInstall : nullptr;
         }
+        // The meshes the models to export name and another zone defines, copied from the common zones
+        // and served beside this one, the models' LODs pointed at them (Bo4Meshes.h). A model left
+        // without fails (GameBlackOps4::LoadXModel). The models wanted; all of them for a map, or when
+        // bodies are joined with their heads. Each common zone is read once, for all of them, and only
+        // when a mesh is still wanted.
+        void LoadMeshesElsewhere(const DiskGame::Context& C, DiskGame::Totals& T, DiskGame::Kind K)
+        {
+            if (Pkg == nullptr || IndexOptions.ZoneAlone) return;
+            const bool Every = K == DiskGame::Kind::Map || DiskGame::CharacterHeads.Of(C.Settings) != "off";
+            std::vector<std::pair<int64_t, uint64_t>> Fields;   // a model's LOD pointer -> the mesh's name hash
+            std::set<uint64_t> Wanted;
+            for (const auto& I : Walk().Instances)
+            {
+                if (!OwnerIs(I, ModelType()) || (!Every && !C.Wants(DiskGame::Kind::Model, AssetName(DiskGame::Kind::Model, I.Pos)))) continue;
+                const uint32_t Lods = std::min<uint32_t>(At<uint32_t>(Image(), I.Pos + offsetof(BO4XModel, NumLods)), 8);
+                for (uint32_t L = 0; L < Lods; L++)
+                {
+                    const int64_t Field = I.Pos + offsetof(BO4XModel, ModelLodPtrs) + 8 * L;
+                    const int64_t Lod = Off(PointerAt(Field));
+                    if (Lod < 0 || !Bo4Meshes::IsHeader(Image(), Lod)) continue;
+                    const uint64_t Mesh = Bo4Meshes::NameAt(Image(), Lod);
+                    Fields.emplace_back(Field, Mesh);
+                    if (Meshes.Find(Mesh) == 0 && !MeshesNowhere.count(Mesh)) Wanted.insert(Mesh);
+                }
+            }
+            if (Fields.empty()) return;
+            const size_t Asked = Wanted.size();
+            if (!Wanted.empty())
+            {
+                // above the zone's image, 16 MB aligned
+                const uint64_t Above = (Live().Origin() + Image().size() + 0x1ffffff) & ~0xffffffull;
+                for (const std::string& Ff : Bo4DiskExport::CommonZoneFiles(FastFilePath(), Pkg.get(), CacheDir(IndexOptions, "greyhound_bo4ff")))
+                {
+                    if (Wanted.empty()) break;
+                    const std::string Common = fs::path(Ff).stem().string();
+                    ZoneBytes Bytes;
+                    Bo4DiskExport::ZoneAssets Held;
+                    // its bytes and its walk: about 4 times its files (core_common: 307 MB with its patch, 651 MB decompressed)
+                    std::error_code Ec;
+                    const fs::path Fd = fs::path(Ff).replace_extension(".fd");
+                    std::string Error = MemoryBudget::CheckFits(4 * (fs::file_size(Ff, Ec) + (fs::exists(Fd, Ec) ? fs::file_size(Fd, Ec) : 0)), Common);
+                    if (!Error.empty() || !Bo4DiskExport::LoadZone(Ff, Bytes, Error) || !Bo4DiskExport::ReadZone(Bytes, Profile(), Held, Error))
+                    {
+                        T.Fail(Name(), K, "", "the models' meshes in " + Common + " not read: " + Error);
+                        continue;
+                    }
+                    Meshes.Take(Bytes, Held, Above, Wanted);
+                }
+                // the zone's strings again (a common zone's may have been read), and the meshes
+                Served(true);
+            }
+            for (const auto& [Field, Mesh] : Fields)
+                if (const uint64_t Address = Meshes.Find(Mesh); Address != 0) Live().Poke((uint64_t)Field, Address);
+            Counter("model_meshes_elsewhere") += Asked;
+            if (!Wanted.empty()) Counter("model_meshes_in_no_common_zone") += Wanted.size();
+            MeshesNowhere.merge(Wanted);
+        }
         void TellNeedInstall(DiskGame::Kind K, size_t Models, DiskGame::Totals& T) const
         {
             if (Models > 0)
@@ -525,6 +586,7 @@ namespace
                 NotBooked.insert(Hash);
                 return false;
             });
+            Meshes.Serve();
         }
         // the effects named from Black Ops III's names (EffectName): an index of before lists them
         // as fx_<hash>
@@ -604,6 +666,8 @@ namespace
         std::shared_ptr<CoDPackageCache> Pkg;
         Bo4DiskExport::ZoneAssets Assets;
         std::vector<std::shared_ptr<const Bo4DiskExport::MaterialBook>> Common;
+        Bo4Meshes Meshes;   // the meshes other zones define (LoadMeshesElsewhere)
+        std::set<uint64_t> MeshesNowhere;   // those no common zone defined, not looked for again
         std::set<uint64_t> Booked, NotBooked;   // material headers met, filled or not
         // the readers pointed at this zone while it is served (after what they read: they end first)
         std::optional<Bo4DiskExport::ServedZone> LiveServed;

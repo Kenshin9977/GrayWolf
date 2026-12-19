@@ -60,7 +60,11 @@ namespace
             if (Scene.Lights.empty()) return true;
             std::string Out = "{\"format\":\"graywolf-lights\",\"version\":1,\"map\":";
             Text(Out, Scene.Name);
-            Out += ",\"units\":\"inches\",\n\"lights\":[";
+            // "color_space": "gamma" when the colours are (MapScene::GammaLights: CoD4, World at War);
+            // left out, linear
+            Out += ",\"units\":\"inches\",";
+            if (Scene.GammaLights) Out += "\"color_space\":\"gamma\",";
+            Out += "\n\"lights\":[";
             size_t Inner = 0;
             for (size_t I = 0; I < Scene.Lights.size(); I++)
             {
@@ -92,6 +96,7 @@ namespace
                     }
                 }
                 if (L.Shadows >= 0) Out += L.Shadows ? ",\"shadows\":true" : ",\"shadows\":false";
+                if (L.Effect) Out += L.Effect == 1 ? ",\"effect\":\"placed\"" : ",\"effect\":\"scripted\"";
                 if (L.HasFalloff)
                 {
                     Out += ",\"d_attenuation\":";

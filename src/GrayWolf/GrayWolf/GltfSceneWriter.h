@@ -82,6 +82,12 @@ public:
         // one float per vertex written as the custom attribute _PROBE_EXPOSURE (the level's
         // exposure reference there, beside its baked light); none when null
         const std::vector<float>* probeExposure = nullptr;
+        // four bytes per vertex written as _LAYER_WEIGHTS_1: layers 4 to 7's weights (a layered
+        // material of more than four); none when null
+        const std::vector<uint8_t>* layerWeights1 = nullptr;
+        // false: written as the primitive's extras {"primary_light": false} (the game draws no
+        // primary light over these lightmapped triangles)
+        bool primaryLight = true;
     };
     int AddMesh(const std::string& name, const std::vector<Part>& parts);
 
@@ -102,6 +108,8 @@ public:
     // a light node's light's extras {"shadows": bool}: whether the game lets it cast shadows (glTF has
     // no such flag: the map import script applies it)
     void SetLightShadows(int node, bool shadows);
+    // a light node's light's extras[key]: one float, or an array (Black Ops II's distance fade)
+    void SetLightFloats(int node, const std::string& key, const std::vector<float>& values);
 
     // Wraps every node under one root carrying `matrix` (e.g. a CoD->glTF axis+scale convert), so all
     // content can stay in the source coordinate space and instancing is preserved. Optional.
@@ -120,14 +128,15 @@ private:
     struct BufferView { size_t offset, length; int target; }; // target: 0=none,34962 array,34963 element
     struct Accessor { int bufferView, componentType, count; std::string type; bool normalized;
                       std::vector<double> min, max; bool hasBounds; };
-    struct Primitive { int posAcc, normAcc, uvAcc, colAcc, idxAcc, material; std::vector<int> moreUvAcc; int weightsAcc = -1;
-                       int lightmapUvAcc = -1, lightmap = -1, lightAcc = -1, exposureAcc = -1; };
+    struct Primitive { int posAcc, normAcc, uvAcc, colAcc, idxAcc, material; std::vector<int> moreUvAcc; int weightsAcc = -1, weights1Acc = -1;
+                       int lightmapUvAcc = -1, lightmap = -1, lightAcc = -1, exposureAcc = -1; bool primaryLight = true; };
     struct Mesh { std::string name; std::vector<Primitive> prims; };
     struct Material { std::string name; int baseColorImage; float rgba[4]; Alpha alpha; float cutoff; };
     struct Image { std::string name; int bufferView; std::string uri; };
     struct Node { std::string name; int mesh; int light; std::array<float, 16> matrix; std::string kind; int parent = -1; bool hidden = false;
                   std::vector<std::pair<std::string, std::vector<float>>> floats; };
-    struct Light { std::string name; LightType type; float color[3]; float intensity; float range; float outerCone; float innerCone; int shadows = -1; };
+    struct Light { std::string name; LightType type; float color[3]; float intensity; float range; float outerCone; float innerCone; int shadows = -1;
+                   std::vector<std::pair<std::string, std::vector<float>>> floats; };
 
     // Appends bytes to the binary blob (4-byte aligned start), returns a bufferView index.
     int PushView(const void* data, size_t bytes, int target);

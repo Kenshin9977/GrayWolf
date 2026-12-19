@@ -11,6 +11,7 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace DiskGame { struct Context; struct Totals; }
 namespace Materials { struct Sidecar; }
@@ -44,6 +45,9 @@ namespace ModelImages
     // A model's files at ModelFileBase (<dir>/<model>, no extension) written or found up to date:
     // its folder is one LinkForRun links (any thread)
     void Note(const std::string& ModelFileBase);
+    // The folders noted below the run's models/ (another export's, a preview's, stay noted); Forget:
+    // taken off the list
+    std::vector<std::filesystem::path> RunFolders(const DiskGame::Context& C, bool Forget);
 
     // Every model sidecar in the folders of the run's models (Note, not the whole models/ folder).
     // On: each image it names in its images/ folder a hard link to the shared file (split_maps:

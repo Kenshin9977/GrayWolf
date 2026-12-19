@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "MaterialDescription.h"
+#include "SettingsManager.h"
 #include "ExportNaming.h"     // Lower
 #include "ExportWriters.h"    // MayExist, Claim
 #include "ZoneTableWalker.h"  // LoadProfile (shading.txt)
@@ -99,21 +100,6 @@ namespace
         else
             return false;
         return true;
-    }
-
-    // An IW engine material constant (GameReaders::AddIwMaterialConstants: block 0, MaterialConstantDef
-    // of 0x20, its name at +4 (char[12]), its float4 at +0x10) by name: false when it has none
-    bool IwConstant(const Source& M, const char* Name, float Out[4])
-    {
-        if (M.Constants.empty()) return false;
-        const std::vector<uint8_t>& B = M.Constants[0];
-        for (size_t At = 0; At + 0x20 <= B.size(); At += 0x20)
-            if (std::strncmp((const char*)B.data() + At + 4, Name, 12) == 0)
-            {
-                std::memcpy(Out, B.data() + At + 0x10, 16);
-                return true;
-            }
-        return false;
     }
 
     // colorMap, normalMap, specularMap (rgb the reflection colour, alpha the gloss). A white map
@@ -280,6 +266,9 @@ namespace
         GetFloats(J, "color", G.Color, 3);
     }
 
+    // Layer::Blend's names in the sidecar ("lerp" never written)
+    constexpr const char* BlendNames[] = { "lerp", "alpha", "multiply", "test", "add" };
+
     nlohmann::json LayerJson(const Layer& L)
     {
         nlohmann::json J = nlohmann::json::object();
@@ -287,6 +276,8 @@ namespace
         PutMap(J, "normal", L.Normal, false);
         if (!L.Normal.Empty()) J["normal_scale"] = Rounded(L.NormalScale);
         PutMap(J, "roughness", L.Roughness, true);
+        PutMap(J, "specular", L.Specular, false);
+        PutMap(J, "occlusion", L.Occlusion, true);
         if (L.RoughnessValue >= 0) J["roughness_value"] = Rounded(L.RoughnessValue);
         J["uv_scale"] = Floats(L.UVScale, 2);
         if (L.UVRotation != 0) J["uv_rotation"] = Rounded(L.UVRotation);
@@ -298,6 +289,8 @@ namespace
         }
         if (L.UVSet > 0) J["uv_set"] = L.UVSet;
         if (L.Weight >= 1 && L.Weight <= 3) J["weight"] = std::string(1, "rgba"[L.Weight]);
+        if (L.Weight >= 4 && L.Weight <= 7) J["weight"] = std::string(1, "rgba"[L.Weight - 4]) + "1";
+        if (L.Over != Layer::Blend::Lerp) J["blend"] = BlendNames[(int)L.Over];
         return J;
     }
     Layer LayerFromJson(const nlohmann::json& J)
@@ -307,6 +300,8 @@ namespace
         GetMap(J, "normal", L.Normal);
         L.NormalScale = J.value("normal_scale", 1.0f);
         GetMap(J, "roughness", L.Roughness);
+        GetMap(J, "specular", L.Specular);
+        GetMap(J, "occlusion", L.Occlusion);
         L.RoughnessValue = J.value("roughness_value", -1.0f);
         GetFloats(J, "uv_scale", L.UVScale, 2);
         L.UVRotation = J.value("uv_rotation", 0.0f);
@@ -316,6 +311,11 @@ namespace
         L.UVSet = J.value("uv_set", 0);
         if (const std::string W = J.value("weight", std::string()); W.size() == 1 && std::string("gba").find(W[0]) != std::string::npos)
             L.Weight = (int)std::string("rgba").find(W[0]);
+        else if (W.size() == 2 && W[1] == '1' && std::string("rgba").find(W[0]) != std::string::npos)
+            L.Weight = 4 + (int)std::string("rgba").find(W[0]);
+        const std::string B = J.value("blend", std::string());
+        for (int K = 1; K < (int)std::size(BlendNames); K++)
+            if (B == BlendNames[K]) L.Over = (Layer::Blend)K;
         return L;
     }
 }
@@ -489,6 +489,19 @@ std::string SidecarPath(const std::string& ModelPath)
     return (P.parent_path() / (P.stem().string() + ".materials.json")).string();
 }
 
+bool IwConstant(const Source& M, const char* Name, float Out[4])
+{
+    if (M.Constants.empty()) return false;
+    const std::vector<uint8_t>& B = M.Constants[0];
+    for (size_t At = 0; At + 0x20 <= B.size(); At += 0x20)
+        if (std::strncmp((const char*)B.data() + At + 4, Name, 12) == 0)
+        {
+            std::memcpy(Out, B.data() + At + 0x10, 16);
+            return true;
+        }
+    return false;
+}
+
 namespace
 {
     std::string SidecarText(const Sidecar& S);
@@ -518,6 +531,30 @@ namespace
     // the sidecars written with an image not known yet (SettleSidecars)
     std::mutex UnsettledLock;
     std::set<std::string> Unsettled;
+
+    // the colour maps that lost their metalness (LostMetalness)
+    std::mutex LostLock;
+    std::set<std::string> Lost;
+    std::string LostKey(const std::filesystem::path& Image)
+    {
+        return ExportNaming::Lower(Image.lexically_normal().generic_string());
+    }
+    void Lose(const std::filesystem::path& Image)
+    {
+        std::lock_guard<std::mutex> G(LostLock);
+        Lost.insert(LostKey(Image));
+    }
+}
+
+bool LostMetalness(const std::filesystem::path& Image)
+{
+    std::lock_guard<std::mutex> G(LostLock);
+    return Lost.count(LostKey(Image)) > 0;
+}
+
+bool NormalsPatched()
+{
+    return SettingsManager::GetSetting("patchnormals", "true") == "true" && ExportWriters::ImageFormatSetting() != "DDS";
 }
 
 const Sidecar& WithColourAlpha(const Sidecar& S, const std::string& Path, Sidecar& Out, bool* Unknown)
@@ -533,6 +570,7 @@ const Sidecar& WithColourAlpha(const Sidecar& S, const std::string& Path, Sideca
         if (Alpha != 0) continue;
         if (!Copied) Out = S, Copied = true;
         Description& C = Out.Materials[I];
+        Lose(Dir / std::filesystem::path(D.Metalness.Path));
         C.Metalness = {};
         C.MetalEnc = Description::MetalEncoding::Linear;
         C.MetalnessValue = 0.0f;
@@ -582,6 +620,7 @@ size_t SettleSidecars()
             if (ReflectanceAlpha(M.value("encoding", std::string()) == "reflectance_linear", M.value("path", std::string()),
                                  M.value("channel", std::string()) == "a" ? 3 : 0, Albedo, Dir) != 0)
                 continue;
+            Lose(Dir / std::filesystem::path(Albedo));
             J.erase("metalness");
             if (!J.contains("specular")) J["metalness_value"] = Rounded(0.0f);
             Here++;
@@ -626,6 +665,21 @@ std::string SidecarText(const Sidecar& S)
         if (!D.Albedo.Empty() && D.AlbedoGamma > 0.0f) J["albedo"]["gamma"] = Rounded(D.AlbedoGamma);
         if (D.Decal) J["decal"] = true;
         if (D.Multiply) J["multiply"] = true;
+        if (const TopCover& C = D.Cover; !C.Empty())
+        {
+            PutMap(J, "top_cover", C.Albedo, false);
+            if (C.Gamma > 0.0f) J["top_cover"]["gamma"] = Rounded(C.Gamma);
+            J["top_cover"]["tile_scale"] = { C.TileScale[0], C.TileScale[1] };
+            J["top_cover"]["noise_uv_scale"] = Rounded(C.NoiseUVScale), J["top_cover"]["noise"] = Rounded(C.Noise);
+            J["top_cover"]["phase"] = Rounded(C.Phase), J["top_cover"]["amplitude"] = Rounded(C.Amplitude);
+        }
+        if (const WaterSurface& W = D.Water; W.On)
+        {
+            J["water"] = { { "f0", Rounded(W.F0) }, { "opacity", Rounded(W.Opacity) }, { "strength", Rounded(W.Strength) }, { "uv_scale", Rounded(W.UVScale) } };
+            if (D.Albedo.Empty()) J["water"]["color"] = Floats(W.Color, 3), J["water"]["facing"] = Floats(W.Facing, 3);
+            if (W.VertexAlpha) J["water"]["vertex_alpha"] = true;
+            if (W.WorldScale[0] > 0.0f) J["water"]["world_scale"] = { W.WorldScale[0], W.WorldScale[1] };
+        }
         PutMap(J, "normal", D.Normal, false);
         if (!D.Normal.Empty())
         {
@@ -726,9 +780,11 @@ void ForEachPath(Description& D, const std::function<void(std::string& Path)>& F
         Visit(L.Albedo);
         Visit(L.Normal);
         Visit(L.Roughness);
+        Visit(L.Specular);
+        Visit(L.Occlusion);
         Visit(L.Mask);
     }
-    for (Map* M : { &D.Albedo, &D.Normal, &D.Roughness, &D.Metalness, &D.Specular, &D.Occlusion, &D.Emissive, &D.Transmission.Image, &D.AlphaMap.Image })
+    for (Map* M : { &D.Albedo, &D.Normal, &D.Roughness, &D.Metalness, &D.Specular, &D.Occlusion, &D.Emissive, &D.Transmission.Image, &D.AlphaMap.Image, &D.Cover.Albedo })
         Visit(*M);
 }
 
@@ -760,6 +816,26 @@ bool ReadSidecar(const std::string& Path, Sidecar& S)
             if (J.contains("albedo") && J["albedo"].is_object()) D.AlbedoGamma = J["albedo"].value("gamma", 0.0f);
             D.Decal = J.value("decal", false);
             D.Multiply = J.value("multiply", false);
+            GetMap(J, "top_cover", D.Cover.Albedo);
+            if (J.contains("top_cover") && J["top_cover"].is_object())
+            {
+                const auto& C = J["top_cover"];
+                D.Cover.Gamma = C.value("gamma", 0.0f);
+                GetFloats(C, "tile_scale", D.Cover.TileScale, 2);
+                D.Cover.NoiseUVScale = C.value("noise_uv_scale", 1.0f), D.Cover.Noise = C.value("noise", 0.0f);
+                D.Cover.Phase = C.value("phase", 0.0f), D.Cover.Amplitude = C.value("amplitude", 1.0f);
+            }
+            if (J.contains("water") && J["water"].is_object())
+            {
+                const auto& W = J["water"];
+                D.Water.On = true;
+                D.Water.F0 = W.value("f0", 0.02f), D.Water.Opacity = W.value("opacity", 1.0f);
+                D.Water.Strength = W.value("strength", 1.0f), D.Water.UVScale = W.value("uv_scale", 1.0f);
+                D.Water.VertexAlpha = W.value("vertex_alpha", false);
+                GetFloats(W, "color", D.Water.Color, 3);
+                GetFloats(W, "facing", D.Water.Facing, 3);
+                GetFloats(W, "world_scale", D.Water.WorldScale, 2);
+            }
             GetMap(J, "normal", D.Normal);
             if (J.contains("normal"))
             {

@@ -1,12 +1,13 @@
 # Builds the hash packages into -Out with the GrayWolf.exe given: the hand-maintained base (asset
 # package_index.zip of the prerelease tagged `hash-packages`: BO3 script hashes, BO4 recovered
-# names, ...) with echo000/cod-name-db's current CSVs merged over it by update-name-db, and
+# names, ...) with echo000/cod-name-db's current CSVs merged over it by update-name-db, the
+# names of tools/hash-names merged over those (import-hash-csv), and
 # hash-slinging-slasher's names (import-hash-slinger: hash_slinger*.wni). Used by the release
 # (build.yml) and by the rebuild of a release's packages when their sources move
 # (hash-packages.yml).
 #
 # -SourcesOnly: only prints what the packages would be built from ("cod-name-db@<commit>
-# hash-slinger@<commit> base@<asset update time>"), the manifest's packages.sources, which tells
+# hash-slinger@<commit> base@<asset update time> names@<tree>"), the manifest's packages.sources, which tells
 # whether a rebuild would change anything.
 param(
     [Parameter(Mandatory)] [string] $Repo,
@@ -23,7 +24,10 @@ function Sources {
     if ($LASTEXITCODE -ne 0 -or -not $slinger) { throw 'hash-slinging-slasher: no commit for main' }
     $base = gh release view hash-packages --repo $Repo --json assets --jq '.assets[] | select(.name == "package_index.zip") | .updatedAt' 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $base) { $base = 'none'; $global:LASTEXITCODE = 0 }
-    "cod-name-db@$nameDb hash-slinger@$slinger base@$base"
+    # the repository's own names (tools/hash-names): their tree, so a change to them rebuilds
+    $local = git -C $PSScriptRoot rev-parse "HEAD:tools/hash-names" 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $local) { $local = 'none'; $global:LASTEXITCODE = 0 }
+    "cod-name-db@$nameDb hash-slinger@$slinger base@$base names@$local"
 }
 
 if ($SourcesOnly) { Sources; exit 0 }
@@ -36,6 +40,18 @@ else { Write-Warning "no hash-packages base release: cod-name-db's CSVs only"; $
 $p = Start-Process $Exe -ArgumentList 'update-name-db', '--name-db-dir', (Resolve-Path $Out).Path, '--report', "$PWD/name-db.txt" -Wait -PassThru
 Get-Content name-db.txt | Write-Host
 if ($p.ExitCode -gt 1) { throw "update-name-db failed ($($p.ExitCode))" }
+# names found for this repository (tools/hash-names/<package stem>/*.csv, "hash,name" lines, each
+# name checked against its key when found: see tools/hash-names/README.txt), merged over the rest
+$names = Join-Path $PSScriptRoot '../../tools/hash-names'
+if (Test-Path $names) {
+    foreach ($dir in Get-ChildItem $names -Directory) {
+        foreach ($csv in Get-ChildItem $dir.FullName -Filter *.csv) {
+            $p = Start-Process $Exe -ArgumentList 'import-hash-csv', $csv.FullName, '--import-hash-name', $dir.Name, '--name-db-dir', (Resolve-Path $Out).Path, '--report', "$PWD/hash-csv.txt" -Wait -PassThru
+            Get-Content hash-csv.txt | Write-Host
+            if ($p.ExitCode -ne 0) { throw "import-hash-csv $($csv.Name) failed ($($p.ExitCode))" }
+        }
+    }
+}
 # hash-slinging-slasher's name lists only (it also holds captures), at the commit Sources named
 $commit = ($sources -split ' ' | Where-Object { $_ -like 'hash-slinger@*' }) -replace '^hash-slinger@', ''
 git clone --quiet --filter=blob:none --no-checkout https://github.com/KingslayerKyle/hash-slinging-slasher.git slinger

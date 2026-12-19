@@ -9,6 +9,9 @@ void GameBlackOps::AddBlendMode(XMaterial_t& Material, uint64_t StateBits, uint3
     if (Count == 0 || StateBits == 0) return;
     const auto Bits = CoDAssets::GameInstance->Read<BOXStateBits>(StateBits);
     uint32_t BlendBits[2] = { Bits.LoadBits0 & 0xF, (Bits.LoadBits0 >> 4) & 0xF };
+    // D3DBLEND source x destination colour (hdrportal_lighten: src DESTCOLOR 9, dst SRCCOLOR 3, twice
+    // the product): ZERO 1, SRCCOLOR 3, DESTCOLOR 9
+    Material.MultipliesTarget = (BlendBits[0] == 9 && (BlendBits[1] == 1 || BlendBits[1] == 3)) || (BlendBits[0] == 1 && BlendBits[1] == 3);
     Material.Settings.emplace_back("blendMode", "uint", BlendBits, 2);
 }
 
@@ -32,6 +35,10 @@ const XMaterial_t GameBlackOps::ReadXMaterial(uint64_t MaterialPointer)
     Result.MaterialName = FileSystems::GetFileNameWithoutExtension(CoDAssets::GameInstance->ReadNullTerminatedString(MaterialData.NamePtr));
     // MaterialInfo::sortKey (name 4 bytes, gameFlags 4, pad 1: T5_Assets.h)
     Result.SortKey = CoDAssets::GameInstance->Read<uint8_t>(MaterialPointer + 9);
+    // gameFlags bit 0: the surface flags' nodraw (T6_Assets.h: "set when surfaceFlags has 0x80");
+    // the exe leaves such a model surface out of every camera draw list (FUN_00728e50 @0x728f5d). Held by
+    // wc/shadowcaster and the foliage's shadow cards (*_gobo, t5_foliage_null)
+    Result.NoDraw = (CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + 4) & 1) != 0;
     // MaterialTechniqueSet: its name first (a zone's name-only header starts with ',')
     if (MaterialData.TechniqueSetPtr)
     {
@@ -60,8 +67,11 @@ const XMaterial_t GameBlackOps::ReadXMaterial(uint64_t MaterialPointer)
     // "<name>_settings.txt"
     AddBlendMode(Result, MaterialData.StateBitsTablePtr, MaterialData.StateBitsCount);
     // a sky box's constants (skyBoxRotation: how its cube is turned, for a map's sky panorama,
-    // MapSky.h); the other materials' are not read
-    if (Result.TechsetName.find("sky_cubemap") != std::string::npos)
+    // MapSky.h) and a water's (its colours, reflection and scale), an auto_blend's
+    // (how its snow lies: Games/T5/MaterialAdapter.cpp);
+    // the other materials' are not read
+    if (Result.TechsetName.find("sky_cubemap") != std::string::npos || Result.TechsetName.find("water") != std::string::npos ||
+        Result.TechsetName.find("auto_blend") != std::string::npos)
         GameReaders::AddIwMaterialConstants(Result, MaterialData.ConstantTablePtr, MaterialData.ConstantCount);
     return Result;
 }

@@ -46,6 +46,7 @@ bool Iw32LevelZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_
     const MapLayout M = Map();
     const auto& Img = Image();
     FILE* Dbg = Maps::DebugFile();
+    Scene.GammaLights = M.GammaLights;
     Scene.Name = StringAt(PointerAt(World + WorldBaseName));
     if (Scene.Name.empty()) Scene.Name = Name();
 

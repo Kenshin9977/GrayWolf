@@ -540,8 +540,9 @@ namespace
             for (int c = 0; c < 3; c++) M.C.ColorTint[c] = D.Color.Color[c];
             Mask(M.C.ColorMaskChannel, D.Color.Mask.Channel);
         }
-        // two layers (the preview draws the first two); the Pad pair flags their roughness maps
-        if (D.Layers.size() >= 2 && !S.LayerAlbedo[0].Empty() && !S.LayerAlbedo[1].Empty())
+        // two layers (the preview draws the first two); the Pad pair flags their roughness maps. A
+        // layer blended otherwise than by lerp (Black Ops' composites) is not drawn: the base alone
+        if (D.Layers.size() >= 2 && !S.LayerAlbedo[0].Empty() && !S.LayerAlbedo[1].Empty() && D.Layers[1].Over == Materials::Layer::Blend::Lerp)
         {
             M.C.Flags |= PreviewHasLayers;
             for (int l = 0; l < 2; l++)

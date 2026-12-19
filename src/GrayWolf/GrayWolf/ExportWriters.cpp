@@ -240,6 +240,27 @@ WriterTimes& Times()
     return T;
 }
 
+namespace
+{
+    std::mutex EmptyModelsLock;
+    std::vector<std::string> EmptyModels;
+}
+
+void NoteEmptyModel(const std::string& Name)
+{
+    const std::lock_guard<std::mutex> Guard(EmptyModelsLock);
+    EmptyModels.push_back(Name);
+}
+
+std::vector<std::string> TakeEmptyModels()
+{
+    const std::lock_guard<std::mutex> Guard(EmptyModelsLock);
+    std::vector<std::string> Out;
+    Out.swap(EmptyModels);
+    std::sort(Out.begin(), Out.end());
+    return Out;
+}
+
 bool WriteMinidump(const std::string& Path)
 {
     HANDLE F = CreateFileA(Path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);

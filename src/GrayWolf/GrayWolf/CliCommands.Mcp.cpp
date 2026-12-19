@@ -914,7 +914,8 @@ namespace
         if (const auto F = OptString(Args, "image_format"); !F.empty()) Cmd.insert(Cmd.end(), { "--image-format", Csv({ F }, &ImageFormats, "image_format") });
         if (const auto F = OptString(Args, "audio_format"); !F.empty()) Cmd.insert(Cmd.end(), { "--audio-format", Csv({ F }, &AudioFormats, "audio_format") });
         if (OptBool(Args, "material_gdt", false)) Cmd.insert(Cmd.end(), { "--material-gdt", "on" });
-        if (OptBool(Args, "split_maps", false)) Cmd.insert(Cmd.end(), { "--split-maps", "on" });
+        if (Args.contains("split_maps") && Args["split_maps"].is_boolean())   // not given: the export's default (for Cast)
+            Cmd.insert(Cmd.end(), { "--split-maps", Args["split_maps"].get<bool>() ? "on" : "off" });
         {
             // true/false, or "on", "off", "material" (each material's textures in their own folder)
             std::string Mi = "on";
@@ -1552,7 +1553,7 @@ namespace
             "Export from an install's zones into <output root>/<out_name>/<game>/, through GrayWolf's own export (what the Load "
             "Game panel runs). zones: as graywolf_list_zones names them (find an asset's zone with graywolf_find_assets). assets: "
             "only these, \"kind:name\" (\"model:wpn_t7_ar_standard\", \"image:i_x\"); else kinds (default model, anim, image, "
-            "sound) and name_filter (substrings). Formats: model_format (cast, semodel, xmodel_export, glb, ...; several allowed), "
+            "sound) and name_filter (substrings, or a weapon's in-game name: AK-27). Formats: model_format (cast, semodel, xmodel_export, glb, ...; several allowed), "
             "anim_format (cast, seanim, xanim_export, xanim_bin), image_format (png, tga, dds), audio_format (opus, wav, flac). "
             "xanim_bin (Black Ops III mod tools) needs xanim_rig: the model (.xmodel_bin, .xmodel_export) the anims' GDT entries "
             "name, on whose skeleton every frame is posed. Black Ops III mod tools: material_gdt (material/image GDT entries), sound_aliases (alias CSV beside the audio), map_radiant (a map's "
@@ -1571,7 +1572,7 @@ namespace
                 "limit": {"type": ["integer", "null"], "default": null},
                 "model_format": )" + OptArr + R"(, "anim_format": )" + OptArr + R"(, "xanim_rig": )" + OptStr + R"(,
                 "image_format": )" + OptStr + R"(, "audio_format": )" + OptStr + R"(,
-                "material_gdt": {"type": "boolean", "default": false}, "split_maps": {"type": "boolean", "default": false},
+                "material_gdt": {"type": "boolean", "default": false}, "split_maps": {"type": ["boolean", "null"], "default": null},
                 "model_images": {"type": ["boolean", "string"], "enum": [true, false, "on", "off", "material"], "default": true},
                 "image_lists": {"type": ["boolean", "null"], "default": null},
                 "sound_aliases": {"type": "boolean", "default": false},

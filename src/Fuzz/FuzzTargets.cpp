@@ -82,6 +82,8 @@ namespace
     void FuzzSab(const uint8_t* Data, size_t Size)
     {
         ResetAssets();
+        // the last input's handle, which a rewrite of the same size and time would let through
+        SABSupport::CloseBanks();
         const auto Path = AsFile(Data, Size, "bank.sabl");
         if (SABSupport::ParseSAB(Path))
         {

@@ -113,6 +113,7 @@ namespace
             MapLayout M{ 0x10, 0x14, 0x18, 0x28, 0x30, 0x34, 0x38, 0x168, 0x16c, 0x38, 48, 52, 4,
                          0x25c, 0x2a8, 0x34, 0x14, 0x2b0, 0x5c, 0x106, 0x110, 0x54, 0x48, 8 };
             M.LayerDataSize = 0x40, M.LayerData = 0x44;
+            M.GammaLights = true;   // its lit shaders use the colour maps as sampled (gamma-space lighting)
             return M;
         }
         XMaterial_t Material(uint64_t Address) const override { return GameWorldAtWar::ReadXMaterial(Address); }

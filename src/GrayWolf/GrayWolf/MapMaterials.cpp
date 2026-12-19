@@ -30,6 +30,7 @@ std::pair<Materials::Source, Materials::Description> DescribeMaterial(const MapS
     Src.Techset = M.Techset;
     Src.Constants = M.Constants;
     Src.SortKey = M.SortKey;
+    Src.MultipliesTarget = M.MultipliesTarget;
     for (const Texture& T : M.Textures)
     {
         const auto Img = Scene.Images.find(T.Image);

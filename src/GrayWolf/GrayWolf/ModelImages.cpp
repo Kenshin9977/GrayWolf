@@ -323,20 +323,24 @@ namespace
                         if (const std::string Rest = BelowOwn(Path); !Rest.empty())
                             Optional.emplace(ExportNaming::Lower(Rest), std::make_pair(Rest, SharedRest(Rest, Folder)));
                 }
+                // Path's split file Suffix, placed when there
+                const auto SplitFile = [&](const std::string& Path, const std::string& Suffix) {
+                    const std::string Rest = BelowOwn(Path);
+                    const auto Of = Wanted.find(ExportNaming::Lower(Rest));
+                    if (Rest.empty() || Of == Wanted.end()) return;
+                    const fs::path R(Rest), Sh(Of->second.second);
+                    const std::string Out = (R.parent_path() / (R.stem().string() + Suffix + SplitExt)).generic_string();
+                    const std::string SharedOut = (Sh.parent_path() / (Sh.stem().string() + Suffix + SplitExt)).generic_string();
+                    Optional.emplace(ExportNaming::Lower(Out), std::make_pair(Out, SharedOut));
+                };
                 if (Split)
+                {
                     for (const auto& [Path, Outputs] : MaterialSplit::Plan(Side.Materials))
-                    {
-                        const std::string Rest = BelowOwn(Path);
-                        const auto Of = Wanted.find(ExportNaming::Lower(Rest));
-                        if (Rest.empty() || Of == Wanted.end()) continue;
-                        const fs::path R(Rest), Sh(Of->second.second);
-                        for (const MaterialSplit::Output& O : Outputs)
-                        {
-                            const std::string Out = (R.parent_path() / (R.stem().string() + O.Suffix + SplitExt)).generic_string();
-                            const std::string SharedOut = (Sh.parent_path() / (Sh.stem().string() + O.Suffix + SplitExt)).generic_string();
-                            Optional.emplace(ExportNaming::Lower(Out), std::make_pair(Out, SharedOut));
-                        }
-                    }
+                        for (const MaterialSplit::Output& O : Outputs) SplitFile(Path, O.Suffix);
+                    // a colour that held no metalness after all: the black one its .cast names
+                    for (const Materials::Description& D : Side.Materials)
+                        if (D.Metalness.Empty() && !D.Albedo.Empty()) SplitFile(D.Albedo.Path, "_metalness");
+                }
             }
             if (Lists) Raw.push_back(std::move(Mats));
         }
@@ -442,23 +446,25 @@ void Note(const std::string& ModelFileBase)
     Noted.emplace(std::move(Key), Dir);
 }
 
+std::vector<fs::path> RunFolders(const DiskGame::Context& C, bool Forget)
+{
+    std::vector<fs::path> Dirs;
+    std::wstring Root = (fs::path(C.OutRoot) / DiskGame::KindFolder(DiskGame::Kind::Model)).lexically_normal().native();
+    std::transform(Root.begin(), Root.end(), Root.begin(), ::towlower);
+    if (!Root.empty() && Root.back() != L'\\') Root += L'\\';
+    std::lock_guard<std::mutex> G(NotedLock);
+    for (auto It = Noted.lower_bound(Root); It != Noted.end() && It->first.compare(0, Root.size(), Root) == 0;)
+    {
+        Dirs.push_back(It->second);
+        It = Forget ? Noted.erase(It) : std::next(It);
+    }
+    return Dirs;
+}
+
 void LinkForRun(const DiskGame::Context& C, DiskGame::Totals& T)
 {
-    const fs::path Models = (fs::path(C.OutRoot) / DiskGame::KindFolder(DiskGame::Kind::Model)).lexically_normal();
     C.Working("linking the models' images");
-    // the run's model folders (below its models/; another export's, a preview's, stay noted)
-    std::vector<fs::path> Dirs;
-    {
-        std::wstring Root = Models.native();
-        std::transform(Root.begin(), Root.end(), Root.begin(), ::towlower);
-        if (!Root.empty() && Root.back() != L'\\') Root += L'\\';
-        std::lock_guard<std::mutex> G(NotedLock);
-        for (auto It = Noted.lower_bound(Root); It != Noted.end() && It->first.compare(0, Root.size(), Root) == 0;)
-        {
-            Dirs.push_back(It->second);
-            It = Noted.erase(It);
-        }
-    }
+    const std::vector<fs::path> Dirs = RunFolders(C, true);
     std::map<fs::path, std::vector<fs::path>> Folders;
     std::error_code Ec;
     for (const fs::path& Dir : Dirs)
@@ -477,7 +483,7 @@ void LinkForRun(const DiskGame::Context& C, DiskGame::Totals& T)
     for (auto& [Dir, Sidecars] : Folders) std::sort(Sidecars.begin(), Sidecars.end());   // a listing two give: the first's
     const std::vector<std::pair<fs::path, std::vector<fs::path>>> List(Folders.begin(), Folders.end());
     const bool Link = On(C), Listing = Lists();
-    const bool Split = DiskGame::SplitMaps.Of(C.Settings) == "on";
+    const bool Split = DiskGame::SplitsModelMaps(C);
     const std::string SplitExt = MaterialSplit::Extension();
     Sources Known;
     Counts N;

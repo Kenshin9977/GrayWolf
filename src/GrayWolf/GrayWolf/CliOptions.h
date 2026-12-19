@@ -77,7 +77,7 @@ struct CliOptions
     std::string MaterialGdt; // --material-gdt: on|off, BO3 Mod Tools material GDT entries for the exported materials (off)
     std::string ModelImages; // --model-images: on|material|off, each model's textures also in models/<model>/images/[<material>/] as hard links (on)
     std::string ImageLists;  // --image-lists: on|off, each model material's <material>_images.txt (setting exportimgnames, this run)
-    std::string SplitMaps;   // --split-maps: on|off, the packed maps also split into standard files beside them (off)
+    std::string SplitMaps;   // --split-maps: auto|on|off, the packed maps also split into standard files beside them (auto: for Cast)
     std::string MapRadiant;  // --map-radiant: on|off, the map also as a Radiant .map for the mod tools (off)
     std::string ModTools;      // --mod-tools: on|off, the mod tools files written into a BO3 Mod Tools tree (off)
     std::string ModToolsRoot;  // --mod-tools-root: that tree (default: the BO3 install found with the mod tools)
@@ -86,6 +86,7 @@ struct CliOptions
     std::string MapCollision;// --map-collision: on|off, the map's collision also as <map>_collision.json (off)
     std::string MapNavmesh;  // --map-navmesh: on|off, the map's AI navigation mesh also as <map>_navmesh.json (off)
     std::string MapLighting; // --map-lighting: off|on|raw, the map's baked lighting in the .glb (BO3), raw: also its volumes (on)
+    std::string MapEffects;  // --map-effects: off|on|scripted, the map's placed effects as lights, scripted: also its scripted state (on)
     std::string MapLightingState; // --map-lighting-state: 0-3|all, the lighting state baked (BO3: zm_factory has 0 and 1), all: a .glb per state
     std::string MapSurfaces; // --map-surfaces: models|patches, the Radiant source's drawn world (models)
     std::string MapProps;    // --map-props: all|no_foliage|large, the Radiant source's placements (all)

@@ -59,6 +59,12 @@ public:
         int64_t SModelCount = 0, Surfaces = 0, SModels = 0, SModelSize = 0, SModelPlacement = 0, SModelModel = 0;
         // GfxSurface: size, srfTriangles_t's first vertex, triangle count (u16), first index; the material
         int64_t SurfaceSize = 0x50, SurfaceFirstVertex = 0, SurfaceTris = 0, SurfaceBaseIndex = 0, SurfaceMaterial = 0;
+        // Material's technique entries (a u8 per technique type, 0xff: the technique set has none;
+        // -1: not read) and the technique types the renderer draws the scene with [first, end): a
+        // world surface whose material has none of them is left out (Black Ops' wc_shadowcaster,
+        // drawn into the shadow maps only; wc_tools)
+        int64_t MaterialTechniques = -1;
+        int DrawnTechniqueFirst = 0, DrawnTechniqueEnd = 0;
         // ComWorld: the primary light count and array, a light's size
         int64_t LightCount = 8, Lights = 0xc, LightSize = 0;
         // a light's dAttenuation and falloff[4] (Black Ops II 0x48, 0x60; -1: not read)
@@ -70,7 +76,14 @@ public:
         // reflection probes' count and array, a probe's size and its cube image (its origin at 0)
         int64_t SurfaceLightmap = -1, VertexLightmapUv = -1, LightmapCount = -1, Lightmaps = -1;
         uint8_t NoLightmap = 0xff;
+        int64_t SurfacePrimaryLight = -1;   // GfxSurface's primary light (u8, 0: none; -1: not read)
         std::function<bool(int64_t Image, uint32_t& W, uint32_t& H, std::vector<uint8_t>& Rgba)> LightmapPixels;
+        // A title that decodes its lightmaps itself (Black Ops: GfxLightmapArray of LightmapArraySize
+        // bytes, primary, secondary, secondaryB): fills the lightmap's Ambient, Highlight and Slope (MapScene.h) from the
+        // array entry; used instead of LightmapPixels. Records44's lightmap UV: two floats at
+        // VertexLightmapUv.
+        int64_t LightmapArraySize = 8;
+        std::function<bool(int64_t Array, Maps::Lightmap& Lm)> LightmapRead;
         int64_t ProbeCount = -1, Probes = -1, ProbeSize = 0, ProbeImage = 0;
         // clipMap_t (col_map_mp, col_map_sp): its brushes (MapCollision.h), none when BrushSize is 0
         Maps::ClipLayout Clip;
