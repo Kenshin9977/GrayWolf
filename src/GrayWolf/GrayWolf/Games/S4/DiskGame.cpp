@@ -2,8 +2,10 @@
 
 // Vanguard (S4) on the disk template: a ZonekitZone with the s4 profile (wolff/profiles/s4, tables
 // from the decrypted Vanguard.exe), its streamed data from the install's .xsub packages (XSUBCache,
-// version 21). What reads (README.md beside this file): images, sounds, models with their materials,
-// animations, the level (--type map) and effects (--type fx).
+// version 21). Steam's copy keeps its .ff/.fp/.xsub at the folder's root; Battle.net's, the same
+// build, in its CASC storage, whose zones are pulled into the cache with their .fp patches
+// (casc:<pattern>, ListZones, ResolveZones). What reads (README.md beside this file): images,
+// sounds, models with their materials, animations, the level (--type map) and effects (--type fx).
 
 #include "CoDAssets.h"
 #include "CoDRawImageTranslator.h"
@@ -78,12 +80,29 @@ namespace
         return L;
     }
 
+    // A Battle.net install: its zones in the CASC storage its .build.info describes (Steam's copy:
+    // plain files at its root)
+    bool IsStorage(const std::string& Install)
+    {
+        std::error_code Ec;
+        return !Install.empty() && fs::is_regular_file(fs::path(Install) / ".build.info", Ec);
+    }
+
     // The techsets_ zones defining what a zone's headers name: the zone's own, then the common and
-    // global ones, beside the .ff
-    std::vector<fs::path> BookZones(const std::string& Path)
+    // global ones, beside the .ff; pulled there from a Battle.net storage (Storage) when missing
+    std::vector<fs::path> BookZones(const std::string& Path, CoDPackageCache* Storage)
     {
         const fs::path Dir = fs::path(Path).parent_path();
         std::error_code Ec;
+        if (Storage != nullptr)
+        {
+            std::string Error;
+            if (const std::string Own = "techsets_" + fs::path(Path).filename().string(); !fs::exists(Dir / Own, Ec))
+                TreyarchPackages::ExtractFastFiles(Storage, Own, Dir.string(), Error, ".fp");
+            if (!fs::exists(Dir / "techsets_common.ff", Ec))
+                for (const char* Shared : { "techsets_common*.ff", "techsets_global*.ff", "global*.ff" })
+                    TreyarchPackages::ExtractFastFiles(Storage, Shared, Dir.string(), Error, ".fp");
+        }
         std::vector<fs::path> Out;
         if (const fs::path Own = Dir / ("techsets_" + fs::path(Path).filename().string()); fs::exists(Own, Ec)) Out.push_back(Own);
         for (const fs::path& P : IWMaterialBooks::ZonesMatching(Dir, "techsets_(common|global)[a-z0-9_]*[.]ff")) Out.push_back(P);
@@ -97,8 +116,10 @@ namespace
     class GameZone final : public IWZone
     {
     public:
-        GameZone(const std::string& Path, std::string CacheDir)
-            : IWZone(Path), Books(MaterialLayout(), std::move(CacheDir), [Path] { return BookZones(Path); })
+        // Packages: a Battle.net install's, which the zones this one needs are pulled from (Storage)
+        GameZone(const std::string& Path, std::string CacheDir, std::shared_ptr<CoDPackageCache> Packages = nullptr)
+            : IWZone(Path), Storage(Packages),
+              Books(MaterialLayout(), std::move(CacheDir), [Path, Packages] { return BookZones(Path, Packages.get()); })
         {
             Exports(Kind::Image, [this](const Context& C, Totals& T) { ExportImages(C, T); });
             Exports(Kind::Sound, [this](const Context& C, Totals& T) { ExportSounds(C, T); });
@@ -155,15 +176,23 @@ namespace
             return L;
         }
         bool CamoTableCounted = false;
-        // code_post_gfx's camo table (IwCamoTable), beside the zone
+        // code_post_gfx's camo table (IwCamoTable), beside the zone; pulled there from a Battle.net
+        // storage when missing
         const IwCamoTable::Facts& CamoTable() const
         {
             const fs::path Dir = fs::path(FastFilePath()).parent_path();
             IwCamoTable::Source S;
             S.Profile = S4Profile, S.Install = Install;
-            S.Pull = [Dir](const std::string& N) {
+            S.Pull = [this, Dir](const std::string& N) {
                 std::error_code Ec;
-                return fs::exists(Dir / N, Ec) ? (Dir / N).string() : std::string();
+                if (fs::exists(Dir / N, Ec)) return (Dir / N).string();
+                if (Storage == nullptr) return std::string();
+                std::string Error;
+                // (an index build's workers pull their zones one at a time)
+                std::unique_lock<std::mutex> Pulling;
+                if (Options.Indexing) Pulling = std::unique_lock<std::mutex>(DiskGame::IndexPackageLock());
+                const auto Got = TreyarchPackages::ExtractFastFiles(Storage.get(), N, Dir.string(), Error, ".fp");
+                return Got.empty() ? std::string() : Got[0];
             };
             S.Clear = [this](const std::string& Raw) { return Decrypted(Raw); };
             return IwCamoTable::Read(S);
@@ -227,6 +256,7 @@ namespace
         }
 
     private:
+        std::shared_ptr<CoDPackageCache> Storage;   // (before Books, whose lookup pulls from it)
         IWMaterialBooks::Lookup Books;
         // the readers' lookup into Books while the zone is served (after Books: it ends first)
         std::optional<CoDAssets::Scoped<decltype(S4Readers::ImagesElsewhere)>> ImagesServed;
@@ -917,21 +947,68 @@ namespace
             }();
             return &Source;
         }
+
+        // a .ff, a folder of them, or casc:<pattern> pulled from a Battle.net install (--install) with
+        // the .fp patches
+        bool Zones(const std::string& Input, const DiskGame::ExportOptions& Options, std::vector<std::string>& Out,
+                   std::string& Error) const override
+        {
+            if (Input.rfind("casc:", 0) != 0) return IDiskGame::Zones(Input, Options, Out, Error);
+            if (!IsStorage(Options.Install))
+            {
+                Error = "casc: zones need a Battle.net install (--install)";
+                return false;
+            }
+            const auto P = TreyarchPackages::Open<XSUBCache>(Options.Install);
+            if (P != nullptr) Out = TreyarchPackages::ExtractFastFiles(P.get(), Input.substr(5), FastFileDir(Options), Error, ".fp");
+            if (Out.empty()) Error = P == nullptr ? "could not open the storage of " + Options.Install : "no fast file matches " + Input + " " + Error;
+            return !Out.empty();
+        }
+
+        // Battle.net: the fast files in the storage; Steam: those under the folder
+        bool ListZones(const std::string& Install, const DiskGame::ExportOptions& Options, std::vector<std::string>& Names,
+                       std::string& Error) const override
+        {
+            if (!IsStorage(Install)) return IDiskGame::ListZones(Install, Options, Names, Error);
+            const auto P = TreyarchPackages::Open<XSUBCache>(Install);
+            if (P != nullptr) Names = TreyarchPackages::ListFastFiles(P.get());
+            if (Names.empty()) Error = "no fast file in " + Install;
+            return !Names.empty();
+        }
+
+        // Battle.net: each picked fast file pulled from the storage (with its .fp patch) into the cache
+        bool ResolveZones(const std::string& Install, const std::vector<std::string>& Names, const DiskGame::ExportOptions& Options,
+                          std::vector<std::string>& Out, std::string& Error) const override
+        {
+            if (!IsStorage(Install)) return IDiskGame::ResolveZones(Install, Names, Options, Out, Error);
+            return TreyarchPackages::ExtractZones(TreyarchPackages::Open<XSUBCache>(Install).get(), Install, Names, FastFileDir(Options), Out, Error, ".fp");
+        }
+
         std::unique_ptr<DiskGame::IDiskZone> Open(const std::string& Path, const DiskGame::ExportOptions& Options, std::string& Error) const override
         {
-            // the packages images and sounds stream from (--install): the .xsub files beside the .ff
+            // the packages images and sounds stream from (--install): the .xsub files beside the .ff,
+            // or in a Battle.net storage
             auto Packages = Options.Install.empty() ? nullptr : TreyarchPackages::Open<XSUBCache>(Options.Install);
             if (!Options.Install.empty() && Packages == nullptr)
             {
                 Error = "could not open the packages of " + Options.Install;
                 return nullptr;
             }
-            auto Zone = std::make_unique<GameZone>(Path, ((!Options.Cache.empty() ? fs::path(Options.Cache) : fs::temp_directory_path() / "greyhound_s4") / "s4_materials").string());
+            auto Zone = std::make_unique<GameZone>(Path, (fs::path(CacheRoot(Options)) / "s4_materials").string(),
+                                                   IsStorage(Options.Install) ? Packages : nullptr);
             Zone->ServesPackages(std::move(Packages));
             Zone->SetInstall(this, Options, Options.Install);
             if (!Zone->Open(Error)) return nullptr;
             return Zone;
         }
+
+    private:
+        static std::string CacheRoot(const DiskGame::ExportOptions& Options)
+        {
+            return (!Options.Cache.empty() ? fs::path(Options.Cache) : fs::temp_directory_path() / "greyhound_s4").string();
+        }
+        // where a Battle.net install's zones are pulled to
+        static std::string FastFileDir(const DiskGame::ExportOptions& Options) { return (fs::path(CacheRoot(Options)) / "s4ff").string(); }
     };
 
     const Game TheGame;

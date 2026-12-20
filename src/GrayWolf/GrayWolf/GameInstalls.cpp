@@ -89,7 +89,8 @@ namespace
             // Battle.net only (zones in CASC)
             { "Modern Warfare 2 Campaign Remastered", 2020, {},                   { "MW2CR.exe" },                       "mw2cr" },
             { "Black Ops Cold War",             2020, {},                         { "BlackOpsColdWar.exe" },             "coldwar" },
-            // Steam's copy (2026): .ff/.fp/.xsub at the folder's root, no CASC (Games/S4)
+            // Steam's copy (2026): .ff/.fp/.xsub at the folder's root; Battle.net's: the same build in
+            // its CASC storage (Games/S4)
             { "Vanguard",                       2021, { 1985820 },                { "Vanguard.exe" },                    "vanguard" },
             // Steam's copy (2026, app 3595230, the DMZ beta: multiplayer and DMZ) and the Xbox app's (the
             // full game, its campaign in sp22: CampaignParts): .ff/.fp/.xsub at the folder's root (Games/IW9)
