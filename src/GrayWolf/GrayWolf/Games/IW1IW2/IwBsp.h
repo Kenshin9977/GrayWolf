@@ -22,10 +22,12 @@ namespace IW12
             std::string Name;
             uint32_t SurfaceFlags = 0, ContentFlags = 0;
         };
+        static constexpr uint16_t NoLightmap = 0xFFFF;
         // a run of triangles of one material over a run of vertices; indices count from FirstVertex
         struct Soup
         {
-            uint16_t Material = 0, DrawOrder = 0;
+            uint16_t Material = 0;
+            uint16_t Lightmap = NoLightmap;   // the page its vertices' LightmapUvs address (a number past the last, CoD2's 31: none)
             uint32_t FirstVertex = 0;
             uint16_t VertexCount = 0, IndexCount = 0;
             uint32_t FirstIndex = 0;
@@ -36,6 +38,33 @@ namespace IW12
         std::vector<Soup> Soups;
         std::vector<Maps::Vertex> Vertices;
         std::vector<uint16_t> Indices;
+        // a lightmap UV (two floats) a vertex, and the pages (lump 1, LightmapPages of them, one after
+        // another: IwImages.h's LightmapBytes or BasisPageBytes each); a few maps compiled without light name
+        // page 0 and have none
+        std::vector<float> LightmapUvs;
+        std::vector<uint8_t> Lightmaps;
+        size_t LightmapPages = 0;
+        // CoD2's light grid (lumps 2 and 3, IwModelLight.cpp): its points and their colours (24 bytes
+        // each: red, green, blue for eight directions)
+        struct GridPoint
+        {
+            uint32_t Key = 0;
+            uint8_t Low = 0;     // the key's end, and in bit 0 whether the sun reaches it
+            uint8_t Walls = 0;   // a bit for each of the cell's corners: a wall may stand between
+            uint16_t Colors = 0;
+        };
+        std::vector<GridPoint> GridPoints;
+        std::vector<uint8_t> GridColors;
+        // CoD1's lights (lump 30): the sun (type 1: its colour), points (2, 4) and spots (5, 7), their
+        // colour over the squared distance; the direction is toward the light
+        struct Light
+        {
+            uint32_t Type = 0;
+            float Color[3] = { 0, 0, 0 }, Origin[3] = { 0, 0, 0 }, Dir[3] = { 0, 0, 0 };
+            float Cone5 = 0, Unread = 0, Cone7 = 0;   // the cone's cosine, by type
+            float Rest[5] = { 0, 0, 0, 0, 0 };
+        };
+        std::vector<Light> Lights;
         std::string Entities;
 
         // The collision (Quake 3's): planes (normal, dist); brush sides, the first six of a brush

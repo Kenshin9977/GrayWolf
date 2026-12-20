@@ -45,6 +45,14 @@ namespace GameReaders
         };
     }
 
+    // Whether a material's surface flags (u32) say it is never drawn (caulk, clips, shadow casters):
+    // bit 0x80, Modern Warfare II to Modern Warfare 4. Some effects' materials hold all ones: no flags
+    inline bool NoDrawFlags(uint32_t Surface) { return Surface != 0xffffffff && (Surface & 0x80) != 0; }
+
+    // The same from Treyarch's materials, Black Ops to Cold War: their gameFlags' bit 0 (Black Ops' exe leaves such a
+    // surface out of every camera draw list). What draws it does not tell: BO3's wc/shadowcaster has a gbuffer technique
+    inline bool NoDrawGameFlags(uint32_t Game) { return (Game & 1) != 0; }
+
     // True when Name starts with one of Prefixes, ignoring case
     inline bool StartsWithAny(const std::string& Name, std::initializer_list<const char*> Prefixes)
     {

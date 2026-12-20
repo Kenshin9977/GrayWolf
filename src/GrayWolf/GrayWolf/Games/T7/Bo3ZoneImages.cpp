@@ -77,17 +77,17 @@ namespace
 }
 
 bool Bo3DescribeZoneImage(ByteView Zone, size_t Start, XPAKCache& Cache, Bo3ZoneImage& Image,
-                          const std::string& ZoneStem)
+                          const std::string& ZoneStem, const std::string& SharedName)
 {
     const uint8_t* Base = Zone.data();
     const size_t End = Zone.size();
     if (Start + NameOffset >= End)
         return false;
-    std::string Name;
-    if (!ReadName(Zone, Start + NameOffset, Name))
+    std::string Name = SharedName;
+    if (Name.empty() && !ReadName(Zone, Start + NameOffset, Name))
         return false;
 
-    const size_t AfterName = Start + NameOffset + Name.size() + 1;
+    const size_t AfterName = Start + NameOffset + (SharedName.empty() ? Name.size() + 1 : 0);
 
     // The biggest mip the packages actually carry. The zone declares four and an install
     // that never shipped the high-resolution pack has only the small ones.
@@ -341,8 +341,12 @@ size_t Bo3WriteZoneImages(ByteView Zone, const std::vector<Bo3ZoneImage>& Images
         }
 
         // Raw block-compressed pixels, not an IWi - DDS header synthesized.
+        // BC6H of one level, its size six square faces (a byte a texel): a cube, its faces in D3D's
+        // order (mp_freerun_04's sky); a cube of several levels stays its first face
+        const bool Cube = Image.Format == 95 && Image.Levels == 1 && Image.Width == Image.Height &&
+                          ResultSize == 6ull * Image.Width * Image.Height;
         auto Dds = CoDRawImageTranslator::TranslateBC(Data, ResultSize, Image.Width, Image.Height,
-                                                      Image.Format, Image.Levels);
+                                                      Image.Format, Image.Levels, Cube);
         if (!Dds || Dds->DataBuffer == nullptr || Dds->DataSize == 0)
         {
             NoDds++;

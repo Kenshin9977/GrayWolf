@@ -1520,7 +1520,14 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     // and neither the install index's build nor an earlier run kept one (about a minute, once per
     // install), its own phase on the progress, stopped by the run's cancel; only for a run of kinds
     // that read the zones' strings (images or sounds alone never wait on it)
-    if (!Zones.empty() && Game.CipherStrings() != nullptr && NeedsStringCipher(C.Kinds))
+    // Each build the run's zones are of has its own table (GameOfZone), with a zone of it
+    std::vector<std::pair<const IDiskGame*, std::string>> Ciphered;
+    if (NeedsStringCipher(C.Kinds))
+        for (const auto& Z : Zones)
+            if (const IDiskGame& G = Game.GameOfZone(Z);
+                G.CipherStrings() != nullptr && std::none_of(Ciphered.begin(), Ciphered.end(), [&](const auto& B) { return B.first == &G; }))
+                Ciphered.emplace_back(&G, Z);
+    if (!Ciphered.empty())
     {
         CipherProgress CP;
         CP.Log = [&](const std::string& Line) { Mon.Log(Line); };
@@ -1535,9 +1542,9 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
             OnProgress(Q);
         };
         CP.Cancel = Run.Cancel;
-        std::string Why;
-        if (!EnsureStringCipher(Game, Options, !Options.Install.empty() ? Options.Install : Game.InstallOfZone(Zones.front()), CP, T.Counters, Why))
-            Mon.Log("string cipher not rebuilt: " + Why + "; encrypted strings are left out");
+        for (const auto& [G, Z] : Ciphered)
+            if (std::string Why; !EnsureStringCipher(*G, Options, !Options.Install.empty() ? Options.Install : G->InstallOfZone(Z), CP, T.Counters, Why))
+                Mon.Log("string cipher not rebuilt: " + Why + "; encrypted strings are left out");
         if (OnProgress) OnProgress(P);
     }
     // what the game's readers do not export is reported unsupported; with nothing left, no zone opens
@@ -1553,6 +1560,8 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     // the zones whose walk stopped short (their assets past the stop not exported): said once
     size_t Stopped = 0;
     std::string FirstStop;
+    bool ToldNoPackages = false;
+    static const std::set<Kind> StreamedKinds{ Kind::Model, Kind::Anim, Kind::Image, Kind::Sound, Kind::Map };
     for (size_t I = 0; Any && I < Zones.size() && !Cancelled(); I++)
     {
         const auto& Path = Zones[I];
@@ -1605,6 +1614,13 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
                 // declared by the game, yet this zone's reader has no exporter for it
                 T.Fail(P.ZoneName, K, "", "the game declares this kind but its reader has no exporter");
                 continue;
+            }
+            // once a run: the data left out, and how to have it
+            if (!ToldNoPackages && Zone->LacksPackages() && StreamedKinds.count(K))
+            {
+                ToldNoPackages = true;
+                T.Warnings.push_back("no --install: the meshes, textures, animations and sounds the game keeps in its packages are left out; "
+                                     "add --install <the game's folder>");
             }
             const KindSample S = Meter.Stop(T);
             Mon.AddKind(KindName(K), S);

@@ -370,6 +370,8 @@ bool ParseMaterial(const uint8_t* Data, size_t Size, MaterialFile& Out, std::str
         R.Seek(0xe);
         Out.AtlasRows = R.Get<uint8_t>();
         Out.AtlasCols = R.Get<uint8_t>();
+        R.Seek(0x2c);
+        Out.Blend = R.Get<uint8_t>();
         R.Seek(0x34);
         const uint8_t Textures = R.Get<uint8_t>();
         R.Skip(1);
@@ -402,8 +404,9 @@ bool ParseMaterial(const uint8_t* Data, size_t Size, MaterialFile& Out, std::str
         R.Seek(ConstantsAt);
         for (uint16_t K = 0; K < Constants; K++)
         {
-            StrAt(R.Get<uint32_t>());
-            R.Skip(16);
+            auto& C = Out.Constants.emplace_back();
+            C.first = StrAt(R.Get<uint32_t>());
+            for (float& F : C.second) F = R.Get<float>();
         }
         HeaderEnd = std::max(HeaderEnd, R.Tell());
         // the pool runs from the header's end to the file's, every byte referenced

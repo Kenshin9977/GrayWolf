@@ -88,7 +88,7 @@ std::unique_ptr<XSound> GameModernWarfare4::ReadXSound(const CoDSound_t* Sound)
         auto Entry = CoDAssets::GameInstance->Read<SABv17Entry>(Sound->AssetPointer);
 
         uint32_t ResultSize = 0;
-        SoundBuffer = CoDAssets::GamePackageCache->ExtractPackageObject(Entry.Offset, Entry.Size + Entry.SeekTableLength, ResultSize);
+        SoundBuffer = CoDAssets::ReadPackages(Entry.Offset, ResultSize, (int32_t)(Entry.Size + Entry.SeekTableLength));
         OpusOffset = Entry.SeekTableLength;
         Held = ResultSize;
     }

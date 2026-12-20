@@ -23,6 +23,18 @@ std::shared_ptr<CoDCDNDownloader> CoDAssets::CDNDownloader = nullptr;
 LoadXImageHandler CoDAssets::GameXImageHandler = nullptr;
 LoadStringHandler CoDAssets::GameStringHandler = nullptr;
 
+bool CoDAssets::InPackages(uint64_t Key)
+{
+    return GamePackageCache != nullptr && GamePackageCache->Exists(Key);
+}
+
+std::unique_ptr<uint8_t[]> CoDAssets::ReadPackages(uint64_t Key, uint32_t& ResultSize, int32_t Size)
+{
+    ResultSize = 0;
+    if (GamePackageCache == nullptr) return nullptr;
+    return Size < 0 ? GamePackageCache->ExtractPackageObject(Key, ResultSize) : GamePackageCache->ExtractPackageObject(Key, Size, ResultSize);
+}
+
 std::string CoDAssets::GetHashedName(const std::string& type, const uint64_t hash)
 {
     auto found = AssetNameCache.NameDatabase.find(hash & 0xFFFFFFFFFFFFFFF);

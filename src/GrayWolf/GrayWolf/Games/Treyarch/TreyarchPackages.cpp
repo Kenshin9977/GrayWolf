@@ -53,6 +53,16 @@ namespace TreyarchPackages
         return wolff::Packages::ExtractZones(FileSystemOf(Packages), Install, Names, CacheDir, Out, Error, PatchExtension);
     }
 
+    std::string CommonZoneFile(const std::string& Zone, const std::string& Name, CoDPackageCache* Packages, const std::string& CacheDir)
+    {
+        std::error_code Ec;
+        std::string Error;
+        std::string Ff = (std::filesystem::path(Zone).parent_path() / (Name + ".ff")).string();
+        if (std::filesystem::exists(Ff, Ec)) return Ff;
+        const auto Pulled = Packages ? ExtractFastFiles(Packages, Name + ".ff", CacheDir, Error) : std::vector<std::string>();
+        return Pulled.empty() ? std::string() : Pulled.front();
+    }
+
     std::shared_ptr<CoDPackageCache> Open(const std::string& Install, const char* Format, Factory Make)
     {
         // not CoDAssets' package cache: that one is the served zone's, set under the session lock

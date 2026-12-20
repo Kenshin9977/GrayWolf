@@ -76,7 +76,7 @@ const char* Shader::BlendWord() const
     switch (Mode)
     {
     case Blend::Cutout: return "alphatest";
-    case Blend::Blend: return "blend";
+    case Blend::Blend: return VertexAlpha ? "blend_vertex" : "blend";
     case Blend::Add: return "add";
     case Blend::Multiply: return "multiply";
     default: return "replace";
@@ -105,24 +105,26 @@ void ShaderScripts::Parse(const std::string& Text, bool& Ok)
         }
         I++;
         Shader S;
-        bool ColorFound = false;
+        bool ColorFound = false, NoLightmap = false, Lightmapped = false;
         int Depth = 1;
         // the stage being read: its first bundle's map, environment mapping, blending
         std::string StageMap;
-        bool StageEnv = false, StageBundle0 = true, StageAlphaTest = false;
+        bool StageEnv = false, StageBundle0 = true, StageAlphaTest = false, StageVertexAlpha = false, StageVertexColor = false;
         // its animMap: the frames (on its line, or the map lines after it: AnimByLines), their rate
         std::vector<std::string> StageFrames;
         float StageRate = 0;
         bool AnimByLines = false;
         std::string StageBlend;
+        bool InWater = false;
         while (I < T.size() && Depth > 0)
         {
             const Token& K = T[I++];
             if (K.Text == "{")
             {
-                Depth++;
+                if (Depth++ != 1) continue;   // a block inside a stage (texEnvCombine, nvRegCombiners)
+                InWater = false;
                 StageMap.clear();
-                StageEnv = StageAlphaTest = false;
+                StageEnv = StageAlphaTest = StageVertexAlpha = StageVertexColor = false;
                 StageBundle0 = true;
                 StageBlend.clear();
                 StageFrames.clear();
@@ -132,7 +134,7 @@ void ShaderScripts::Parse(const std::string& Text, bool& Ok)
             }
             if (K.Text == "}")
             {
-                if (Depth == 2 && !ColorFound && !StageMap.empty() && !StageEnv && StageMap[0] != '$')
+                if (Depth == 2 && !ColorFound && !StageMap.empty() && !StageEnv && (StageMap[0] != '$' || StageMap == "$texturename"))
                 {
                     ColorFound = true;
                     S.ColorMap = StageMap;
@@ -141,11 +143,14 @@ void ShaderScripts::Parse(const std::string& Text, bool& Ok)
                         S.Frames = StageFrames;
                         S.FrameRate = StageRate;
                     }
+                    S.VertexAlpha = StageVertexAlpha;
+                    S.VertexLit = StageVertexColor;
                     if (StageAlphaTest) S.Mode = Shader::Blend::Cutout;
                     else if (StageBlend == "blend" || StageBlend == "gl_src_alpha gl_one_minus_src_alpha") S.Mode = Shader::Blend::Blend;
                     else if (StageBlend == "add" || StageBlend == "gl_one gl_one") S.Mode = Shader::Blend::Add;
                     else if (StageBlend == "filter" || StageBlend == "gl_dst_color gl_zero" || StageBlend == "gl_zero gl_src_color") S.Mode = Shader::Blend::Multiply;
-                    else if (!StageBlend.empty() && StageBlend != "gl_one gl_zero") S.Mode = Shader::Blend::Blend;
+                    // (gl_one_minus_src_alpha gl_src_alpha: over an environment map, which shows where its alpha is low)
+                    else if (!StageBlend.empty() && StageBlend != "gl_one gl_zero" && StageBlend != "gl_one_minus_src_alpha gl_src_alpha") S.Mode = Shader::Blend::Blend;
                 }
                 Depth--;
                 continue;
@@ -158,18 +163,31 @@ void ShaderScripts::Parse(const std::string& Text, bool& Ok)
                 {
                     if (A[0] == "nodraw") S.NoDraw = true;
                     if (A[0] == "sky") S.Sky = true;
+                    if (A[0] == "nolightmap") NoLightmap = true;
                 }
-                else if (Key == "skyparms") S.Sky = true;
+                else if (Key == "skyparms")
+                {
+                    S.Sky = true;
+                    if (!A.empty() && A[0] != "-") S.SkyBox = A[0];
+                }
+                else if (Key == "polygonoffset") S.OnOthers = true;
                 else if (Key == "cull" && !A.empty() && (A[0] == "none" || A[0] == "disable" || A[0] == "twosided")) S.TwoSided = true;
             }
             else if (Depth == 2)
             {
+                if (Key == "map" && !A.empty() && A[0] == "$lightmap") Lightmapped = true;
+                if (Key == "watermap" && S.WaterCubes.size() < 2) InWater = true, S.WaterBlends = false, S.WaterCubes.clear();
+                else if (InWater && Key == "cubemap" && !A.empty() && A[0][0] != '$' && S.WaterCubes.size() < 2) S.WaterCubes.push_back(A[0]);
+                else if (InWater && Key == "blendfunc") S.WaterBlends = !A.empty() && A[0] == "blend";
                 if (Key == "nextbundle") StageBundle0 = false;
+                else if (Key == "alphagen") StageVertexAlpha = !A.empty() && A[0] == "vertex";
+                else if (Key == "rgbgen") StageVertexColor = !A.empty() && (A[0] == "vertex" || A[0] == "exactvertex");
                 else if (!StageBundle0) continue;
+                else if (Key == "map" && !A.empty() && A[0] == "heighttonormal") continue;   // a relief, no colour
                 else if ((Key == "map" || Key == "clampmap") && !A.empty())
                 {
-                    // "map clamp <image>": the image after the word
-                    const std::string& Image = A[0] == "clamp" && A.size() >= 2 ? A[1] : A[0];
+                    // "map clamp <image>", "map clampy <image>": the image after the word
+                    const std::string& Image = (A[0] == "clamp" || A[0] == "clampx" || A[0] == "clampy" || A[0] == "noopt") && A.size() >= 2 ? A[1] : A[0];
                     if (AnimByLines) StageFrames.push_back(Image);
                     StageMap = AnimByLines ? StageFrames[0] : Image;
                 }
@@ -189,6 +207,7 @@ void ShaderScripts::Parse(const std::string& Text, bool& Ok)
                 }
             }
         }
+        S.VertexLit = S.VertexLit && (NoLightmap || !Lightmapped);
         if (Depth != 0)
         {
             Ok = false;

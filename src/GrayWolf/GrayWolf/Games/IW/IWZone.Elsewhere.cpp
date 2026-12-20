@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <map>
 #include <set>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
@@ -57,6 +58,91 @@ bool IWZone::ZonesHolding(size_t Count, const std::function<std::vector<size_t>(
         if (Owner->ResolveZones(Install, { Index->Zones()[Z] }, Options, Found, Why) && !Found.empty()) Paths.push_back(Found.front());
     }
     return true;
+}
+
+uint64_t IWZone::SurfsKey(const std::string& Name) { return ExportNaming::Fnv1a(ExportNaming::Lower(Name)); }
+
+void IWZone::SurfsParts(const LodLayout& L, std::vector<std::pair<std::string, uint64_t>>& Out) const
+{
+    for (const auto& I : Walk().Instances)
+        if (OwnerIs(I, "xmodelsurfs") && Off(PointerAt(I.Pos + L.ModelSurfsSurfs)) >= 0)
+            if (const std::string N = StringAt(PointerAt(I.Pos)); !N.empty() && N[0] != ',') Out.emplace_back("xmodelsurfs", SurfsKey(N));
+}
+
+IWZone::LodList IWZone::LodsElsewhere(const LodLayout& L, const std::function<bool(int64_t Model)>& Wanted)
+{
+    LodList Lods;
+    for (const auto& I : Walk().Instances)
+    {
+        if (!OwnerIs(I, L.Owner) || !Wanted(I.Pos)) continue;
+        const int64_t N = std::min<int64_t>(At<uint8_t>(Image(), I.Pos + L.LodCount), L.MaxLods);
+        for (int64_t Lod = 0; Lod < N; Lod++)
+        {
+            const int64_t Base = I.Pos + L.Lods + Lod * L.LodSize;
+            const uint64_t ModelSurfs = PointerAt(Base + L.LodModelSurfs);
+            if (!Live().Contains(ModelSurfs) || Live().Contains(PointerAt(Base + L.LodSurfs))) continue;
+            if (const std::string Name = StringAt(PointerAt(Off(ModelSurfs))); Name.size() > 1 && Name[0] == ',')
+                Lods.emplace_back(Base, SurfsKey(Name.substr(1)));
+        }
+    }
+    return Lods;
+}
+
+size_t IWZone::LinkLods(const LodLayout& L, const IwBeside::Set& From, const LodList& Lods)
+{
+    // each xmodelsurfs with surfaces in From's zones, by key: its served address and its surfaces'
+    const auto Text = [&From](uint64_t Address) {
+        std::string S;
+        for (const uint8_t* P; S.size() < 1024 && (P = From.Locate(Address + S.size(), 1)) != nullptr && *P != 0;) S.push_back((char)*P);
+        return S;
+    };
+    std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> Meshes;
+    for (const auto& Z : From.All())
+        for (const auto& I : Z->R.Instances)
+            if (I.Owner < Z->R.OwnerNames.size() && Z->R.OwnerNames[I.Owner] == "xmodelsurfs" &&
+                (uint64_t)I.Pos + L.ModelSurfsSurfs + 8 <= Z->Bytes.size())
+                if (const uint64_t Surfs = ExportNaming::At<uint64_t>(Z->Bytes, I.Pos + L.ModelSurfsSurfs); From.Locate(Surfs, 1) != nullptr)
+                    if (const std::string Name = Text(ExportNaming::At<uint64_t>(Z->Bytes, I.Pos)); !Name.empty() && Name[0] != ',')
+                        Meshes.try_emplace(SurfsKey(Name), Z->Base + (uint64_t)I.Pos, Surfs);
+    size_t Linked = 0;
+    for (const auto& [Base, Key] : Lods)
+    {
+        const auto It = Meshes.find(Key);
+        if (It == Meshes.end()) continue;
+        Live().Poke((uint64_t)(Base + L.LodModelSurfs), It->second.first);
+        Live().Poke((uint64_t)(Base + L.LodSurfs), It->second.second);
+        Linked++;
+    }
+    return Linked;
+}
+
+void IWZone::LoadMeshesBeside(const LodLayout& L, const std::function<bool(int64_t Model)>& Wanted, uint64_t Above)
+{
+    if (MeshZonesTried) return;
+    MeshZonesTried = true;
+    const LodList Lods = LodsElsewhere(L, Wanted);
+    Counter("model_lods_elsewhere") += Lods.size();
+    if (Lods.empty()) return;
+    std::set<uint64_t> Named;
+    for (const auto& Lod : Lods) Named.insert(Lod.second);
+    const std::vector<uint64_t> Keys(Named.begin(), Named.end());
+    std::vector<std::string> Paths;
+    size_t NotIndexed = 0;
+    if (!ZonesHolding(Keys.size(), [&](const DiskGame::ZoneIndex& Index, size_t K) { return Index.PartIn("xmodelsurfs", Keys[K]); }, false, Paths,
+                      NotIndexed))
+    {
+        Counter("model_lods_no_index")++;
+        return;
+    }
+    Counter("model_meshes_not_indexed") += NotIndexed;
+    std::string ProfileError;
+    const auto* Loaded = ExportWriters::ZoneProfile(Profile(), ProfileError);
+    if (Loaded == nullptr || Paths.empty()) return;
+    std::map<std::string, size_t> Counts;
+    MeshZones.Load(Paths, *Loaded, std::max<uint64_t>(Live().Origin() + Image().size(), Above), Counts);
+    for (const auto& [K, N] : Counts) Counter(K) += N;
+    Counter("model_lods_beside") += LinkLods(L, MeshZones, Lods);
+    MeshZones.Serve();
 }
 
 std::unique_ptr<IWMaterialBooks::Lookup> IWZone::MaterialBooks(const IWMaterialBooks::Layout& L, std::vector<std::string> Paths) const

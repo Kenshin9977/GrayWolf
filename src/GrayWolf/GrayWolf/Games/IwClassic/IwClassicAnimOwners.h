@@ -52,6 +52,9 @@ namespace IwClassicAnimOwners
         DiskGame::IDiskZone& Asking, const std::string& Zone, const std::vector<std::pair<std::string, std::string>>& Own,
         const std::function<std::unique_ptr<DiskGame::IDiskZone>(const std::string& Path)>& Open);
 
+    // Those zones beside Zone, the ones on disk
+    std::vector<std::string> SharedZones(const std::string& Zone);
+
     // A zonekit game (CoD4, MW2, MW3): per zone, its documents and weapon files (OatWeapons.h; a
     // zone OwnWeaponFiles says gives them among its documents, MW2's and MW3's original builds',
     // is not handed to OAT), then those of the zones loaded with it (patch_<zone>; patch_mp,

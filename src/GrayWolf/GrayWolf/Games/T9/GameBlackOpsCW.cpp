@@ -272,7 +272,38 @@ struct BOCWXMaterialEx
     uint8_t ImageCount;
     uint8_t Padding3[15];
 };
+// the bindless shaders' material (their g_MaterialInstanceData): constants and texture indices, a layout
+// of each technique set's own
+struct BOCWMaterialInstance
+{
+    uint64_t DataPtr, TexturesPtr;
+    uint32_t Dwords, TextureCount;
+};
 #pragma pack(pop)
+
+static_assert(offsetof(BOCWXMaterialEx, MaterialInstanceDataPtr) == 0x40 && offsetof(BOCWMaterialInstance, Dwords) == 0x10);
+static_assert(offsetof(BOCWXMaterialEx, TechsetPtr) == 0x28 && offsetof(BOCWXMaterialEx, CBuffersPtr) == 0x118 && offsetof(BOCWXMaterialEx, ImageCount) == 0x148 &&
+              sizeof(BOCWXMaterialImage) == 0x18);
+
+namespace
+{
+    constexpr int64_t GameFlags = 0x14;   // the material's, GameReaders::NoDrawGameFlags
+}
+
+thread_local std::function<bool(uint64_t, Treyarch::MaterialElsewhere&)> GameBlackOpsCW::MaterialsElsewhere;
+
+Treyarch::MaterialLayout GameBlackOpsCW::MaterialPlaces()
+{
+    Treyarch::MaterialLayout L;
+    L.GameFlags = GameFlags;
+    L.Profile = "t9", L.DerefAssetPointers = true;   // ColdWarZone::DerefAssetPointers
+    L.Techset = offsetof(BOCWXMaterialEx, TechsetPtr), L.Images = offsetof(BOCWXMaterialEx, ImageTablePtr), L.ImageCount = offsetof(BOCWXMaterialEx, ImageCount);
+    L.ConstantsSize = offsetof(BOCWXMaterialEx, CBuffersSize), L.Constants = offsetof(BOCWXMaterialEx, CBuffersPtr);
+    L.ImageStride = sizeof(BOCWXMaterialImage), L.ImageSemantic = offsetof(BOCWXMaterialImage, SemanticHash);
+    L.Instance = offsetof(BOCWXMaterialEx, MaterialInstanceDataPtr), L.InstanceDwords = offsetof(BOCWMaterialInstance, Dwords);
+    L.InlineType = "f1bd2380";   // core_common holds 151 materials in no other place than a model's list
+    return L;
+}
 
 const XMaterial_t GameBlackOpsCW::ReadXMaterial(uint64_t MaterialPointer)
 {
@@ -282,19 +313,46 @@ const XMaterial_t GameBlackOpsCW::ReadXMaterial(uint64_t MaterialPointer)
     XMaterial_t Result(MaterialData.ImageCount);
     Result.MaterialName = std::format("xmaterial_{:x}", MaterialData.NamePtr);
     Result.TechsetName = std::format("xtechset_{:x}", CoDAssets::GameInstance->Read<uint64_t>(MaterialData.TechsetPtr));
+    // shadow casters, caulk, invisible*: the materials whose draw region (0x14b) is 0x1d
+    Result.NoDraw = GameReaders::NoDrawGameFlags(CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + GameFlags));
 
     if (AssetNameCache.NameDatabase.find(MaterialData.NamePtr) != AssetNameCache.NameDatabase.end())
         Result.MaterialName = FileSystems::GetFileNamePurgeExtensions(AssetNameCache.NameDatabase[MaterialData.NamePtr]);
 
     // an image named by its hash (masked: some bits are used for other stuffs)
+    const auto ImageNameOf = [](uint64_t ImageHash) {
+        const auto Found = AssetNameCache.NameDatabase.find(ImageHash);
+        return Found != AssetNameCache.NameDatabase.end() ? Found->second : std::format("ximage_{:x}", ImageHash);
+    };
     GameReaders::AddMaterialImages<BOCWXMaterialImage>(
         Result, MaterialData.ImageTablePtr, MaterialData.ImageCount,
-        [](uint64_t ImagePtr) {
-            const auto ImageHash = CoDAssets::GameInstance->Read<uint64_t>(ImagePtr) & 0xFFFFFFFFFFFFFFF;
-            const auto Found = AssetNameCache.NameDatabase.find(ImageHash);
-            return Found != AssetNameCache.NameDatabase.end() ? Found->second : std::format("ximage_{:x}", ImageHash);
-        },
+        [&](uint64_t ImagePtr) { return ImageNameOf(CoDAssets::GameInstance->Read<uint64_t>(ImagePtr) & 0xFFFFFFFFFFFFFFF); },
         GameReaders::TreyarchSemanticUsage);
+    // the constant blob then the instance data, which the adapter reads through shading.txt
+    const auto Bytes = [](uint64_t Ptr, uint64_t Size) {
+        std::vector<uint8_t> Out(Ptr != 0 && Size <= 0x4000 ? static_cast<size_t>(Size) : 0);
+        if (!Out.empty() && CoDAssets::GameInstance->Read(Out.data(), Ptr, Size) != Size) Out.clear();
+        return Out;
+    };
+    const auto Constants = [&](std::vector<uint8_t> Blob, std::vector<uint8_t> Instance) {
+        Result.Constants.clear();
+        if (Blob.empty() && Instance.empty()) return;
+        Result.Constants.push_back(std::move(Blob));
+        if (!Instance.empty()) Result.Constants.push_back(std::move(Instance));
+    };
+    const auto Held = MaterialData.MaterialInstanceDataPtr == 0 ? BOCWMaterialInstance{}
+                                                                : CoDAssets::GameInstance->Read<BOCWMaterialInstance>(MaterialData.MaterialInstanceDataPtr);
+    Constants(Bytes(MaterialData.CBuffersPtr, MaterialData.CBuffersSize), Bytes(Held.DataPtr, 4ull * Held.Dwords));
+    // a header without images takes what the zone defining it holds (its shader is not here: no settings)
+    if (Treyarch::MaterialElsewhere Elsewhere; MaterialData.ImageCount == 0 && MaterialsElsewhere && MaterialsElsewhere(MaterialData.NamePtr, Elsewhere))
+    {
+        for (const auto& [Hash, Semantic] : Elsewhere.Images)
+            Result.Images.emplace_back(GameReaders::TreyarchSemanticUsage(Semantic), Semantic, ExportWriters::ImageElsewhere, ImageNameOf(Hash));
+        Result.TechsetName = std::format("xtechset_{:x}", Elsewhere.Techset);
+        Result.NoDraw = Elsewhere.NoDraw;
+        Constants(std::move(Elsewhere.Constants), std::move(Elsewhere.Instance));
+        return Result;
+    }
 
     // Grab the pixel shader for this pass (most useful reflection info); which pass index
     // discriminates deferred vs. forward materials is easiest to tell by pointer.
@@ -461,76 +519,81 @@ struct BlendShapeVertex
 void GameBlackOpsCW::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel)
 {
     bool ExportColors = (SettingsManager::GetSetting("exportvtxcolor", "true") == "true");
+    // a LOD whose mesh is a name-only header: another zone defines it
+    if (ModelLOD.Submeshes.empty()) throw std::runtime_error("its mesh is in another zone, not found");
     auto MeshInfo = CoDAssets::GameInstance->Read<BOCWXModelMeshInfo>(ModelLOD.LODStreamInfoPtr);
     const auto MeshData = MeshDecode::StreamedMesh(MeshInfo.StatusFlag, MeshInfo.XModelMeshBufferPtr, MeshInfo.XModelMeshBufferSize, ModelLOD.LODStreamKey);
+    if (MeshData.Data == nullptr) throw std::runtime_error(std::format("its mesh {:x} is not in the install's packages", ModelLOD.LODStreamKey));
 
-    if (MeshData.Data != nullptr)
+    // Reader over the mesh (don't close)
+    auto MeshReader = MemoryReader((int8_t*)MeshData.Data.get(), MeshData.Size, true);
+    ResultModel->PrepareSubmeshes((uint32_t)ModelLOD.Submeshes.size());
+
+    auto Vertices = std::make_unique<std::vector<std::pair<uint32_t, Vector3>>[]>(MeshInfo.VertexCount);
+    bool HasShapes = false;
+
+    if (MeshInfo.BlendShapeIndexes != 0 && MeshInfo.BlendShapeCounts != 0)
     {
-        // Reader over the mesh (don't close)
-        auto MeshReader = MemoryReader((int8_t*)MeshData.Data.get(), MeshData.Size, true);
-        ResultModel->PrepareSubmeshes((uint32_t)ModelLOD.Submeshes.size());
-
-        auto Vertices = std::make_unique<std::vector<std::pair<uint32_t, Vector3>>[]>(MeshInfo.VertexCount);
-        bool HasShapes = false;
-
-        if (MeshInfo.BlendShapeIndexes != 0 && MeshInfo.BlendShapeCounts != 0)
+        for (size_t i = 0; i < ((size_t)MeshInfo.ShapeCount + (size_t)MeshInfo.FuckKnowsAgain); i++)
         {
-            for (size_t i = 0; i < ((size_t)MeshInfo.ShapeCount + (size_t)MeshInfo.FuckKnowsAgain); i++)
+            auto TargetInfo = CoDAssets::GameInstance->Read<BlendShapeTargetInfo>(MeshInfo.BlendShapeIndexes + i * sizeof(BlendShapeTargetInfo));
+            auto VertexInfo = CoDAssets::GameInstance->Read<BlendShapeVertexInfo>(MeshInfo.BlendShapeCounts + TargetInfo.Index * sizeof(BlendShapeVertexInfo));
+
+            // TODO: hitting the same shape again may be Normal/Tangent data (see c_t9_eng_hero_park_head,
+            // campaign); there must be a flag for it.
+            if (TargetInfo.Index >= MeshInfo.ShapeCount)
+                continue;
+
+            // A unique shape, first instance: delta positions
+            auto ShapeIndex = ResultModel->BlendShapes.size();
+            ResultModel->BlendShapes.push_back(CoDAssets::GameStringHandler(TargetInfo.Name));
+            // deltas or a vertex outside the mesh fail the model
+            const uint64_t DeltasAt = MeshInfo.BlendshapesOffset + (uint64_t)VertexInfo.Offset;
+            if (DeltasAt + (uint64_t)VertexInfo.Count * sizeof(BlendShapeVertex) > MeshData.Size)
+                throw std::out_of_range("blend shapes outside the mesh buffer");
+            MeshReader.SetPosition(DeltasAt);
+
+            for (size_t j = 0; j < (size_t)VertexInfo.Count; j++)
             {
-                auto TargetInfo = CoDAssets::GameInstance->Read<BlendShapeTargetInfo>(MeshInfo.BlendShapeIndexes + i * sizeof(BlendShapeTargetInfo));
-                auto VertexInfo = CoDAssets::GameInstance->Read<BlendShapeVertexInfo>(MeshInfo.BlendShapeCounts + TargetInfo.Index * sizeof(BlendShapeVertexInfo));
+                auto ValueForVertex = MeshReader.Read<BlendShapeVertex>();
+                if (ValueForVertex.VertexIndex >= MeshInfo.VertexCount) throw std::out_of_range("blend shapes outside the mesh buffer");
 
-                // TODO: hitting the same shape again may be Normal/Tangent data (see c_t9_eng_hero_park_head,
-                // campaign); there must be a flag for it.
-                if (TargetInfo.Index >= MeshInfo.ShapeCount)
-                    continue;
-
-                // A unique shape, first instance: delta positions
-                auto ShapeIndex = ResultModel->BlendShapes.size();
-                ResultModel->BlendShapes.push_back(CoDAssets::GameStringHandler(TargetInfo.Name));
-                MeshReader.SetPosition(MeshInfo.BlendshapesOffset + (size_t)VertexInfo.Offset);
-
-                for (size_t j = 0; j < (size_t)VertexInfo.Count; j++)
-                {
-                    auto ValueForVertex = MeshReader.Read<BlendShapeVertex>();
-
-                    Vertices[ValueForVertex.VertexIndex].push_back(std::make_pair(
-                        (uint32_t)ShapeIndex,
-                        Vector3(
-                        HalfFloats::ToFloat(ValueForVertex.X),
-                        HalfFloats::ToFloat(ValueForVertex.Y),
-                        HalfFloats::ToFloat(ValueForVertex.Z)
-                    )));
-                    HasShapes = true;
-                }
+                Vertices[ValueForVertex.VertexIndex].push_back(std::make_pair(
+                    (uint32_t)ShapeIndex,
+                    Vector3(
+                    HalfFloats::ToFloat(ValueForVertex.X),
+                    HalfFloats::ToFloat(ValueForVertex.Y),
+                    HalfFloats::ToFloat(ValueForVertex.Z)
+                )));
+                HasShapes = true;
             }
         }
+    }
 
-        // the vertex records carry 8 more bytes when extended (the first 4 seem to be a second UV,
-        // possibly for camo mapping); a surface is weighted when its flags say so (bones masked
-        // off their bit 15, seemingly blendshape related)
-        const MeshDecode::Regions Regions = MeshDecode::RegionsOf(MeshInfo);
-        std::vector<WeightsData> Weights;
-        for (auto& Submesh : ModelLOD.Submeshes)
-        {
-            auto& Mesh = ResultModel->AddSubmesh();
+    // the vertex records carry 8 more bytes when extended (the first 4 seem to be a second UV,
+    // possibly for camo mapping); a surface is weighted when its flags say so (bones masked
+    // off their bit 15, seemingly blendshape related)
+    const MeshDecode::Regions Regions = MeshDecode::RegionsOf(MeshInfo);
+    std::vector<WeightsData> Weights;
+    for (auto& Submesh : ModelLOD.Submeshes)
+    {
+        auto& Mesh = ResultModel->AddSubmesh();
 
-            // COD has 1 material per submesh
-            Mesh.AddMaterial(Submesh.MaterialIndex);
+        // COD has 1 material per submesh
+        Mesh.AddMaterial(Submesh.MaterialIndex);
 
-            // a stream outside the buffer fails the model
-            uint32_t MaxBone = 0;
-            const bool Weighted = ((uint8_t)Submesh.WeightCounts[0] & 2) > 0;
-            if (Weighted && !MeshDecode::ReadVertexWeights(MeshData.View(), Regions.Weights + Submesh.VertexPtr * 12, Submesh.VertexCount, 0x7FFF,
-                                                           MaxBone, nullptr, Weights))
-                throw std::out_of_range("weights outside the mesh buffer");
-            const auto Streams = MeshDecode::RegionStreams(Regions, Submesh.VertexPtr, Submesh.VertexCount, Submesh.FacesPtr, Submesh.FaceCount, ExportColors);
-            if (!MeshDecode::DecodeSubmesh(MeshData.View(), Streams, MeshDecode::RegionEncoding, Weighted ? Weights.data() : nullptr, Mesh))
-                throw std::out_of_range("a submesh outside the mesh buffer");
+        // a stream outside the buffer fails the model
+        uint32_t MaxBone = 0;
+        const bool Weighted = ((uint8_t)Submesh.WeightCounts[0] & 2) > 0;
+        if (Weighted && !MeshDecode::ReadVertexWeights(MeshData.View(), Regions.Weights + Submesh.VertexPtr * 12, Submesh.VertexCount, 0x7FFF,
+                                                       MaxBone, nullptr, Weights))
+            throw std::out_of_range("weights outside the mesh buffer");
+        const auto Streams = MeshDecode::RegionStreams(Regions, Submesh.VertexPtr, Submesh.VertexCount, Submesh.FacesPtr, Submesh.FaceCount, ExportColors);
+        if (!MeshDecode::DecodeSubmesh(MeshData.View(), Streams, MeshDecode::RegionEncoding, Weighted ? Weights.data() : nullptr, Mesh))
+            throw std::out_of_range("a submesh outside the mesh buffer");
 
-            for (uint32_t i = 0; HasShapes && i < Submesh.VertexCount && Submesh.VertexPtr + i < MeshInfo.VertexCount; i++)
-                Mesh.Verticies[i].BlendShapeDeltas = Vertices[Submesh.VertexPtr + i];
-        }
+        for (uint32_t i = 0; HasShapes && i < Submesh.VertexCount && Submesh.VertexPtr + i < MeshInfo.VertexCount; i++)
+            Mesh.Verticies[i].BlendShapeDeltas = Vertices[Submesh.VertexPtr + i];
     }
 }
 

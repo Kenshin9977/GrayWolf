@@ -50,12 +50,14 @@ bool ZonekitZone::MaterialImages(DiskGame::MaterialBook& Out)
         {
             continue;
         }
-        auto& Images = Out[N];
+        DiskGame::BookedMaterial& Booked = Out[N];
+        Booked.NoDraw = M.NoDraw;
+        if (BooksShading()) Booked.Techset = M.TechsetName, Booked.Constants = M.Constants;
         for (const XImage_t& Image : M.Images)
         {
             std::string Name = Image.ImageName;
             if (!Name.empty() && Name[0] == ',') Name.erase(0, 1);
-            if (!Name.empty()) Images.push_back({ (uint8_t)Image.ImageUsage, Image.SemanticHash, std::move(Name) });
+            if (!Name.empty()) Booked.Images.push_back({ (uint8_t)Image.ImageUsage, Image.SemanticHash, std::move(Name) });
         }
     }
     return true;
@@ -81,20 +83,29 @@ std::function<void(XMaterial_t& Material)> ZonekitZone::HeaderFiller(const DiskG
     {
         DiskGame::MaterialBook Own;
         MaterialImages(Own);
-        for (auto& [N, Images] : Own)
-            if (Here.count(N)) Book[N] = std::move(Images);
+        for (auto& [N, M] : Own)
+            if (Here.count(N)) Book[N] = std::move(M);
     }
     // (another zone may be opened meanwhile, this one parked and resumed)
     if (!Elsewhere.empty() && C.MaterialsElsewhere) C.MaterialsElsewhere(*this, Elsewhere, Book);
-    auto ByKey = std::make_shared<std::unordered_map<std::string, std::vector<DiskGame::MaterialImage>>>();
-    for (auto& [N, Images] : Book)
-        if (!Images.empty()) ByKey->try_emplace(Key(N), std::move(Images));
+    auto ByKey = std::make_shared<std::unordered_map<std::string, DiskGame::BookedMaterial>>();
+    // by its whole name, and by the name alone for a reader that keeps no more (an '@' is no part of a name)
+    const auto Whole = [](const std::string& N) { return "@" + ExportNaming::Lower(!N.empty() && N[0] == ',' ? N.substr(1) : N); };
+    for (auto& [N, M] : Book)
+        if (M.NoDraw || !M.Images.empty())
+        {
+            ByKey->try_emplace(Whole(N), M);
+            ByKey->try_emplace(Key(N), std::move(M));
+        }
     Counter("material_headers") += Headers.size();
     if (ByKey->empty()) return nullptr;
-    return [this, ByKey](XMaterial_t& M) {
-        const auto It = ByKey->find(Key(M.MaterialName));
+    return [this, ByKey, Whole](XMaterial_t& M) {
+        auto It = M.AssetName.empty() ? ByKey->end() : ByKey->find(Whole(M.AssetName));
+        if (It == ByKey->end()) It = ByKey->find(Key(M.MaterialName));
         if (It == ByKey->end()) return;
-        for (const auto& I : It->second) M.Images.emplace_back((ImageUsageType)I.Usage, I.Hash, ExportWriters::ImageElsewhere, I.Image);
+        M.NoDraw = It->second.NoDraw;
+        if (!It->second.Techset.empty()) M.TechsetName = It->second.Techset, M.Constants = It->second.Constants;
+        for (const auto& I : It->second.Images) M.Images.emplace_back((ImageUsageType)I.Usage, I.Hash, ExportWriters::ImageElsewhere, I.Image);
         Counter("model_materials_from_headers")++;
     };
 }

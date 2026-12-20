@@ -58,6 +58,7 @@ namespace MeshDecode
     {
         uint32_t VertexCount = 0, FaceCount = 0;
         Stream Positions, Normals, Uvs, Colors;   // Colors NoStream: white
+        bool ColorsBgra = false;                  // a D3DCOLOR: blue, green, red, alpha in memory
         uint64_t Faces = NoStream;                // u16 triples, or the packed faces' index run
         uint64_t Tables = NoStream, Packed = NoStream;   // the packed faces' tables and corners
         uint32_t TableCount = 0;
@@ -166,9 +167,13 @@ namespace MeshDecode
     {
         return { Info.VertexOffset, Info.UVOffset, Info.WeightsOffset, Info.FacesOffset, (Info.StatusFlag & 64) != 0 ? 24u : 16u };
     }
-    // ... and its buffer: Size bytes at Address in the zone when its status says loaded (8 in its
-    // low six bits), else the package object Key (PackageSize as FromPackage's); throws when it is
-    // in the packages and none is open
+    // ... and its buffer: Size bytes at Address in the zone when bit 0 of its status is clear, else the
+    // package object Key (PackageSize as FromPackage's). The loaders' own test, from their
+    // tables: IF (status & 1) == 0, BYTES 0x20 u32@0x28 (Cold War f1beb750: `test al, 1` at 0x1beb77e;
+    // Black Ops 4 f2e35770). The other bits do not say where it is: in-zone meshes have 0, 8, 24, 32,
+    // 64 and 72 and a key of 0, streamed ones 1, 9, 33, 65 and 73 and a key (435 305 LODs of both
+    // games, no exception). Throws, saying why, when the zone has no data there, the streamed mesh has
+    // no key, or no package is open
     Buffer StreamedMesh(uint32_t StatusFlag, uint64_t Address, uint64_t Size, uint64_t Key, int32_t PackageSize = -1);
 
     // The decoder's checks on byte arrays from real surfaces; the failures appended to Failures

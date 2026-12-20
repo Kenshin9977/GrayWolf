@@ -54,8 +54,15 @@ thread_local GameReaders::ImagesElsewhereFn GameGhosts::ImagesElsewhere;
 const XMaterial_t GameGhosts::ReadXMaterial(uint64_t MaterialPointer)
 {
     // Image name pointer: end of image - 8
-    return GameReaders::ReadNamedMaterial<GhostsXMaterial, GhostsXMaterialImage>(MaterialPointer, sizeof(GhostsGfxImage) - 8, ImagesElsewhere,
-                                                                                 GameReaders::SemanticUsage);
+    XMaterial_t Result = GameReaders::ReadNamedMaterial<GhostsXMaterial, GhostsXMaterialImage>(
+        MaterialPointer, sizeof(GhostsGfxImage) - 8, ImagesElsewhere, GameReaders::SemanticUsage);
+    // its constants (envMapParms: how much it reflects), named
+    const auto Data = CoDAssets::GameInstance->Read<GhostsXMaterial>(MaterialPointer);
+    // its technique set's name (",<name>": another zone defines the set)
+    if (Data.TechsetPtr) Result.TechsetName = CoDAssets::GameInstance->ReadNullTerminatedString(CoDAssets::GameInstance->Read<uint64_t>(Data.TechsetPtr));
+    if (!Result.TechsetName.empty() && Result.TechsetName[0] == ',') Result.TechsetName.erase(0, 1);
+    GameReaders::AddIwMaterialConstants(Result, Data.ConstantTablePtr, Data.ConstantCount);
+    return Result;
 }
 
 std::unique_ptr<XImageDDS> GameGhosts::DecodePakImage(const GhostsGfxImage& Info, const std::string& PakPath, uint64_t Start, uint64_t End, uint32_t Width, uint32_t Height, ImageUsageType Usage)

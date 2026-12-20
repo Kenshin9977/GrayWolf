@@ -87,7 +87,10 @@ namespace
                     V.AddUVLayer(HalfFloats::ToFloat(Second), HalfFloats::ToFloat(First));
             }
             if (Colors)
+            {
                 std::memcpy(V.Color, Buf + S.Colors.Offset + (uint64_t)I * S.Colors.Stride, 4);
+                if (S.ColorsBgra) std::swap(V.Color[0], V.Color[2]);
+            }
             else
                 V.Color[0] = V.Color[1] = V.Color[2] = V.Color[3] = 255;
             if (Weights == nullptr)
@@ -419,7 +422,14 @@ Buffer FromZone(uint64_t Address, uint64_t Size)
 
 Buffer StreamedMesh(uint32_t StatusFlag, uint64_t Address, uint64_t Size, uint64_t Key, int32_t PackageSize)
 {
-    if ((StatusFlag & 0x3F) == 8) return FromZone(Address, Size);
+    if ((StatusFlag & 1) == 0)
+    {
+        Buffer Result = FromZone(Address, Size);
+        if (Result.Size == 0 && Size != 0)
+            throw std::runtime_error(std::format("its mesh is in the zone (status {:#x}), but its pointer {:#x} leads to no data there", StatusFlag, Address));
+        return Result;
+    }
+    if (Key == 0) throw std::runtime_error(std::format("its mesh is in the packages (status {:#x}), but it has no package key", StatusFlag));
     if (CoDAssets::GamePackageCache == nullptr) throw std::runtime_error("the mesh is in the packages, none open");
     return FromPackage(Key, PackageSize);
 }

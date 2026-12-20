@@ -80,7 +80,15 @@ public:
     std::string ProfileUsed() const { return ProfileName.empty() ? Profile() : ProfileName; }
     // Packages the zone holds and serves as CoDAssets' package cache whenever it is served (the
     // live readers stream mesh, pixel and sound data from there), set before Open
-    void ServesPackages(std::shared_ptr<CoDPackageCache> Packages) { Held = std::move(Packages); }
+    void ServesPackages(std::shared_ptr<CoDPackageCache> Packages)
+    {
+        Held = std::move(Packages);
+        Streams = true;
+    }
+    // Whether its game streams from packages and the export has none (no --install); why an asset
+    // whose data is there is absent (Totals::Lacks)
+    bool LacksPackages() const override { return Streams && Held == nullptr; }
+    static constexpr const char* StreamedNoInstall = "streamed: in the install's packages, no --install";
     // Those packages, served or not (nullptr: none, the export has no --install)
     CoDPackageCache* ZonePackages() const { return Held.get(); }
     // Loads, walks and relocates; false with Error when the zone does not read. Inside a
@@ -238,6 +246,13 @@ protected:
     // lights, placements and sky in Scene, a placement's Model named by ModelAt, and where each
     // placed model is (Models, its address). ExportMap reads the models and writes the rest.
     virtual bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) { return false; }
+    // The level's materials once its placed models' are among them, before its images are named and
+    // written: what a reader adds to them (Black Ops' water: the panorama it reflects)
+    virtual void CompleteMapMaterials(Maps::MapScene& Scene) { (void)Scene; }
+    // The zones beside this one that define the models its map places and it only names (loaded with
+    // it: common_mp); none: those stay out of the scene, their files left to the dependencies
+    virtual std::vector<std::string> MapModelZones() const { return {}; }
+    void AddModelsElsewhere(Maps::MapScene& Scene, std::set<std::string> Names);
     // Whether the game draws a material as geometry (false: a shadow caster): ExportMap leaves the
     // placed models' surfaces of the others out
     virtual bool MaterialDrawn(const XMaterial_t& M) const { return true; }
@@ -311,6 +326,11 @@ protected:
     // this zone's, added to Models (exported with the placed ones): the Radiant export keeps a
     // vehicle as a script_model of its model (counters map_vehicle_models, *_elsewhere)
     void AddVehicleModels(const Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models);
+    // the destructibles the entity string places (a script_model with a destructibledef), each as a
+    // dynamic instance "destructible_<k>" of its definition's model (DestructibleDef 4: a car's
+    // "_whole", which its entity does not name), else of its own, when this zone holds it
+    // (map_destructibles, *_elsewhere)
+    void AddDestructibles(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models);
     // The clip map's brushes (MapCollision.h) into Scene.Collision: the zone-level asset of the
     // first of Types the zone holds, read with the game's layout. False when there is none.
     bool AddCollision(Maps::MapScene& Scene, const std::vector<const char*>& Types, const Maps::ClipLayout& L);
@@ -815,6 +835,7 @@ private:
     mutable std::unique_ptr<ZoneTables::BlockMap> Memory;   // R's stream layout, built by TextAt
     const ExportWriters::LoadedProfile* Loaded = nullptr;
     std::shared_ptr<CoDPackageCache> Held;   // ServesPackages'
+    bool Streams = false;                    // ServesPackages was asked, with packages or none
     std::unique_ptr<VirtualGameSession> Session;
     ZoneMemory::Copy ParkedImage;   // the session's relocated zone while parked
     // Serving set to this zone while served, CoDAssets' package cache while ServePackages serves:

@@ -1163,10 +1163,13 @@ struct GhostsXMaterial
     uint8_t Padding[0x1BC];
 
     uint8_t ImageCount;
+    uint8_t ConstantCount;      // 0x1c5
 
-    uint8_t Padding2[19];
+    uint8_t Padding2[10];
 
+    uint64_t TechsetPtr;        // 0x1d0, its name first
     uint64_t ImageTablePtr;
+    uint64_t ConstantTablePtr;  // 0x1e0, MaterialConstantDef[ConstantCount]
 };
 #pragma pack(pop)
 
@@ -1413,8 +1416,9 @@ struct AWXMaterial
 
     uint8_t ImageCount;
 
-    uint8_t Padding2[19];
+    uint8_t Padding2[11];
 
+    uint64_t TechsetPtr;        // 0xf0, its name first
     uint64_t ImageTablePtr;
 };
 #pragma pack(pop)
@@ -1681,15 +1685,20 @@ struct MWRXMaterial
 {
     uint64_t NamePtr;
 
-    uint8_t Padding[0x118];
+    uint8_t Padding;
+    uint8_t SortKey;            // 0x9
+    uint8_t Padding1[0x116];
 
     uint8_t ImageCount;
 
-    uint8_t Padding2[15];
+    uint8_t Padding2[7];
 
+    uint64_t TechsetPtr;        // 0x128
     uint64_t ImageTablePtr;
+    uint64_t ConstantTablePtr;
+    uint64_t StateTablePtr;     // 0x140 (GameModernWarfareRM::StateOf)
 
-    uint8_t Padding3[0x118];
+    uint8_t Padding3[0x108];
 };
 #pragma pack(pop)
 

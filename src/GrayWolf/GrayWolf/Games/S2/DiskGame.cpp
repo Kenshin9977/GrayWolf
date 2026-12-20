@@ -826,6 +826,7 @@ namespace
         M.Streams.Positions = 0x10, M.Streams.Colors = 0x20, M.Streams.Uvs = 0x28, M.Streams.Normals = 0x38;
         M.BrushCount = 0xb48, M.Brushes = 0xb50, M.BrushSize = 96, M.BrushFirstSurface = 84, M.BrushSurfaceCount = 88;
         M.SModelCount = 0xca8, M.Surfaces = 0xca8 + 0x2f0, M.SModels = 0xca8 + 0x310, M.SModelSize = 0x80, M.SModelModel = 0x48;
+        M.SortedSurfaces = 0xca8 + 0x2e8;
         M.SurfaceSize = 0x38, M.SurfaceMaterial = 0x20, M.SurfaceFirstVertex = 4, M.SurfaceTris = 0xa, M.SurfaceBaseIndex = 0x18;
         M.Clip = "col_map_mp", M.DynCounts = 0x338, M.DynLists = 0x340, M.DynSize = 0x78;
         M.Lights.Count = 0x10, M.Lights.Array = 0x18, M.Lights.Size = 0xa8;

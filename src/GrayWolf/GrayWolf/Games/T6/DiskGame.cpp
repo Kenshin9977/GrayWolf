@@ -12,6 +12,11 @@
 #include "Games/Treyarch/TreyarchSoundAliases.h"
 #include "DiskGame.h"
 #include "DiskGameSizes.h"
+#include "Games/T5/LightGrid.h"
+#include "Games/T6/Blends.h"
+#include "Games/T6/Unlit.h"
+#include "Games/T6/Water.h"
+#include "MapSky.h"
 #include "Games/Treyarch/TreyarchEffects.h"
 #include "Games/Treyarch/TreyarchGscOwners.h"
 #include "Games/Treyarch/TreyarchLevel.h"
@@ -233,6 +238,9 @@ namespace
         L.SModelCount = Dpvs, L.Surfaces = Dpvs + 0x58, L.SModels = Dpvs + 0x5c, L.SModelSize = 0x98, L.SModelPlacement = 4,
         L.SModelModel = 0x38;
         L.SurfaceSize = 0x50, L.SurfaceFirstVertex = 0xc, L.SurfaceTris = 0x2a, L.SurfaceBaseIndex = 0x2c, L.SurfaceMaterial = 0x30;
+        L.MaterialGameFlags = 4;
+        L.PlaceBrushModels = true;
+        L.PlaceDestructibles = true;
         L.LightCount = 8, L.Lights = 0xc, L.LightSize = 0xc4;
         L.LightAttenuation = 0x48, L.LightFalloff = 0x60;   // OAT's T6 ComPrimaryLight dAttenuation, falloff
         // baked lighting: GfxSurface's lightmapIndex u8 0x34 (31: none), the packed vertex's
@@ -381,6 +389,7 @@ namespace
         // loaders call DB_ConvertOffsetToAlias 0x19b7d0: *p = *(block + offset)); a data one is
         // the place itself (DB_ConvertOffsetToPointer 0x19b800)
         bool DerefAssetPointers() const override { return true; }
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
         VirtualGameSession::Handlers Handlers() override
         {
             Slots = ZoneStrings(Zone());
@@ -416,10 +425,193 @@ namespace
             if (!ReadLevel(Scene, Models, L, GameBlackOps2::ReadXMaterial)) return false;
             // the sun (its direct light, which the lightmaps leave out): the import script's sun lamp
             Treyarch::SunFromLights(Scene);
+            ReadSun(Scene);
+            ReadLightGrid(Scene);
             return true;
         }
 
+        // The sun's colour and light (sunCd, GfxWorld + 0x88: rgb, intensity) and the map's exposure
+        // (+ 0xb8), in the lightmaps' unit: the world's pixel shaders add alpha * sunDiffuse * sat(N.L)
+        // to the lightmap's light and multiply all, the sky too, by hdrControl0.x, which the exe
+        // (0x4137c0) makes 1 / 2^(exposure + 2): the 2 is the target's headroom
+        void ReadSun(Maps::MapScene& Scene)
+        {
+            const int64_t World = Root("gfx_map");
+            if (World < 0 || World + 0xbc > (int64_t)Image().size()) return;
+            float Rgb[3];
+            for (int K = 0; K < 3; K++) Rgb[K] = At<float>(Image(), World + 0x88 + K * 4);
+            const float Most = (std::max)({ Rgb[0], Rgb[1], Rgb[2] }), Light = Most * At<float>(Image(), World + 0x94);
+            const float Exposure = At<float>(Image(), World + 0xb8);
+            if (!(Light >= 0.0f && Light < 1e4f) || !(std::fabs(Exposure) < 16.0f)) { Counter("map_sun_unread")++; return; }
+            for (int K = 0; K < 3 && Most > 0.0f; K++) Scene.Sky.SunColor[K] = Rgb[K] / Most;
+            Scene.Sky.HasLight = true, Scene.Sky.SunLight = Light, Scene.Sky.Exposure = Exposure;
+        }
+
+        // What each water shows and reflects (Games/T6/Water.h): a shore sea's colour out of its control
+        // and foam maps and its own cube, a pool's reflection probe, the one most of its triangles name
+        // (GfxReflectionProbe 0x4c: lightingSH 0xc, the cube 0x3c), rgb / a times the lightmap's light over
+        // the probe's own, 1 / max(0.1, SH0.rgb (SH0.a + SH1.b + SH1.a)) (the vertex shader's o6)
+        void CompleteMapMaterials(Maps::MapScene& Scene) override
+        {
+            const int64_t World = Root("gfx_map");
+            if (World < 0 || std::none_of(Scene.Materials.begin(), Scene.Materials.end(), [](const auto& M) {
+                    const std::string& T = M.second.Techset;
+                    return T.find("cod7water") != std::string::npos || T.find("cod7debrisflow") != std::string::npos || T6Blends::Painted(T) || T6Unlit::Molten(T); }))
+                return;
+            const auto& Z = Image();
+            const Level32Layout L = Level();
+            std::map<std::string, int64_t> Images;   // this zone's own, by name
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "image"))
+                    if (const std::string Name = AssetName(Kind::Image, I.Pos); !IsReference(Kind::Image, Name, I.Pos)) Images.emplace(Name, I.Pos);
+            const auto Load = [&](const Maps::Material& Mat, uint32_t Semantic, std::string* Found = nullptr) {
+                std::unique_ptr<XImageDDS> Px;
+                bool TwoChannel = false;
+                for (const Maps::Texture& T : Mat.Textures)
+                    if (const auto It = Images.find(T.Image); T.Semantic == Semantic && It != Images.end())
+                    {
+                        Px = Pixels(It->second, TwoChannel);
+                        if (Found) *Found = T.Image;
+                    }
+                if (Px && !Px->DataBuffer) Px.reset();
+                return Px;
+            };
+            const std::map<std::string, uint32_t> Used = MaterialProbes(L);
+            const int64_t Probes = Off(PointerAt(World + L.Probes));
+            const uint32_t ProbeCount = At<uint32_t>(Z, World + L.ProbeCount);
+            // SunLightParseParams' sunCd (GfxWorld + 0x88: a colour, its intensity): the exe adds their
+            // product to the grid's light where the sun shines (0x44eaba); mp_castaway 1 0.71 0.45, 22
+            float Sun[3];
+            for (int K = 0; K < 3; K++) Sun[K] = At<float>(Z, World + 0x88 + K * 4) * At<float>(Z, World + 0x94);
+            std::map<std::string, float> Brightest;   // the panoramas made, by name
+            for (auto& [Name, Mat] : Scene.Materials)
+            {
+                if (T6Blends::Painted(Mat.Techset))
+                {
+                    if (std::none_of(Mat.Textures.begin(), Mat.Textures.end(), [](const auto& T) { return T.Semantic == T6Blends::PaintGradient; })) continue;
+                    T6Water::Texels T;
+                    if (const auto Map = Load(Mat, T6Blends::PaintGradient); Map && Maps::StoredTexels(Map->DataBuffer, Map->DataSize, T.W, T.H, T.Rgba))
+                        T6Blends::PaintColor(Mat.Constants, T), Counter("map_paint_gradients")++;
+                    else Counter("map_paint_gradients_unread")++;
+                    continue;
+                }
+                if (Mat.Techset.find("cod7debrisflow") != std::string::npos)
+                {
+                    T6Water::DebrisTile(Scene, Mat);
+                    continue;
+                }
+                if (T6Unlit::Molten(Mat.Techset))
+                {
+                    const auto Read = [&](uint32_t Semantic) {
+                        T6Water::Texels T;
+                        if (const auto Map = Load(Mat, Semantic); !Map || !Maps::StoredTexels(Map->DataBuffer, Map->DataSize, T.W, T.H, T.Rgba)) T = {};
+                        return T;
+                    };
+                    Counter(T6Unlit::LavaImage(Scene, Mat, Read(T6Unlit::LavaHi), Read(T6Unlit::LavaLo), Read(T6Unlit::LavaNoise), Read(T6Unlit::LavaGradient)) ?
+                        "map_lava_images" : "map_lava_unread")++;
+                    continue;
+                }
+                const bool Shore = T6Water::Shore(Mat.Techset), Flow = T6Water::Flow(Mat.Techset), Own = Shore || Flow;
+                if ((!Own && !T6Water::Pool(Mat.Techset)) || Mat.Constants.empty()) continue;
+                std::string Cube;
+                std::unique_ptr<XImageDDS> Px;
+                float Reflect[3] = { 1, 1, 1 };
+                const auto Texels = [&](uint32_t Semantic) {
+                    T6Water::Texels T;
+                    if (const auto Map = Load(Mat, Semantic); !Map || !Maps::StoredTexels(Map->DataBuffer, Map->DataSize, T.W, T.H, T.Rgba))
+                        Counter("map_water_maps_unread")++, T = {};
+                    return T;
+                };
+                if (Flow)
+                {
+                    T6Water::FlowColor(Mat.Constants, Texels(T6Water::Control));
+                    Px = Load(Mat, T6Water::FlowReflection, &Cube);
+                }
+                else if (Shore)
+                {
+                    T6Water::ShoreColor(Scene, Mat, Texels(T6Water::Control), Texels(T6Water::Foam), Sun, (std::max)(0.0f, Scene.Sky.Sun[2]));
+                    Px = Load(Mat, T6Water::CustomReflection, &Cube);
+                }
+                else if (const auto It = Used.find(Name); Probes >= 0 && It != Used.end() && It->second < ProbeCount)
+                {
+                    const int64_t P = Probes + (int64_t)It->second * L.ProbeSize, Img = Off(PointerAt(P + L.ProbeImage));
+                    bool TwoChannel = false;
+                    if (Img >= 0) Cube = AssetName(Kind::Image, Img), Px = Pixels(Img, TwoChannel);
+                    const float Up = At<float>(Z, P + 0x18) + At<float>(Z, P + 0x24) + At<float>(Z, P + 0x28);
+                    for (int K = 0; K < 3; K++) Reflect[K] = 1 / (std::max)(0.1f, At<float>(Z, P + 0xc + K * 4) * Up);
+                }
+                Cube.erase(0, Cube.find_first_not_of("*,"));
+                const std::string Panorama = Cube + "_panorama0";
+                if (!Px || !Px->DataBuffer || Cube.empty()) { Counter("map_water_reflections_unread")++; continue; }
+                if (auto& Png = Scene.Images[Panorama].Png;
+                    Png.empty() && !Maps::CubePanoramaPng(Px->DataBuffer, Px->DataSize, 0, Png, Own ? nullptr : &Brightest[Panorama]))
+                {
+                    Scene.Images.erase(Panorama);
+                    Counter("map_water_reflections_unread")++;
+                    continue;
+                }
+                Mat.Textures.push_back({ T6Water::Environment, Panorama });
+                for (float& V : Reflect) V *= Own ? 1 : Brightest[Panorama];
+                if (!Own) T6Water::SetConstant(Mat.Constants, "graywolfReflect", Reflect);
+                Counter("map_water_reflections")++;
+            }
+        }
+
     private:
+        // The light grid (GfxWorld + 0x1d0, OAT's T6 GfxLightGrid: mins 4, maxs 0xa, the rest
+        // T5LightGrid::ReadRows', coeffCount 0x38, coeffs 0x3c, boxes' count 0x40, boxes 0x44). Its light is in the lightmaps' unit:
+        // at the centres of 48 000 world triangles, toward their normals, the median of the grid's light
+        // over the lightmap's is 1.20, 0.97 and 1.06 (mp_castaway, mp_raid, mp_nuketown_2020). The sun
+        // is left out: the import script's lamp gives it. A grid with colours instead of coefficients (0x200) is not read: none was seen
+        void ReadLightGrid(Maps::MapScene& Scene)
+        {
+            const int64_t World = Root("gfx_map");
+            if (World < 0) return;
+            const auto& Z = Image();
+            const int64_t G = World + 0x1d0;
+            const auto Target = [this](int64_t Field) { return Off(PointerAt(Field)); };
+            T5LightGrid::Raw R;
+            if (!T5LightGrid::ReadRows(Z, G, 4, Target, R) ||
+                !T5LightGrid::CopyArray(Z, Target(G + 0x3c), (uint64_t)At<uint32_t>(Z, G + 0x38) * 54, R.Coeffs))
+            {
+                Counter("map_light_grid_unread")++;
+                return;
+            }
+            T5LightGrid::CopyArray(Z, Target(G + 0x44), (uint64_t)At<uint32_t>(Z, G + 0x40) * 0x28, R.Boxes);
+            Scene.Lighting = T5LightGrid::Make(std::move(R));
+            ReadModelLight(Scene, World + 0x310);
+        }
+
+        // Where the game lights each placed model from (OAT's T6 structs, dpvs): GfxStaticModelInst 0x24
+        // at 0x54, lightingOrigin 0x18 (in the model's bounds for 1 294 of mp_castaway's 1 297). The
+        // "mlv/" models (817 of them) have their own light instead: GfxStaticModelDrawInst's
+        // lmapVertexInfo 0x68, the first level's: RGBA8 a vertex, their count at 8, the light the
+        // square of rgb times 32 (mlv_sw4_3d's vertex shader, 0x71e1ae in its zone), a how much of the sun
+        // it sees (not used: the sun is the import script's lamp)
+        void ReadModelLight(Maps::MapScene& Scene, int64_t Dpvs)
+        {
+            const auto& Z = Image();
+            const Level32Layout L = Level();
+            const int64_t Insts = Off(PointerAt(Dpvs + 0x54)), Draws = Off(PointerAt(Dpvs + 0x5c));
+            const uint32_t Count = At<uint32_t>(Z, Dpvs);
+            for (Maps::Instance& In : Scene.StaticInstances)
+            {
+                constexpr size_t Prefix = 7;   // "smodel_<k>" (AddStaticModels)
+                if (In.Name.rfind("smodel_", 0) != 0) continue;
+                const uint32_t K = (uint32_t)std::strtoul(In.Name.c_str() + Prefix, nullptr, 10);
+                if (K >= Count) continue;
+                if (Insts >= 0)
+                    for (int A = 0; A < 3; A++) In.LightAt.push_back(At<float>(Z, Insts + (int64_t)K * 0x24 + 0x18 + A * 4));
+                const int64_t Info = Draws + (int64_t)K * L.SModelSize + 0x68;
+                std::vector<uint8_t> Colors;
+                if (Draws < 0 || !T5LightGrid::CopyArray(Z, Off(PointerAt(Info)), (uint64_t)At<uint16_t>(Z, Info + 8) * 4, Colors)) continue;
+                In.VertexLight.reserve(Colors.size() / 4 * 3);
+                for (size_t V = 0; V < Colors.size(); V++)
+                    if (V % 4 != 3) In.VertexLight.push_back(Colors[V] / 255.0f * (Colors[V] / 255.0f) * 32.0f);
+                Counter("map_vertex_lit_models")++;
+            }
+        }
+
         std::string Install;
         OatWeapons::Source Weapons;
         std::shared_ptr<IPAKCache> Ipak;

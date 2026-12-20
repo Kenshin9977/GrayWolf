@@ -819,13 +819,19 @@ namespace
                 std::vector<Materials::Map*> Maps = { &D.Albedo, &D.Normal, &D.Roughness, &D.Metalness, &D.Specular, &D.Occlusion,
                                                       &D.Emissive, &D.Tint.Image, &D.Tint.Offset, &D.Color.Mask, &D.Transmission.Image, &D.AlphaMap.Image };
                 for (auto& L : D.Layers)
-                    for (Materials::Map* M : { &L.Albedo, &L.Normal, &L.Roughness, &L.Mask }) Maps.push_back(M);
+                    for (Materials::Map* M : { &L.Albedo, &L.Normal, &L.Roughness, &L.Mask, &L.Color.Mask }) Maps.push_back(M);
                 for (Materials::Map* M : Maps)
                     if (!M->Empty()) M->Path = (Dir / M->Path).lexically_normal().string();
                 // an emission through the engine's plain white image takes its colour and strength
                 // from constants the export does not carry: added whole, it washed the surface white
                 if (!D.Emissive.Empty() && std::filesystem::path(D.Emissive.Path).stem().string().rfind("$white", 0) == 0)
+                {
+                    // a material that only glows keeps its emission's colour, as its flat one
+                    float Flat[3];
+                    Materials::BaseColorFactor(D, Flat);
+                    if (D.Albedo.Empty() && D.Layers.empty() && D.BaseColor[0] >= 0.0f) std::copy_n(Flat, 3, D.BaseColor);
                     D.Emissive = {};
+                }
                 Described[D.Name] = std::move(D);
             }
         }

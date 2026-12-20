@@ -2,6 +2,7 @@
 
 #include "DiskGame.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -26,6 +27,7 @@ namespace IWMaterialBooks
         uint8_t Rows = 0, Cols = 0;
         std::string Techset;
         int SortKey = -1;
+        uint8_t State = 0;   // Layout::State
     };
     // a zone's book, kept on disk and read in place (IWMaterialBooks.cpp)
     class Book;
@@ -42,9 +44,15 @@ namespace IWMaterialBooks
         bool WithSlotsOnly = false;
         bool Hashed = false;   // (below)
         // its u8 atlas row and column counts, its techset pointer (the name at 0; a hashed title's
-        // hash) and its u8 sort key (-1: not read). A hashed title reads its sort key alone.
+        // hash) and its u8 sort key (-1: not read).
         int64_t AtlasRows = -1, AtlasCols = -1, Techset = -1, SortKey = -1;
-        bool WithExtras() const { return (AtlasRows >= 0 && AtlasCols >= 0) || (Hashed && SortKey >= 0); }
+        // with a sort key: what else the title reads of a material's bytes (its state, a set of its own
+        // flags), given them and the word at StateWord of its state table's entry k, StateSize bytes each
+        // (States: the table's pointer); null: none
+        uint8_t (*State)(const std::array<uint8_t, 0x148>& Material, const std::function<uint32_t(int K)>& Entry) = nullptr;
+        int64_t States = -1, StateSize = 0, StateWord = 0;
+        bool WithAtlas() const { return AtlasRows >= 0 && AtlasCols >= 0; }
+        bool WithExtras() const { return WithAtlas() || (Hashed && SortKey >= 0); }
         // A hashed title's (Modern Warfare III, Black Ops 7): a material and its images named by the
         // name hash at their 0 (under HashMask; the book keeps it in hex; all ones: no image), its
         // slots {u8 semantic, u8 image} at the pointer at Slots (count u8 ImageCount) picking from
@@ -92,6 +100,8 @@ namespace IWMaterialBooks
     };
 
     // An effect's JSON (the fx kind's) given what its name-only materials lack: each object naming
-    // a "material" the books know gains its "atlas" grid and "techset" when it has none
-    void AddEffectDetails(std::string& Json, Lookup& Books);
+    // a "material" the books know gains its "atlas" grid and "techset" when it has none. KeyOf: what
+    // the books name a material by when it is not its name (a hashed title's: its hash), "" for none;
+    // such a title's techset, a hash too, is left out
+    void AddEffectDetails(std::string& Json, Lookup& Books, const std::function<std::string(const std::string& Material)>& KeyOf = {});
 }

@@ -28,6 +28,8 @@
 #include "LuaExport.h"
 #include "Games/Treyarch/TreyarchMaps.h"
 #include "MapLive.h"
+#include "MapSky.h"
+#include "MaterialDescription.h"
 #include "XPAKCache.h"
 #include "XboxPackages.h"
 #include "ZonekitZone.h"
@@ -146,6 +148,7 @@ namespace
         VirtualGameSession::Handlers Handlers() override { return { SlotString, GameBlackOps3::LoadXImage }; }
         // the Ptr readers resolve an asset back reference with resolve_deref (0x1426640)
         bool DerefAssetPointers() const override { return true; }
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
         void Fixups() override { Slots = Bo3ZoneSlotStrings(Zone()); }
         // A model with no local mesh (LOD0's own XSurfacePtr never resolves in this zone - a
         // shared collision/prop proxy defined once elsewhere) is a reference, not empty content.
@@ -218,10 +221,13 @@ namespace
             return *HeldPackages;
         }
         void ExportImages(const DiskGame::Context& C, DiskGame::Totals& T);
+        bool DescribeImage(int64_t Pos, Bo3ZoneImage& Image) const;
         // the images with pixels (a package or inline), once per name, that Wants
         void Described(std::vector<Bo3ZoneImage>& Images, size_t& WithoutPixels,
                        const std::function<bool(const std::string&)>& Wants) const;
         void DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const override;
+        // a campaign map names most of its materials by header: their adapter needs what draws them
+        bool BooksShading() const override { return true; }
         // an image: the mip its export writes (the size the zone declares for it)
         void Weigh(DiskGame::Kind K, int64_t Pos, DiskGame::Weight& W) const override;
         void ExportSounds(const DiskGame::Context& C, DiskGame::Totals& T);
@@ -231,6 +237,7 @@ namespace
         void ExportData(const DiskGame::Context& C, DiskGame::Totals& T);
         void ExportWeaponStats(const DiskGame::Context& C, DiskGame::Totals& T);
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
+        void CompleteMapMaterials(Maps::MapScene& Scene) override;
         void CheckBrushModels(const Maps::MapScene& Scene, const Maps::WorldLayout& L, uint32_t ClipModels);
 
         // The raw pointer field at Pos, unrelocated: the exact "== FollowsInline" test that gates a
@@ -320,17 +327,25 @@ namespace
             T.Fail(Name(), DiskGame::Kind::Image, "", std::to_string(Images.size() - Written) + " not written:" + NotWrittenWhy(Report));
     }
 
+    // Its name follows the record, or is one the zone holds earlier (a script string, zm_temple's bricks)
+    bool T7Zone::DescribeImage(int64_t Pos, Bo3ZoneImage& Image) const
+    {
+        const bool Follows = Marked(Pos + ImageNameAt);
+        const std::string Name = Follows ? std::string() : Shared(Pos + ImageNameAt);
+        if (!Follows && Name.empty()) return false;
+        return Bo3DescribeZoneImage(Zone(), (size_t)Pos, Packages(), Image, fs::path(FastFilePath()).stem().string(), Name);
+    }
+
     void T7Zone::Described(std::vector<Bo3ZoneImage>& Images, size_t& WithoutPixels,
                            const std::function<bool(const std::string&)>& Wants) const
     {
-        XPAKCache& Cache = Packages();
         // every image instance the walk read (zone-level and inside materials), each once
         std::set<std::string> Names;
         for (const auto& I : Walk().Instances)
         {
             if (!OwnerIs(I, "image")) continue;
             Bo3ZoneImage Image;
-            if (At<uint64_t>(Zone(), I.Pos + ImageNameAt) != Rules().Marker || !Bo3DescribeZoneImage(Zone(), (size_t)I.Pos, Cache, Image, fs::path(FastFilePath()).stem().string()))
+            if (!DescribeImage(I.Pos, Image))
             {
                 WithoutPixels++;
                 continue;
@@ -355,7 +370,7 @@ namespace
         // one its package gives); inline pixels, as many as the zone holds (all its mips). Its
         // format byte is the DXGI format (CoDRawImageTranslator::TranslateBC)
         Bo3ZoneImage Image;
-        if (K != DiskGame::Kind::Image || !Bo3DescribeZoneImage(Zone(), (size_t)Pos, Packages(), Image, fs::path(FastFilePath()).stem().string()))
+        if (K != DiskGame::Kind::Image || !DescribeImage(Pos, Image))
             return;
         W = Image.PixelOffset != 0 ? DiskGame::Sizes::ImageWeight(Image.Size, Image.Width, Image.Height)
                                    : DiskGame::Sizes::ImageWeight(Image.Width, Image.Height, Image.Format, 1, 1);
@@ -543,7 +558,7 @@ namespace
                     if (Marked(EntryPos))
                     {
                         const int64_t ImgPos = Landed(EntryPos);
-                        Mat.Textures.push_back({ SemanticHash, ImgPos >= 0 ? Text(ImgPos + ImageNameAt) : std::string(), true });
+                        Mat.Textures.push_back({ SemanticHash, ImgPos >= 0 ? Shared(ImgPos + ImageNameAt) : std::string(), true });
                     }
                     else if (Raw(EntryPos) != 0)
                         Mat.Textures.push_back({ SemanticHash, std::string(), false });
@@ -861,6 +876,36 @@ namespace
         ExportDdl(C, T);
     }
 
+    // The sky model's image. Its shaders (sky_latlong_hdr, sky_hdr) read it toward the view, not by
+    // the model's UVs: colorMap, a panorama or a cube, times skyScale, in the unit of the map's
+    // light. The view is turned by skyRotationTransition, which the game sets as it runs: taken as
+    // the sun's yaw (inferred: the panoramas of the 14 maps compared have their sun near +X,
+    // whatever the map's).
+    void T7Zone::CompleteMapMaterials(Maps::MapScene& Scene)
+    {
+        const auto Model = Scene.Models.find(Scene.Sky.Model);
+        if (Scene.Sky.Model.empty() || Model == Scene.Models.end()) return;
+        for (const auto& Surface : Model->second.Surfaces)
+        {
+            const auto M = Scene.Materials.find(Surface.Material);
+            if (M == Scene.Materials.end() || M->second.ColorMap.empty()) continue;
+            std::string Techset = M->second.Techset;
+            if (!Techset.empty() && Techset[0] == ',') Techset.erase(0, 1);   // another zone's
+            const Materials::Recipe* R = Materials::ShadingRecipe("t7", Techset);
+            if (R == nullptr || R->count("sky_scale") == 0) continue;
+            const size_t Technique = (size_t)std::stoul(R->at("sky_technique"));
+            if (Technique >= M->second.Constants.size()) continue;
+            const float Scale = Materials::RecipeFloat(*R, "sky_scale", M->second.Constants[Technique], 0, 0.0f);
+            if (Scale <= 0) continue;   // a black sky: nothing to show
+            Maps::SkyLook& Look = Scene.Sky.Look;
+            Look.Mapping = R->at("sky_mapping") == "latlong" ? Maps::SkyMapping::LatLong : Maps::SkyMapping::Cube;
+            Look.Scale = Scale;
+            Look.OfModel = true;
+            Scene.Sky.Image = M->second.ColorMap;
+            return;
+        }
+    }
+
     // GfxWorld (gfx_map, 0x2040; the t7 table): the surface count at 0x18, GfxWorldDraw at 0x258
     // (vertex count at 0x268, the two vertex streams at 0x270 and 0x288, u16 indices at 0x2a0),
     // the brush models at 0x2b8 (64 bytes) and GfxWorldDpvsStatic at 0x2f8 (surfaces at 0x430,
@@ -935,6 +980,9 @@ namespace
         const auto MaterialOf = [&](uint64_t Address) {
             return Off(Address) < 0 ? std::string() : Maps::AddMaterial(Scene, GameBlackOps3::ReadXMaterial(Address));
         };
+        const auto Undrawn = Treyarch::UndrawnSurfaces(L, [&](uint64_t Address) { return Off(Address) < 0 || MaterialDrawn(GameBlackOps3::ReadXMaterial(Address)); });
+        if (!Undrawn.empty()) Counter("map_surfaces_undrawn") += Undrawn.size();
+        L.Skip = &Undrawn;
         if (const size_t Bad = Maps::AddWorld(Scene, L, Treyarch::WorldVertices(Img, Positions, Data, VertexCount), MaterialOf))
             Counter("map_triangles_unread") += Bad;
 
@@ -948,8 +996,10 @@ namespace
                                           DynSize, "dynent_" + std::to_string(List) + "_", Model, Scene, Models);
         if (const int64_t Com = Root("com_map"); Com >= 0)
             Treyarch::Lights(Img, Off(At<uint64_t>(Img, Com + ComLights)), At<uint32_t>(Img, Com + ComLightCount),
-                             { .Size = 564, .Color = 88, .Dir = 156, .CosHalfFov = 268, .Radius = 108, .ShadowQuality = 132 }, Scene);
+                             { .Size = 564, .Color = 88, .Dir = 156, .CosHalfFov = 268, .Radius = 108, .ShadowQuality = 132,
+                               .Unit = Maps::CandelaAtOneInch, .GivenAt = 84, .Falloff = 104, .Superellipse = 280 }, Scene);
         AddMapEnts(Scene);
+        if (const size_t Left = Treyarch::PlaceBrushModels(Scene)) Counter("map_brushmodels_unplaced") += Left;
         // clipMap_t's brushes (the t7 tables' col_map):
         // the world's ClipInfo at 0x10 (0x90: ClipMaterial 0x10 at 0x10/0x18, name, surface 8, contents
         // 0xc; leaf brush nodes 0x30/0x38, 0x18 each; brushes u16 0x70, records 0x78); cbrush_t 0x70
@@ -983,10 +1033,15 @@ namespace
         AddNavigation(Scene, "navmesh", 6, 0x8, 8, 0x10);
         AddNavigation(Scene, "navvolume", 4, 0x8, 8, 0x10);
 
-        // ---- the sky: the first named in the first lighting state, a model of this zone found by name
+        // ---- the baked lighting (probe volumes and reflection probes), read when map_lighting asks
+        Packages();
+        Scene.Lighting = Bo3BakedLight::Read(Img, World, [this](uint64_t Address) { return Off(Address); }, HeldPackages,
+                                             fs::path(FastFilePath()).stem().string(), Scene.MapEnts);
+        const int LightState = Scene.Lighting ? Scene.Lighting->State() : 0;
+        // ---- the sky: the one the lighting state shown names, else the first named, a model of this zone found by name
         const int64_t State = Off(At<uint64_t>(Img, World + WorldStates));
         for (int K = 0; State >= 0 && At<uint32_t>(Img, World + WorldStateCount) > 0 && K < 4 && Scene.Sky.Model.empty(); K++)
-            Scene.Sky.Model = Maps::InlineName(Img, State + StateSkyName + K * StateSkyStride, 64);
+            Scene.Sky.Model = Maps::InlineName(Img, State + StateSkyName + (LightState + K) % 4 * StateSkyStride, 64);
         if (!Scene.Sky.Model.empty())
             for (const auto& I : Walk().Instances)
                 if (I.Parent < 0 && OwnerIs(I, ModelType()) && ModelAt(VirtualGameSession::Base + I.Pos) == Scene.Sky.Model)
@@ -995,12 +1050,9 @@ namespace
                     break;
                 }
 
-        // ---- the baked lighting (probe volumes and reflection probes), read when map_lighting asks
-        Packages();
-        Scene.Lighting = Bo3BakedLight::Read(Img, World, [this](uint64_t Address) { return Off(Address); }, HeldPackages,
-                                             fs::path(FastFilePath()).stem().string(), Scene.MapEnts);
         // ---- the sun (its direct light, which the probes leave out): the import script's sun lamp
-        Bo3BakedLight::Sun(Img, World, [this](uint64_t Address) { return Off(Address); }, Scene.Sky);
+        Bo3BakedLight::Sun(Img, World, [this](uint64_t Address) { return Off(Address); }, LightState, Scene.Sky);
+        if (Scene.Sky.SunBrightness <= 0.0f) Scene.Sky.SunBrightness = Treyarch::UsualSun;
 
         // ---- the models the entities name and no placement holds (a script_model: Nacht's help room
         // door, its debris couches, the radio), this zone's: exported with the placed ones, for the

@@ -60,10 +60,10 @@ namespace Iw64
         // records (0x48 / 0x58), col_map_sp's dynamic entity lists (0x70 / 0x78)
         Layout Rebuild(bool Mw3)
         {
-            Layout L = Mw3 ? Layout{ "Modern Warfare 3", 0x56, 0x68, 0x98,
+            Layout L = Mw3 ? Layout{ "Modern Warfare 3", 0x56, 0x68, 54, 0x98,
                                      { 0x78 + 0x68, 0x78 + 0x70, 0x78 + 0x98, 0x78 + 0xa0, 0x178, 0x180, 0x2b8,
                                        0x58, 40, 52, 56, 0x188, 0x190, 0x78 } }
-                           : Layout{ "Modern Warfare 2", 0x50, 0x60, 0x88,
+                           : Layout{ "Modern Warfare 2", 0x50, 0x60, 48, 0x88,
                                      { 0x78 + 0x50, 0x78 + 0x58, 0x78 + 0x80, 0x78 + 0x88, 0x160, 0x168, 0x2a0,
                                        0x48, 28, 40, 44, 0x148, 0x150, 0x70 } };
             L.Aliases = Aliases64(Mw3);
@@ -95,7 +95,7 @@ namespace Iw64
         // build", lists each struct; every number below is one of those tables' offsets.
         Layout Mw2Original()
         {
-            Layout L{ "Modern Warfare 2 (32-bit)", 0x48, 0x54, 0x64,
+            Layout L{ "Modern Warfare 2 (32-bit)", 0x48, 0x54, 48, 0x64,
                       { 0x50 + 0x28, 0x50 + 0x2c, 0x50 + 0x40, 0x50 + 0x44, 0xd0, 0xd4, 0x1c8, 0x44, 28, 40, 44, 0xa8, 0xac, 0x5c } };
             auto& M = L.Map;
             M.WorldBaseName = 4, M.WorldSurfaceCount = 0x10, M.WorldSkyCount = 0x14, M.WorldSkies = 0x18;
@@ -126,7 +126,7 @@ namespace Iw64
         {
             Layout L = Mw2Original();
             L.Title = "Modern Warfare 3 (32-bit)";
-            L.MaterialTextureCount = 0x4e, L.MaterialTextureTable = 0x58, L.AliasSize = 0x70;
+            L.MaterialTextureCount = 0x4e, L.MaterialTextureTable = 0x58, L.MaterialTechniques = 54, L.AliasSize = 0x70;
             auto& M = L.Map;
             M.VertexCount = 0x50 + 0x34, M.Vertices = 0x50 + 0x38, M.IndexCount = 0x50 + 0x4c, M.Indices = 0x50 + 0x50;
             M.BrushCount = 0xdc, M.Brushes = 0xe0, M.Dpvs = 0x1d4;
@@ -165,6 +165,7 @@ namespace Iw64
         {
             Iw4Family::Layout L = G.Shapes;
             L.MaterialName = 0, L.MaterialTextureCount = G.MaterialTextureCount, L.MaterialTextureTable = G.MaterialTextureTable;
+            L.MaterialTechniques = G.MaterialTechniques;
             L.ImageName = G.Image.Name;
             L.MaterialByName = MaterialDefinedAt, L.MaterialImagesByName = MaterialImagesElsewhere;
             return L;

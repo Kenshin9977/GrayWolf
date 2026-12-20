@@ -679,6 +679,14 @@ namespace Iw64
         return !Names.empty();
     }
 
+    std::string IwDiskGame::InstallOfZone(const std::string& Zone) const
+    {
+        const fs::path Dir = fs::path(Zone).parent_path();
+        if (ExportNaming::Lower(Dir.filename().string()) == "dlc" && ExportNaming::Lower(Dir.parent_path().filename().string()) == "zone")
+            return Dir.parent_path().string();
+        return IDiskGame::InstallOfZone(Zone);
+    }
+
     bool IsOriginal(const std::string& FastFile, int64_t XFileSize)
     {
         // the zlib stream after the header (and a signed zone's auth chunk): its first bytes

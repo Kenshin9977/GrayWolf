@@ -74,6 +74,7 @@ namespace
         Output Rough = Grey("_roughness", D.Roughness);
         Rough.GlossRange[0] = D.GlossRange[0], Rough.GlossRange[1] = D.GlossRange[1];
         Rough.GlossBias = D.GlossBias, Rough.GlossSqrt = D.GlossSqrt;
+        Rough.RoughnessRange[0] = D.RoughnessRange[0], Rough.RoughnessRange[1] = D.RoughnessRange[1];
         Put("roughness", D.Roughness, Rough);
         Output Metal = Grey("_metalness", D.Metalness);
         Metal.Metal = D.MetalEnc;
@@ -89,7 +90,9 @@ namespace
         for (const Materials::Layer& L : D.Layers)
         {
             Put("albedo", L.Albedo, Rgb("_albedo"));
-            Put("roughness", L.Roughness, Grey("_roughness", L.Roughness));
+            Output LayerRough = Grey("_roughness", L.Roughness);
+            LayerRough.RoughnessRange[0] = L.RoughnessRange[0], LayerRough.RoughnessRange[1] = L.RoughnessRange[1];
+            Put("roughness", L.Roughness, LayerRough);
         }
     }
 
@@ -158,6 +161,8 @@ namespace
             case Output::Op::Grey:
                 if (O.GlossRange[0] >= 0.0f)
                     Q[0] = (uint8_t)std::lround(std::clamp(Materials::RoughnessFromSample(P[O.Channel] / 255.0f, O.Invert, O.GlossRange, O.GlossBias, O.GlossSqrt), 0.0f, 1.0f) * 255.0f);
+                else if (O.RoughnessRange[0] >= 0.0f)
+                    Q[0] = (uint8_t)std::lround(std::clamp(O.RoughnessRange[0] * 255.0f + (O.RoughnessRange[1] - O.RoughnessRange[0]) * P[O.Channel], 0.0f, 255.0f));
                 else if (O.Metal != Materials::Description::MetalEncoding::Linear)
                 {
                     float M = 0, F0 = 0;

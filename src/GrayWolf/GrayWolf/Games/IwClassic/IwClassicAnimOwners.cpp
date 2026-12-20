@@ -233,7 +233,7 @@ namespace IwClassicAnimOwners
 
         // the zones the game loads with Zone, the one overriding the others first: its patch
         // (MW3's patch_<zone>), then multiplayer's patch_mp, common_mp, else patch, common
-        std::vector<fs::path> SharedZones(const fs::path& Zone)
+        std::vector<fs::path> SharedOf(const fs::path& Zone)
         {
             const std::string Stem = Lower(Zone.stem().string());
             const bool Mp = Stem.rfind("mp_", 0) == 0 || EndsWith(Stem, "_mp") || Stem.find("_mp_") != std::string::npos;
@@ -246,6 +246,13 @@ namespace IwClassicAnimOwners
                     if (const fs::path P = Zone.parent_path() / (N + ".ff"); fs::exists(P, Ec)) Out.push_back(P);
             return Out;
         }
+    }
+
+    std::vector<std::string> SharedZones(const std::string& Zone)
+    {
+        std::vector<std::string> Out;
+        for (const auto& P : SharedOf(fs::path(Zone))) Out.push_back(P.string());
+        return Out;
     }
 
     std::vector<std::string> Documents()
@@ -414,7 +421,7 @@ namespace IwClassicAnimOwners
         // the zones loaded with it, read once per process
         const GscAnimOwners::Facts Mine = HeadFacts(Own);
         std::vector<GscAnimOwners::Facts> Held;
-        for (const auto& Docs : CharacterHeads::DocumentsOf(Asking, SharedZones(fs::path(Zone)), Open)) Held.push_back(HeadFacts(*Docs));
+        for (const auto& Docs : CharacterHeads::DocumentsOf(Asking, SharedOf(fs::path(Zone)), Open)) Held.push_back(HeadFacts(*Docs));
         std::vector<const GscAnimOwners::Facts*> Sources{ &Mine };
         for (const auto& F : Held) Sources.push_back(&F);
         return GscAnimOwners::BodyHeads(Sources);
@@ -478,7 +485,7 @@ namespace IwClassicAnimOwners
         for (size_t I = 0; I < Zones.size(); I++)
         {
             std::vector<std::shared_ptr<const Facts>> Held{ Own[I] };
-            for (const auto& P : SharedZones(fs::path(Zones[I].Zone))) Held.push_back(FactsOf(Game, Options, P, nullptr, OwnWeaponFiles));
+            for (const auto& P : SharedOf(fs::path(Zones[I].Zone))) Held.push_back(FactsOf(Game, Options, P, nullptr, OwnWeaponFiles));
             std::vector<const Facts*> Sources;
             for (const auto& F : Held)
                 if (F) Sources.push_back(F.get());

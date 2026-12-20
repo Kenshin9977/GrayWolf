@@ -17,8 +17,8 @@ else()
     vcpkg_from_github(
         OUT_SOURCE_PATH SOURCE_PATH
         REPO Kenshin9977/wolff
-        REF b6552ef7f5063436308b0d2b7a41b35d0af6d8ec
-        SHA512 42d4d3855dbd0f70b3f2b8e706da5223be66e91583865ad20d087f5dbed2acf746c7f2783b7e75b4758cb8dee9f1251ef6e08b179253024cf99e207afcb321b3
+        REF 9b4b97b5dbaeb887d61a0ba74125461b8bc5dc62
+        SHA512 43fc797d9481e8580b6533c3df064bd7f21276fac4c5e34077e897b3ac359e629a20295cdceb952ec2183a2293e8e42a9f5b347468ab68be9ea3c58adc5dcef0
         HEAD_REF main
     )
 endif()

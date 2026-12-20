@@ -504,7 +504,12 @@ namespace
         if (Described != nullptr)
             for (auto& Material : Model->Materials)
                 for (const auto& D : *Described)
-                    if (D.Name == Material.MaterialName) ::Materials::BaseColorFactor(D, Material.ColorFactor);
+                    if (D.Name == Material.MaterialName)
+                    {
+                        ::Materials::BaseColorFactor(D, Material.ColorFactor);
+                        Material.FlatColor = D.Albedo.Empty() && D.Layers.empty() && D.BaseColor[0] >= 0.0f;
+                        Material.Invisible = D.NormalOnly;
+                    }
         std::ofstream Cosmetics((std::filesystem::path(ExportPath) / (Model->AssetName + "_cosmetics.mel")).string());
 
         for (auto& Bone : Model->Bones)
@@ -610,8 +615,13 @@ namespace
             if (!Seen.insert(Src.Name).second) continue;
             Src.Techset = Mat.TechsetName;
             Src.Constants = Mat.Constants;
+            Src.Paints = Mat.Paints;
             Src.SortKey = Mat.SortKey;
             Src.MultipliesTarget = Mat.MultipliesTarget;
+            Src.AlphaTested = Mat.AlphaTested;
+            Src.AddsTarget = Mat.AddsTarget;
+            Src.BlendsTarget = Mat.BlendsTarget;
+            Src.LiesOnOthers = Mat.LiesOnOthers;
             for (const auto& Image : Mat.Images)
             {
                 Materials::Role Hint = Materials::Role::Unknown;

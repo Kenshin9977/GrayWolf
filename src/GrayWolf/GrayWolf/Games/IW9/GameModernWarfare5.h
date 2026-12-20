@@ -1,11 +1,7 @@
 #pragma once
 
 #include <cstdint>
-#include <functional>
 #include <memory>
-#include <string>
-#include <utility>
-#include <vector>
 
 #include "CoDXModelTranslator.h"
 
@@ -18,9 +14,6 @@ public:
     static std::unique_ptr<XImageDDS> ReadXImage(const CoDImage_t* Image);
     static std::unique_ptr<XSound> ReadXSound(const CoDSound_t* Sound);
     static const XMaterial_t ReadXMaterial(uint64_t MaterialPointer);
-    // A material another zone defines (a header: no images, no techset), by its name hash in hex:
-    // its images as (semantic, image name), when the caller knows them
-    static thread_local std::function<bool(const std::string& Hash, std::vector<std::pair<uint32_t, std::string>>& Images)> ImagesElsewhere;
 
     static std::unique_ptr<XImageDDS> LoadXImage(const XImage_t& Image);
     static void LoadXModel(const std::unique_ptr<XModel_t>& Model, const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel);

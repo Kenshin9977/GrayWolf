@@ -203,12 +203,17 @@ namespace
         {
             if (S < 0 || S > 3 || !All[S].Real) return false;
             if (S == Selected) return true;
-            Selected = S;
-            Probes = All[S].Probes, Attenuations = All[S].Attenuations, Volume = All[S].Volume, Cubes = All[S].Cubes;
+            Show(S);
             Loaded = Ready = false;
             for (auto& T : Texels) T = std::vector<uint16_t>();
             CubeTexels = std::vector<float>();
             return true;
+        }
+
+        void Show(int S)
+        {
+            Selected = S;
+            Probes = All[S].Probes, Attenuations = All[S].Attenuations, Volume = All[S].Volume, Cubes = All[S].Cubes;
         }
 
         // the probes' exposures at P weighted as the light (Irradiance) is: what the game's
@@ -683,14 +688,13 @@ std::shared_ptr<Maps::BakedLight> Read(ByteView Img, int64_t World, const std::f
     };
     for (uint32_t V = 0; Volumes >= 0 && V < Count && V < 16; V++)
     {
-        // the first volume whose state 0 (the level's lighting as it loads) is real; its other
-        // states read too (zm_factory's state 1; dummies elsewhere)
+        // the first volume with a real state, shown in the first of them: state 0, the level's lighting as it
+        // loads (zm_factory has a state 1 too), but cp_mi_cairo_ramses, whose states 0 to 2 are dummies
         const int64_t Vol = Volumes + (int64_t)V * VolumeSize;
         auto L = std::make_shared<Lighting>();
-        if (!ReadState(Vol, 0, L->All[0])) continue;
-        for (int S = 1; S < 4; S++) ReadState(Vol, S, L->All[S]);
-        L->Probes = L->All[0].Probes, L->Attenuations = L->All[0].Attenuations;
-        L->Volume = L->All[0].Volume, L->Cubes = L->All[0].Cubes;
+        for (int S = 0; S < 4; S++) ReadState(Vol, S, L->All[S]);
+        if (L->States().empty()) continue;
+        L->Show(L->States().front());
         L->Exposures = ExposureVolumes(MapEnts);
         L->Packages = std::move(Packages);
         L->Stem = ZoneStem;
@@ -700,25 +704,35 @@ std::shared_ptr<Maps::BakedLight> Read(ByteView Img, int64_t World, const std::f
     return nullptr;
 }
 
-bool Sun(ByteView Img, int64_t World, const std::function<int64_t(uint64_t)>& Off, Maps::Sky& Sky)
+bool Sun(ByteView Img, int64_t World, const std::function<int64_t(uint64_t)>& Off, int State, Maps::Sky& Sky)
 {
-    // the first lighting volume's sun at 0x4c: pitch and yaw (degrees, f32), its colour (linear
+    // the first lighting volume's sun at 0x4c of the state's SSI block: pitch and yaw (degrees, f32), its colour (linear
     // RGB, 0x54) and intensity (2^stops, 0x60): the SSI the map runs (the Mod Tools' ssi.gdt:
     // mp_freerun_01_override 140/300, sRGB 0.996 0.853 0.469 -> 0.991 0.698 0.186, stops 12.5 ->
     // 5792.6; mp_freerun_04_override 125/150, stops 11.5), at 0x4c of volume 0 on the three maps seen
     constexpr int64_t SunAngles = 0x4c, SunColor = 0x54, SunIntensity = 0x60;
     const int64_t Volumes = Off(At<uint64_t>(Img, World + WorldVolumes));
     if (Volumes < 0 || At<uint32_t>(Img, World + WorldVolumeCount) == 0 || Volumes + VolumeSize > (int64_t)Img.size()) return false;
+    const int64_t Ssi = Volumes + State * SsiStride;
     float Color[3];
-    Floats(Img, Volumes + SunColor, Color, 3);
-    const float Pitch = At<float>(Img, Volumes + SunAngles), Yaw = At<float>(Img, Volumes + SunAngles + 4);
-    const float Intensity = At<float>(Img, Volumes + SunIntensity);
+    Floats(Img, Ssi + SunColor, Color, 3);
+    const float Pitch = At<float>(Img, Ssi + SunAngles), Yaw = At<float>(Img, Ssi + SunAngles + 4);
+    const float Intensity = At<float>(Img, Ssi + SunIntensity);
     const float Bright = std::max(Color[0], std::max(Color[1], Color[2]));
-    if (!(Intensity > 0) || !(Bright > 1e-4f) || !std::isfinite(Pitch) || !std::isfinite(Yaw)) return false;
+    if (!std::isfinite(Pitch) || !std::isfinite(Yaw)) return false;
     // the light travels along the angles' forward vector (as Black Ops 4's sun); the sky wants its opposite
     const float P = Pitch * 0.01745329f, Y = Yaw * 0.01745329f;
     const float Forward[3] = { std::cos(P) * std::cos(Y), std::cos(P) * std::sin(Y), -std::sin(P) };
+    Sky.Look.Turn = std::atan2(-Forward[1], -Forward[0]) * 180 / 3.14159265f;
+    if (!(Intensity > 0) || !(Bright > 1e-4f))
+    {
+        // a night without a sun (zm_castle, zm_island): its lamps are weighed against the darkest scene it is exposed for
+        const float EvMin = At<float>(Img, Ssi + SsiEvCmp + 4);
+        if (EvMin > -8.0f && EvMin < 24.0f) Sky.SunBrightness = std::exp2(EvMin);
+        return false;
+    }
     for (int J = 0; J < 3; J++) Sky.Sun[J] = -Forward[J], Sky.SunColor[J] = Color[J] / Bright;
+    Sky.SunBrightness = Intensity * Bright;
     return true;
 }
 }

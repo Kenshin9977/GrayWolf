@@ -32,10 +32,16 @@ std::string AddMaterial(MapScene& Scene, const XMaterial_t& M)
     if (Scene.Materials.count(Name)) return Name;
     Material& Out = Scene.Materials[Name];
     Out.Name = Name;
+    Out.AssetName = M.AssetName;
     Out.Techset = M.TechsetName;
     Out.Constants = M.Constants;
+    Out.Paints = M.Paints;
     Out.SortKey = M.SortKey;
     Out.MultipliesTarget = M.MultipliesTarget;
+    Out.AlphaTested = M.AlphaTested;
+    Out.AddsTarget = M.AddsTarget;
+    Out.BlendsTarget = M.BlendsTarget;
+    Out.LiesOnOthers = M.LiesOnOthers;
     if (LayeredWorldMaterial(Name)) Out.Colors = VertexColors::LayerWeights;
     for (const XImage_t& I : M.Images)
     {
@@ -50,6 +56,24 @@ std::string AddMaterial(MapScene& Scene, const XMaterial_t& M)
         if (Out.ColorMap.empty() && I.SemanticHash == ColorMapSemantic && !I.ImageName.empty()) Out.ColorMap = I.ImageName;
     if (Out.ColorMap.empty() && !Out.Textures.empty()) Out.ColorMap = Out.Textures.front().Image;
     return Name;
+}
+
+size_t DropMaterials(MapScene& Scene, const std::set<std::string>& Names)
+{
+    size_t Faces = 0;
+    if (Names.empty()) return Faces;
+    const auto Drop = [&](Mesh& M) {
+        std::erase_if(M.Surfaces, [&](const Surface& S) {
+            const bool Gone = Names.count(S.Material) != 0;
+            if (Gone) Faces += S.Indices.size() / 3;
+            return Gone;
+        });
+        return M.Surfaces.empty();
+    };
+    for (Mesh& M : Scene.Objects) Drop(M);
+    std::erase_if(Scene.Models, [&](auto& M) { return Drop(M.second); });
+    for (const std::string& Name : Names) Scene.Materials.erase(Name);
+    return Faces;
 }
 
 bool AddModel(MapScene& Scene, const std::string& Name, const ExportWriters::LiveModel& M,
@@ -110,6 +134,22 @@ bool AddModel(MapScene& Scene, const std::string& Name, const ExportWriters::Liv
     if (Out.Surfaces.empty()) return false;
     Scene.Models[Name] = std::move(Out);
     return true;
+}
+
+size_t HideBones(ExportWriters::LiveModel& M, const std::set<uint32_t>& Bones)
+{
+    size_t Dropped = 0;
+    if (!M.Mesh || Bones.empty()) return Dropped;
+    for (WraithSubmesh& Sub : M.Mesh->Submeshes)
+    {
+        const auto Hidden = [&](uint32_t Vertex) {
+            if (Vertex >= Sub.Verticies.size()) return false;
+            const auto& Weights = Sub.Verticies[Vertex].Weights;
+            return std::any_of(Weights.begin(), Weights.end(), [&](const WraithVertexWeight& W) { return W.Weight > 0.0f && Bones.count(W.BoneIndex) != 0; });
+        };
+        Dropped += std::erase_if(Sub.Faces, [&](const WraithFace& F) { return Hidden(F.Index1) || Hidden(F.Index2) || Hidden(F.Index3); });
+    }
+    return Dropped;
 }
 
 void KeepTerrain(MapScene& Scene, std::map<std::string, uint64_t>& Models)
@@ -461,7 +501,8 @@ size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch
         auto Found = Names.find(MatAddress);
         if (Found == Names.end()) Found = Names.emplace(MatAddress, MaterialOf(MatAddress)).first;
         const uint8_t Page = L.Lightmap >= 0 ? ExportNaming::At<uint8_t>(Img, Sf + L.Lightmap) : L.NoLightmap;
-        const bool Primary = L.PrimaryLight < 0 || ExportNaming::At<uint8_t>(Img, Sf + L.PrimaryLight) != 0;
+        const uint8_t Light = L.PrimaryLight < 0 ? 1 : ExportNaming::At<uint8_t>(Img, Sf + L.PrimaryLight);
+        const bool Primary = L.OnlyPrimary ? Light == L.OnlyPrimary : Light != 0;
         const int Lightmap = Page == L.NoLightmap ? -1 : Page + (Primary ? 0 : Surface::NoPrimary);
         for (uint32_t T = 0; T < Tris; T++)
         {

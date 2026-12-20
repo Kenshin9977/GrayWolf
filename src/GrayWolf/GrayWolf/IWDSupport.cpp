@@ -52,6 +52,7 @@ bool IWDSupport::ParseIWD(const std::string& FilePath)
 
 std::unique_ptr<XImageDDS> IWDSupport::ReadImageFile(const CoDImage_t* Image)
 {
+    if (CoDAssets::GamePackageCache == nullptr) return nullptr;
     uint32_t ResultSize = 0;
     // Hash the name for the id
     auto ImageData = CoDAssets::GamePackageCache->ExtractPackageObject(CoDAssets::GamePackageCache->HashPackageID(Image->AssetName), ResultSize);

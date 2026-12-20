@@ -16,6 +16,8 @@
 #include "Games/Treyarch/TreyarchHashNames.h"
 #include "Games/Treyarch/TreyarchLevelNames.h"
 #include "Games/Treyarch/TreyarchMaps.h"
+#include "Games/Treyarch/TreyarchMaterialBooks.h"
+#include "Games/Treyarch/TreyarchMeshes.h"
 #include "MapLive.h"
 #include "Games/Treyarch/TreyarchPackages.h"
 #include "Games/Treyarch/TreyarchScriptBundles.h"
@@ -58,6 +60,12 @@ namespace
     using DiskGame::ExportOptions;
     using DiskGame::Kind;
     using DiskGame::Totals;
+
+    // where a run's fast files pulled from the packages are kept
+    std::string FastFileDir(const ExportOptions& Options)
+    {
+        return !Options.Cache.empty() ? Options.Cache : (fs::temp_directory_path() / "greyhound_t9ff").string();
+    }
 
     class ColdWarZone final : public ZonekitZone
     {
@@ -179,7 +187,16 @@ namespace
                     return Treyarch::ReadScriptBundle(Z, Treyarch::BundleLayout::ColdWar, Pos, Reads, Folder, Json);
                 });
             });
-            Exports(Kind::Map, [this](const Context& C, Totals& T) { ExportMap(C, T); });
+            Exports(Kind::Model, [this](const Context& C, Totals& T) {
+                LoadMeshesElsewhere(C, T, Kind::Model);
+                ExportLive(Kind::Model, ModelType(), C, T);
+                TellBooksUnread(T, Kind::Model);
+            });
+            Exports(Kind::Map, [this](const Context& C, Totals& T) {
+                LoadMeshesElsewhere(C, T, Kind::Map);
+                ExportMap(C, T);
+                TellBooksUnread(T, Kind::Map);
+            });
             // the images, pixels from the .xsub packages (the live LoadXImage): a map's textures
             Exports(Kind::Image, [this](const Context& C, Totals& T) { ExportImages(C, T); });
             // the sound_assets, Opus from the .xsub packages (the live ReadXSound)
@@ -309,6 +326,14 @@ namespace
             V.HashMask = HashMask;
             V.Key = IndexKey();
             Out.emplace_back(TreyarchAnimOwners::DocumentName, TreyarchAnimOwners::Text(TreyarchAnimOwners::Read(V, L)));
+        }
+
+        // the material headers the common zones' books filled, and those they did not
+        void Measures(DiskGame::Totals& T) const override
+        {
+            ZonekitZone::Measures(T);
+            if (CommonMaterials.Found() != 0) T.Counters["materials_from_common"] += CommonMaterials.Found();
+            if (CommonMaterials.Missing() != 0) T.Counters["materials_in_no_common_zone"] += CommonMaterials.Missing();
         }
 
     protected:
@@ -485,7 +510,14 @@ namespace
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
         // the entitylist as the map_ents text ("" without one), a brush entity naming its brush model ("*N")
         std::string EntityString();
-        // Each image of the zone with mip levels (a name-only header has none), named as the
+        // whether an image has pixels: mip levels, or none but a loaded one (the engine's 8x8 built-ins
+        // of core_bootstrap and core_common: $white_diffuse, $identitynormalmap); a name-only header has neither
+        bool HoldsPixels(int64_t Pos) const
+        {
+            return At<uint8_t>(Image(), Pos + offsetof(BOCWGfxImage, GfxMipMaps)) != 0 ||
+                   (At<uint32_t>(Image(), Pos + offsetof(BOCWGfxImage, LoadedMipSize)) != 0 && Off(PointerAt(Pos + offsetof(BOCWGfxImage, LoadedMipPtr))) >= 0);
+        }
+        // Each image of the zone with pixels (HoldsPixels), named as the
         // materials name it, decoded by the live reader; identical names written once
         // Without --install (no packages) an image whose pixels are all streamed (its loaded mip's
         // pointer, 0x28, lands in no block: every image of core_bootstrap (43) and mp_sm_central
@@ -496,7 +528,7 @@ namespace
             size_t NotInstalled = 0;
             for (const auto& I : Walk().Instances)
             {
-                if (!OwnerIs(I, "image") || At<uint8_t>(Image(), I.Pos + offsetof(BOCWGfxImage, GfxMipMaps)) == 0) continue;
+                if (!OwnerIs(I, "image") || !HoldsPixels(I.Pos)) continue;
                 if (ZonePackages() == nullptr && Off(PointerAt(I.Pos + offsetof(BOCWGfxImage, LoadedMipPtr))) < 0)
                 {
                     NotInstalled += C.Wants(Kind::Image, AssetName(Kind::Image, I.Pos)) ? 1 : 0;
@@ -646,7 +678,7 @@ namespace
         {
             ZonekitZone::DefinesAt(Out);
             for (const auto& I : Walk().Instances)
-                if (OwnerIs(I, "image") && At<uint8_t>(Image(), I.Pos + offsetof(BOCWGfxImage, GfxMipMaps)) != 0)
+                if (OwnerIs(I, "image") && HoldsPixels(I.Pos))
                     Out.push_back({ { Kind::Image, AssetName(Kind::Image, I.Pos) }, I.Pos });
             std::set<std::string> Seen;
             for (const auto& K : ReadCamos())   // no resume point (-1): a camo asked reads the zone whole
@@ -654,7 +686,7 @@ namespace
         }
         // (+sounds2: its sounds listed and weighed from their headers, TellSoundHeaders, in every
         // zone; its camos: ZonekitZone::IndexKey's)
-        std::string IndexKey() const override { return ZonekitZone::IndexKey() + "+images1+anims1+sounds2"; }
+        std::string IndexKey() const override { return ZonekitZone::IndexKey() + "+images2+anims1+sounds2"; }
 
         // The array an instance read inline (an ARRAY row the walk does not link): its read of
         // Count records of Size bytes, -1 when none
@@ -695,6 +727,112 @@ namespace
 
     private:
         bool SlotsRead = false;
+        Treyarch::MeshesElsewhere Meshes{ MeshPlaces() };   // the meshes other zones define (LoadMeshesElsewhere)
+        // the material headers other zones define, and the zones their books come from
+        Treyarch::MaterialsElsewhere CommonMaterials{ {}, [this] { return NextBook(); } };
+        std::optional<std::vector<std::string>> BookZones;
+        size_t BookAt = 0;
+        std::vector<std::string> BooksUnread;
+        std::optional<CoDAssets::Scoped<decltype(GameBlackOpsCW::MaterialsElsewhere)>> MaterialsServed;
+
+        // from the opening on, not only once another zone's meshes are loaded: a zone whose meshes are
+        // all its own has material headers too
+        void Fixups() override { Served(true); }
+        void Served(bool On) override
+        {
+            MaterialsServed.reset();
+            if (!On) return;
+            Meshes.Serve();
+            // a material header takes its images, technique set and constants from the zone defining it
+            MaterialsServed.emplace(GameBlackOpsCW::MaterialsElsewhere,
+                                    [this](uint64_t Hash, Treyarch::MaterialElsewhere& Out) { return CommonMaterials.Find(Hash, Out); });
+        }
+        void TellBooksUnread(Totals& T, Kind K)
+        {
+            for (const auto& Why : BooksUnread) T.Fail(Name(), K, "", Why);
+            BooksUnread.clear();
+        }
+        // The next common zone's material book, read when a header is in none of those before; null when
+        // there is none left. Each zone is read once per install and kept in BookDir.
+        std::shared_ptr<const Treyarch::MaterialBook> NextBook()
+        {
+            if (Options.ZoneAlone) return nullptr;
+            if (!BookZones) BookZones = CommonZones();
+            while (BookAt < BookZones->size())
+            {
+                const std::string& Ff = (*BookZones)[BookAt++];
+                const std::string Dir = !Options.Cache.empty() ? Options.Cache : (fs::temp_directory_path() / "greyhound_t9mat").string();
+                std::string Error;
+                if (auto Book = Treyarch::BookOf(GameBlackOpsCW::MaterialPlaces(), Ff, Dir, true, Error)) return Book;
+                BooksUnread.push_back("the materials of " + fs::path(Ff).stem().string() + " not read: " + Error);
+            }
+            return nullptr;
+        }
+        // xmodelmesh (f1beadf0, 0x40) and the mesh info it points to (f1beb750, 0x1d0 bytes): its vertex
+        // buffer at 0x20 (u32 size 0x28), its blend shapes' names at 0x1b8, {name, index} pairs at 0x1c0
+        // and {offset, count} at 0x1c8, u32 0x1ac + u32 0x1b0 of each
+        static Treyarch::MeshLayout MeshPlaces()
+        {
+            Treyarch::MeshLayout L;
+            L.ModelLods = offsetof(BOCWXModel, ModelLodPtrs), L.ModelLodCount = offsetof(BOCWXModel, NumLods);
+            L.LodSize = sizeof(BOCWXModelLod), L.Surfaces = offsetof(BOCWXModelLod, XSurfacePtr), L.SurfaceCount = offsetof(BOCWXModelLod, NumSurfs);
+            L.SurfaceSize = sizeof(BOCWXModelSurface), L.Info = offsetof(BOCWXModelLod, XModelMeshPtr);
+            L.InfoSize = 0x1d0, L.Buffer = 0x20, L.BufferSize = 0x28;
+            L.ShapeCount = 0x1ac, L.ShapeCount2 = 0x1b0, L.Shapes = 0x1c0, L.ShapeData = 0x1c8, L.ShapeNames = 0x1b8;
+            return L;
+        }
+        // the zones that define the meshes and the materials the headers name, core_common first (all but 3 of the 118
+        // checked over 8 zones), then the zone a ww_ one goes with (ww_zm_silver: zm_silver), then the
+        // mode's common zone, then core_bootstrap
+        std::vector<std::string> CommonZones() const
+        {
+            const std::string S = ExportNaming::Lower(fs::path(FastFilePath()).stem().string());
+            std::vector<std::string> Names = { "core_common" };
+            if (S.rfind("ww_", 0) == 0 && S != "ww_core_common") Names.push_back(S.substr(3));
+            for (const std::string Mode : { "zm_", "mp_", "wz_", "cp_" })
+                if (S.rfind(Mode, 0) == 0 || S.find("_" + Mode) != std::string::npos) Names.push_back(Mode + "common");
+            Names.emplace_back("core_bootstrap");
+            std::vector<std::string> Out;
+            for (const std::string& N : Names)
+                if (N != S)
+                    if (std::string Ff = TreyarchPackages::CommonZoneFile(FastFilePath(), N, ZonePackages(), FastFileDir(Options)); !Ff.empty())
+                        Out.push_back(std::move(Ff));
+            return Out;
+        }
+        // The meshes the models to export name and another zone defines, as Black Ops 4's
+        // (TreyarchMeshes.h): 217 models over 12 zones. A model left without fails
+        // (GameBlackOpsCW::LoadXModel). The models wanted; all of them for a map, or when bodies are
+        // joined with their heads.
+        void LoadMeshesElsewhere(const Context& C, Totals& T, Kind K)
+        {
+            if (ZonePackages() == nullptr || Options.ZoneAlone) return;
+            const bool Every = K == Kind::Map || DiskGame::CharacterHeads.Of(C.Settings) != "off";
+            Treyarch::MeshesElsewhere::User U;
+            U.Image = Image(), U.Origin = Live().Origin();
+            U.Profile = Profile(), U.DerefAssetPointers = DerefAssetPointers();
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, ModelType()) && (Every || C.Wants(Kind::Model, AssetName(Kind::Model, I.Pos)))) U.Models.push_back(I.Pos);
+            U.CommonZones = [this] { return CommonZones(); };
+            U.StringTable = [this](ByteView Zone) { return ZoneStrings(Zone); };
+            // the blend shapes' names, after this zone's own strings
+            U.Intern = [this](std::string Text) {
+                Slots.push_back(std::move(Text));
+                return (uint32_t)(Slots.size() - 1);
+            };
+            U.Poke = [this](uint64_t Field, uint64_t Address) { Live().Poke(Field, Address); };
+            U.ServeAgain = [this] { Served(true); };
+            U.Fail = [&](const std::string& Zone, const std::string& Why) { T.Fail(Name(), K, "", "the models' meshes in " + Zone + " not read: " + Why); };
+            const auto [Asked, Missing] = Meshes.Load(U);
+            if (Asked != 0) Counter("model_meshes_elsewhere") += Asked;
+            if (Missing != 0) Counter("model_meshes_in_no_common_zone") += Missing;
+        }
+
+        // A reference to an asset pointer names the pointer, which the game reads. It changes no name yet:
+        // core_common's 1 301 references to a cell of another model's material list still give the pointer as a
+        // name (34 materials, xmaterial_1000...); the walker does not seem to mark that list's as an asset's.
+        // Every other reference names the asset list's, the same either way (431 881 of core_common's: measured)
+        bool DerefAssetPointers() const override { return true; }
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
 
         // the string cipher's table, in the t9 profile's folder, read once (StringCipher.h)
         bool CipherTable(std::string& Error) const
@@ -1059,6 +1197,9 @@ namespace
         const auto MaterialOf = [&](uint64_t Address) {
             return Off(Address) < 0 ? std::string() : Maps::AddMaterial(Scene, GameBlackOpsCW::ReadXMaterial(Address));
         };
+        const auto Undrawn = Treyarch::UndrawnSurfaces(L, [&](uint64_t Address) { return Off(Address) < 0 || MaterialDrawn(GameBlackOpsCW::ReadXMaterial(Address)); });
+        if (!Undrawn.empty()) Counter("map_surfaces_undrawn") += Undrawn.size();
+        L.Skip = &Undrawn;
         if (const size_t Bad = Maps::AddWorld(Scene, L, Treyarch::WorldVertices(Img, Positions, Data, VertexCount), MaterialOf))
             Counter("map_triangles_unread") += Bad;
 
@@ -1122,10 +1263,14 @@ namespace
         // ComPrimaryLight (0x2b0): type 64, origin 104, direction 116, colour 200, cosHalfFov 220, fov_feather
         // 224, radius 232 (228 is 0.9 or 1 on mp_sm_central, 232 its spots' 310 to 2560)
         if (const int64_t Com = Root("com_map"); Com >= 0)
-            Treyarch::Lights(Img, Off(PointerAt(Com + ComLights)), At<uint32_t>(Img, Com + ComLightCount), { LightSize, 200, 116, 220, 232, 104, 224 }, Scene);
+            Treyarch::Lights(Img, Off(PointerAt(Com + ComLights)), At<uint32_t>(Img, Com + ComLightCount), { .Size = LightSize, .Color = 200, .Dir = 116, .CosHalfFov = 220, .Radius = 232, .Origin = 104, .Feather = 224,
+                               .Unit = Maps::CandelaAtOneInch }, Scene);
+
+        Scene.Sky.SunBrightness = Treyarch::UsualSun;
 
         // ---- the entities as the map_ents text, a brush entity naming its brush model ("*N")
         Scene.MapEnts = EntityString();
+        if (const size_t Left = Treyarch::PlaceBrushModels(Scene)) Counter("map_brushmodels_unplaced") += Left;
         AddVehicleModels(Scene, Models);   // a vehicle kept as a script_model of its model
 
         // ---- the collision (ClipMap.h): the world's brushes and triangles, the brush models'
@@ -1295,10 +1440,6 @@ namespace
         }
 
     private:
-        static std::string FastFileDir(const ExportOptions& Options)
-        {
-            return !Options.Cache.empty() ? Options.Cache : (fs::temp_directory_path() / "greyhound_t9ff").string();
-        }
         static std::shared_ptr<CoDPackageCache> Packages(const ExportOptions& Options, std::string& Error)
         {
             auto P = Options.Install.empty() ? nullptr : TreyarchPackages::Open<XSUBCache>(Options.Install);

@@ -336,7 +336,7 @@ namespace
                 uint32_t Size = 0;
                 uint16_t W = 0, H = 0;
                 if (At<uint8_t>(Image(), Pos + ImageMipCount) == 0 || BestMip(Pos, Size, W, H) >= 0) return std::string();
-                return std::string(CoDAssets::GamePackageCache == nullptr ? "streamed: no --install" : "streamed: in no .xsub of the install");
+                return std::string(LacksPackages() ? StreamedNoInstall : "streamed: in no .xsub of the install");
             };
             L.OnePerName = true;
             ExportImageList(C, T, L);
@@ -471,7 +471,7 @@ namespace
                     if (CoDAssets::GamePackageCache == nullptr || !CoDAssets::GamePackageCache->Exists(Object))
                     {
                         Counter("sounds_streamed_not_installed")++;
-                        T.Lacks(Name(), Kind::Sound, Full, "streamed: in no .xsub of the install");
+                        T.Lacks(Name(), Kind::Sound, Full, LacksPackages() ? StreamedNoInstall : "streamed: in no .xsub of the install");
                         continue;
                     }
                     Kt.Seen++;

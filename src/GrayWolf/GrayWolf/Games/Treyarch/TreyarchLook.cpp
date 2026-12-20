@@ -5,41 +5,96 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <regex>
+#include <set>
 
 namespace TreyarchLook
 {
+std::string Uncommented(const std::string& T)
+{
+    std::string O;
+    O.reserve(T.size());
+    for (size_t I = 0; I < T.size();)
+    {
+        if (T.compare(I, 2, "/*") == 0)
+        {
+            const size_t E = T.find("*/", I + 2);
+            I = E == std::string::npos ? T.size() : E + 2;
+        }
+        else if (T.compare(I, 2, "//") == 0)
+        {
+            const size_t E = T.find('\n', I);
+            I = E == std::string::npos ? T.size() : E;
+        }
+        else
+            O += T[I++];
+    }
+    return O;
+}
+
+std::string StreamedRawfile(const uint8_t* Zone, size_t Size, const std::string& Want)
+{
+    const std::string Key = Want + '\0';
+    const uint8_t* const End = Zone + Size;
+    for (const uint8_t* At = Zone; Size >= 12 && (At = std::search(At, End, Key.begin(), Key.end())) != End; At++)
+    {
+        const size_t Name = (size_t)(At - Zone);
+        if (Name < 12) continue;
+        uint32_t Ptr = 0, Len = 0, Buf = 0;
+        std::memcpy(&Ptr, At - 12, 4), std::memcpy(&Len, At - 8, 4), std::memcpy(&Buf, At - 4, 4);
+        if (Ptr != 0xFFFFFFFFu || Buf != 0xFFFFFFFFu || Name + Key.size() + Len > Size) continue;
+        return std::string(reinterpret_cast<const char*>(At + Key.size()), Len);
+    }
+    return {};
+}
+
 namespace
 {
-    // the text without its /* */ and // comments
-    std::string Uncommented(const std::string& T)
-    {
-        std::string O;
-        O.reserve(T.size());
-        for (size_t I = 0; I < T.size();)
-        {
-            if (T.compare(I, 2, "/*") == 0)
-            {
-                const size_t E = T.find("*/", I + 2);
-                I = E == std::string::npos ? T.size() : E + 2;
-            }
-            else if (T.compare(I, 2, "//") == 0)
-            {
-                const size_t E = T.find('\n', I);
-                I = E == std::string::npos ? T.size() : E;
-            }
-            else
-                O += T[I++];
-        }
-        return O;
-    }
-
     std::string StemOf(const std::string& Name)
     {
         std::string S = Name.substr(Name.find_last_of("/\\") + 1);
         const size_t Dot = S.find('.');
         return Dot == std::string::npos ? S : S.substr(0, Dot);
+    }
+
+    std::string Lower(std::string S)
+    {
+        for (char& C : S) C = (char)std::tolower((unsigned char)C);
+        return S;
+    }
+
+    // the fog of one setVolFog call: Text holds the assignments it reads (the last of each name)
+    bool FogOf(const std::string& Text, Maps::Fog& Fog);
+
+    // the block a place of T is in: At the place after its '{', If whether an if, a loop or a switch
+    // encloses it (at any level)
+    void BlockOf(const std::string& T, size_t Place, size_t& At, bool& If)
+    {
+        static const std::regex Branch(R"(\b(?:if|while|for|switch)\s*$)");
+        At = std::string::npos, If = false;
+        int Depth = 0;
+        for (size_t I = Place; I-- > 0;)
+        {
+            if (T[I] == '}') Depth++;
+            else if (T[I] == '{' && Depth > 0) Depth--;
+            else if (T[I] == '{')
+            {
+                if (At == std::string::npos) At = I + 1;
+                size_t E = T.find_last_not_of(" \t\r\n", I ? I - 1 : 0);
+                if (E == std::string::npos || T[E] != ')') continue;
+                int Parens = 0;
+                do
+                {
+                    if (T[E] == ')') Parens++;
+                    else if (T[E] == '(') Parens--;
+                } while (Parens > 0 && E-- > 0);
+                if (Parens != 0) continue;
+                const size_t From = E > 16 ? E - 16 : 0;
+                if (std::regex_search(T.substr(From, E - From), Branch)) If = true;
+            }
+        }
     }
 }
 
@@ -51,11 +106,61 @@ bool ParseArtScript(const std::string& Text, Maps::Fog& Fog, std::string& Vision
     if (std::regex_search(T, M, Vis)) VisionName = M[1].str();
     const size_t Call = T.find("setVolFog");
     if (Call == std::string::npos) return false;
-    // the values assigned before the first call (the last assignment of each name)
+    return FogOf(T.substr(0, Call), Fog);   // the values assigned before the first call
+}
+
+std::string StandingVision(const std::string& ClientScript)
+{
+    const std::string T = Uncommented(ClientScript);
+    std::map<std::string, std::string> Names;   // level._visionset_map_poweron = "zombie_cosmodrome_powerON"
+    std::map<std::string, float> Priorities;
+    static const std::regex Name(R"re((level\.\w+)\s*=\s*"([^"]*)")re"), Number(R"((level\.\w+)\s*=\s*([0-9.]+)\s*;)");
+    for (auto It = std::sregex_iterator(T.begin(), T.end(), Name); It != std::sregex_iterator(); ++It)
+        Names[Lower((*It)[1].str())] = Lower((*It)[2].str());
+    for (auto It = std::sregex_iterator(T.begin(), T.end(), Number); It != std::sregex_iterator(); ++It)
+        Priorities[Lower((*It)[1].str())] = std::strtof((*It)[2].str().c_str(), nullptr);
+    const auto NameOf = [&](const std::string& A) {
+        if (A.size() > 1 && A.front() == '"') return Lower(A.substr(1, A.size() - 2));
+        const auto It = Names.find(Lower(A));
+        return It == Names.end() ? std::string() : It->second;
+    };
+    static const std::regex Remove(R"re(zombie_vision_set_remove\s*\(\s*("[^"]*"|[\w.]+))re");
+    static const std::regex Apply(R"re(zombie_vision_set_apply\s*\(\s*("[^"]*"|[\w.]+)\s*,\s*([\w.]+))re");
+    std::set<std::string> Removed;
+    for (auto It = std::sregex_iterator(T.begin(), T.end(), Remove); It != std::sregex_iterator(); ++It)
+        Removed.insert(NameOf((*It)[1].str()));
+    std::string Best;
+    float Top = 0;
+    for (auto It = std::sregex_iterator(T.begin(), T.end(), Apply); It != std::sregex_iterator(); ++It)
+    {
+        const std::string V = NameOf((*It)[1].str()), P = (*It)[2].str();
+        const auto Known = Priorities.find(Lower(P));
+        const float Priority = Known != Priorities.end() ? Known->second : std::strtof(P.c_str(), nullptr);
+        if (!V.empty() && !Removed.count(V) && Priority > Top) Top = Priority, Best = V;
+    }
+    return Best;
+}
+
+bool StandingFog(const std::string& ClientScript, Maps::Fog& Fog)
+{
+    const std::string T = Uncommented(ClientScript);
+    for (size_t Call = T.find("setVolFog"); Call != std::string::npos; Call = T.find("setVolFog", Call + 1))
+    {
+        size_t Block;
+        bool If;
+        BlockOf(T, Call, Block, If);
+        if (!If && Block != std::string::npos && FogOf(T.substr(Block, Call - Block), Fog)) return true;
+    }
+    return false;
+}
+
+namespace
+{
+bool FogOf(const std::string& Text, Maps::Fog& Fog)
+{
     std::map<std::string, float> V;
     static const std::regex Assign(R"(([A-Za-z_]\w*)\s*=\s*(-?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)\s*;)");
-    const std::string Head = T.substr(0, Call);
-    for (auto It = std::sregex_iterator(Head.begin(), Head.end(), Assign); It != std::sregex_iterator(); ++It)
+    for (auto It = std::sregex_iterator(Text.begin(), Text.end(), Assign); It != std::sregex_iterator(); ++It)
         V[(*It)[1].str()] = std::strtof((*It)[2].str().c_str(), nullptr);
     for (const char* K : { "start_dist", "half_dist", "half_height", "base_height", "fog_r", "fog_g", "fog_b" })
         if (!V.count(K)) return false;
@@ -77,6 +182,7 @@ bool ParseArtScript(const std::string& Text, Maps::Fog& Fog, std::string& Vision
         Fog.SunCos[0] = std::cos(V["sun_start_ang"] * Radian), Fog.SunCos[1] = std::cos(V["sun_stop_ang"] * Radian);
     }
     return Fog.Set;
+}
 }
 
 Tweaks ParseTweaks(const std::string& Text)
@@ -328,7 +434,17 @@ Tweaks Read(Maps::MapScene& Scene, const std::function<std::string(const std::st
     if (Art.empty()) Art = Rawfile("maps/mp/createart/" + Map + "_art.gsc");   // a multiplayer map's
     if (!Art.empty()) ParseArtScript(Art, Scene.Fog, VisionName), Set = ParseTweaks(Art);
     if (VisionName.empty()) VisionName = Map;
-    std::string Vis = Rawfile("vision/" + VisionName + ".vision");
+    std::string Vis;
+    // the client script takes another vision set up and keeps it (zombie_cosmodrome's once its power
+    // is on, zombie_coast's from the spawn on): that one, and the fog its _fx script leaves
+    if (const std::string Standing = StandingVision(Rawfile("clientscripts/" + Map + ".csc")); !Standing.empty() && Standing != Lower(VisionName))
+        if (!(Vis = Rawfile("vision/" + Standing + ".vision")).empty())
+        {
+            VisionName = Standing;
+            Maps::Fog Fog;
+            if (StandingFog(Rawfile("clientscripts/" + Map + "_fx.csc"), Fog)) Scene.Fog = Fog;
+        }
+    if (Vis.empty()) Vis = Rawfile("vision/" + VisionName + ".vision");
     // a vision set no zone holds: the game loads vision/default.vision in its place (FUN_00794af0:
     // "couldn't open '%s'", then "default"; mp_cairo names mp_havana, mp_stadium mp_munich2)
     if (Vis.empty() && !(Vis = Rawfile("vision/default.vision")).empty()) VisionName = "default";

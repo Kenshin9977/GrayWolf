@@ -28,8 +28,8 @@ namespace Bo3BakedLight
                                            std::shared_ptr<XPAKCache> Packages, const std::string& ZoneStem,
                                            const std::string& MapEnts);
 
-    // The level's sun as its first lighting volume holds it (the SSI the map runs, the runtime
+    // The level's sun as its first lighting volume holds it for a lighting state (the SSI the map runs, the runtime
     // override when it has one): Sky.Sun (toward the sun) and Sky.SunColor (linear, its hue).
     // False, Sky untouched, when the world has no volume or its sun is off (no intensity).
-    bool Sun(ByteView Img, int64_t World, const std::function<int64_t(uint64_t)>& Off, Maps::Sky& Sky);
+    bool Sun(ByteView Img, int64_t World, const std::function<int64_t(uint64_t)>& Off, int State, Maps::Sky& Sky);
 }

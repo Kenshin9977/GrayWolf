@@ -76,7 +76,10 @@ const XMaterial_t GameBlackOps3::ReadXMaterial(uint64_t MaterialPointer)
     auto MaterialData = CoDAssets::GameInstance->Read<BO3XMaterial>(MaterialPointer);
 
     XMaterial_t Result(MaterialData.ImageCount);
-    Result.MaterialName = FileSystems::GetFileNameWithoutExtension(CoDAssets::GameInstance->ReadNullTerminatedString(MaterialData.NamePtr));
+    Result.AssetName = CoDAssets::GameInstance->ReadNullTerminatedString(MaterialData.NamePtr);
+    Result.MaterialName = FileSystems::GetFileNameWithoutExtension(Result.AssetName);
+    // gameFlags (8): shadow casters, caulk, invisible*, the foliage's *_gobo, the materials whose draw region (0x273) is 0x11
+    Result.NoDraw = GameReaders::NoDrawGameFlags(CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + 8));
 
     // The technique set's name (+0x278 -> its name pointer) and each technique's static pixel
     // cbuffer (constantBufferInfo[12] at +0x30, 0x30 apart, psStatic[0] at +0x20 -> init data
@@ -133,7 +136,7 @@ std::unique_ptr<XImageDDS> GameBlackOps3::LoadXImage(const XImage_t& Image)
     }
 
     return GameReaders::DecodeTreyarchImage(ImageInfo, LargestWidth != 0 && LargestHash != 0, LargestWidth, LargestHeight, Image.ImageUsage,
-                                            [&](uint32_t& ResultSize) { return CoDAssets::GamePackageCache->ExtractPackageObject(LargestHash, LargestSize, ResultSize); });
+                                            [&](uint32_t& ResultSize) { return CoDAssets::ReadPackages(LargestHash, ResultSize, (int32_t)LargestSize); });
 }
 
 void GameBlackOps3::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel)

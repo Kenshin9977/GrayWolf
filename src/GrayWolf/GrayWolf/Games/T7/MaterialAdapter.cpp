@@ -55,12 +55,33 @@ namespace
     // What the forward shader writes as alpha (the 17 *transparent* technique sets of zm_island read):
     // the reveal ones (a "reveal" recipe) saturate((revealMap - lo) / (hi - lo)), lo and hi from the
     // vertex alpha (1 here: fully revealed), the soft edge and the ramp, the colour map's alpha unused;
+    // a decal's gbuffer shader (the table's blend, vertex_alpha) the same curve by the vertex alpha, or the
+    // colour map's alpha times it, blended over the surface it lies on;
+    // the alpha tested, vegetation, flag and backlit sets drop a texel under 0.5 (blend=cutout);
     // lit_*transparent* without reveal colorMap.a times the vertex alpha. Emissive and water ones add
     // to or override the alpha: left as they were.
+    // Glass (the "glass" recipe: no gbuffer technique) is drawn over what lies behind it, by the colour map's
+    // alpha, or as a film of one opacity, 0.08 + 0.92 tintAmount, that reads no colour map.
     void DescribeAlpha(const Materials::Source& M, Materials::Description& D)
     {
+        if (const Materials::Recipe* G = RecipeWith(M, "glass"))
+        {
+            D.Alpha = Materials::AlphaMode::Blend;
+            const size_t Technique = (size_t)std::stoul(G->at("glass_technique"));
+            if (G->count("glass_tint") && Technique < M.Constants.size() && !M.Constants[Technique].empty())
+                D.OpacityValue = std::clamp(0.08f + (0.92f * Materials::RecipeFloat(*G, "glass_tint", M.Constants[Technique], 0, 0.0f)), 0.0f, 1.0f);
+            return;
+        }
         const std::string T = TechsetName(M);
-        if (T.find("transparent") == std::string::npos || T.find("emissive") != std::string::npos || T.find("water") != std::string::npos) return;
+        const Materials::Recipe* Row = M.Techset.empty() ? nullptr : Materials::ShadingRecipe("t7", T);
+        const bool Decal = Row != nullptr && Row->count("blend") != 0;
+        if (Decal && !Row->count("reveal_technique"))
+        {
+            TreyarchMaterials::DescribeState(*Row, D);
+            return;
+        }
+        if (!Decal && T.find("transparent") == std::string::npos) return;
+        if (T.find("emissive") != std::string::npos || T.find("water") != std::string::npos) return;
         if (T.find("reveal") == std::string::npos)
         {
             D.Alpha = Materials::AlphaMode::Blend;
@@ -79,6 +100,7 @@ namespace
         D.AlphaMap.Image = { Reveal->Path, (int)std::string("rgba").find(R->count("reveal_channel") ? R->at("reveal_channel")[0] : 'r'), false };
         D.AlphaMap.Low = Saturate(1.0f - X - Soft * std::pow(X, Ramp));
         D.AlphaMap.High = Saturate(1.0f - X + Soft * std::pow(1.0f - X, Ramp));
+        if (Decal) D.AlphaMap.Fades = true, D.AlphaMap.Soft = Soft, D.AlphaMap.Ramp = Ramp;
         D.AlphaMap.UVScale[0] = Materials::RecipeFloat(*R, "reveal_scale", Cb, 0, 1.0f);
         D.AlphaMap.UVScale[1] = Materials::RecipeFloat(*R, "reveal_scale", Cb, 1, 1.0f);
         D.Alpha = Materials::AlphaMode::Blend;
@@ -115,13 +137,19 @@ namespace
 
     // The emission's colour (lit_emissive*, eye_dni, decal_emissive: the "emissive" recipe):
     // emissiveMap.rgb * emissiveTint1, a white emissive map ($white_diffuse) glowing in that colour.
+    // The transparent ones (the table's emissive_covers): the emission is times the map's alpha and
+    // hdrScale, and they write the opacity as the base's plus the luminance of the emission over
+    // max(hdrScale, 1). hdrScale above 1 is left out (no exposure here): below, it dims, 0 is none.
     void DescribeEmissive(const Materials::Source& M, Materials::Description& D)
     {
         const Materials::Recipe* R = RecipeWith(M, "emissive");
         if (R == nullptr || D.Emissive.Empty()) return;
         const size_t Technique = (size_t)std::stoul(R->at("emissive_technique"));
         if (Technique >= M.Constants.size() || M.Constants[Technique].empty()) return;
-        for (int c = 0; c < 3; c++) D.EmissiveColor[c] = Materials::RecipeFloat(*R, "emissive_color", M.Constants[Technique], c, 1.0f);
+        const float Scale = std::clamp(Materials::RecipeFloat(*R, "emissive_scale", M.Constants[Technique], 0, 1.0f), 0.0f, 1.0f);
+        for (int c = 0; c < 3; c++) D.EmissiveColor[c] = Scale * Materials::RecipeFloat(*R, "emissive_color", M.Constants[Technique], c, 1.0f);
+        if (R->count("emissive_covers")) D.EmissiveCovers = true, D.Alpha = Materials::AlphaMode::Blend;
+        if (Scale == 0.0f) D.Emissive = {}, D.EmissiveCovers = false;
     }
 
     // The gloss map's range and the specular tint (the "surface" recipe: glossRange, specColorTint
@@ -132,6 +160,8 @@ namespace
     // their specColorTint as the sRGB of these.
     void DescribeSurface(const Materials::Source& M, Materials::Description& D)
     {
+        // an oil stain's gbuffer shader writes no diffuse, its one map as the specular colour: a metal of that colour
+        if (TechsetName(M).find("lit_decal_metallic_fullspec") != std::string::npos) D.MetalnessValue = 1.0f;
         const Materials::Recipe* R = RecipeWith(M, "surface");
         if (R == nullptr) return;
         const size_t Technique = (size_t)std::stoul(R->at("surface_technique"));
@@ -184,6 +214,14 @@ namespace
         D.Alpha = Materials::AlphaMode::Opaque;
     }
 
+    bool DescribeWater(const Materials::Source& M, Materials::Description& D)
+    {
+        const Materials::Recipe* R = RecipeWith(M, "water");
+        if (R == nullptr) return false;
+        const size_t Technique = (size_t)std::stoul(R->at("water_technique"));
+        return Technique < M.Constants.size() && TreyarchMaterials::DescribeWater(*R, M.Constants[Technique], M, D);
+    }
+
     class T7Materials final : public Materials::SemanticAdapter
     {
     public:
@@ -191,6 +229,7 @@ namespace
     protected:
         void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
+            if (DescribeWater(M, D)) return;
             DescribeAlpha(M, D);
             DescribeSurface(M, D);
             if (M.BySemantic(ColorMapDetail2) && M.BySemantic(MixMap)) DescribeLayers(M, D);

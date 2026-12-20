@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "Games/Treyarch/TreyarchMaterialBooks.h"
 #include "VirtualGameSession.h"
 #include "ZoneTableWalker.h"
 
@@ -83,7 +84,7 @@ namespace Bo4DiskExport
     VirtualGameSession::Handlers LiveHandlers();
     void ServeZone(ByteView Zone, const ZoneAssets& Assets);
     void EndServe();
-    // Strings of another zone than the one served (Bo4Meshes), for an index with this bit set; until EndServe
+    // Strings of another zone than the one served (Treyarch::MeshesElsewhere's), for an index with this bit set; until EndServe
     constexpr uint32_t BesideString = 0x80000000u;
     void ServeBesideStrings(const std::vector<std::string>* Strings);
     // ServeZone for as long as it lives, EndServe when it ends (an exception's unwinding too)
@@ -134,20 +135,11 @@ namespace Bo4DiskExport
     struct MaterialImage { uint64_t Material = 0; uint32_t Slot = 0, Semantic = 0; uint64_t Image = 0; };
     std::vector<MaterialImage> MaterialImages(ByteView Zone, const ZoneAssets& Assets);
 
-    // A zone's materials: name hash -> its images (image name hash, semantic hash) in slot order,
-    // its technique set's name hash and its constant blob (what the material adapter reads).
-    struct BookMaterial
-    {
-        std::vector<std::pair<uint64_t, uint32_t>> Images;
-        uint64_t Techset = 0;
-        std::vector<uint8_t> Constants;
-    };
-    using MaterialBook = std::unordered_map<uint64_t, BookMaterial>;
     // What a level's name-only material headers stand for: the game loads core_common and the
     // mode's common zone (zm_common...) first, which define them. Their books, read once from
     // each zone (beside Zone, else from Packages into FfCache), kept in BookDir.
-    std::vector<std::shared_ptr<const MaterialBook>> CommonMaterials(const std::string& Zone, CoDPackageCache* Packages,
-                                                                     const std::string& FfCache, const std::string& BookDir);
+    std::vector<std::shared_ptr<const Treyarch::MaterialBook>> CommonMaterials(const std::string& Zone, CoDPackageCache* Packages,
+                                                                               const std::string& FfCache, const std::string& BookDir);
 
     // The zones holding what a level's headers name, as the game loads them (those of CommonMaterials,
     // the mode's first, then core_bootstrap): each one's fast file, beside Zone, else from Packages into FfCache.

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace Maps
 {
@@ -27,6 +28,9 @@ namespace Maps
         // Z, (x, y) / (|D| + |0.919831 z + 0.080169 |D||) * 0.5 + 0.5, the rim 5 degrees below the
         // horizon (mirrored under it)
         Dome,
+        // a 2D image of every direction (Black Ops III's sky_latlong_hdr): u = 0.5 - azimuth / 2pi,
+        // v = the angle from straight up / pi, Blender's own equirectangular
+        LatLong,
     };
 
     // What a texel's RGB holds
@@ -35,6 +39,7 @@ namespace Maps
         Auto,           // a float format's linear values; 8 bits: sRGB (what Blender made of it before)
         Squared,        // 8 bits squared (Black Ops II's skycubemaphdr without its HDR flag)
         OverAlpha,      // rgb / (a + 1e-6) (Black Ops II's skycubemaphdr with it)
+        Stored,         // 8 bits as they are (CubePanoramaPng)
     };
 
     struct SkyLook
@@ -53,7 +58,7 @@ namespace Maps
     {
         bool Seen = false;            // its pixels were read (as a sink wrote them, or a DDS file)
         bool Written = false;
-        bool Fits = false;            // the image is what the mapping reads (a cube for Cube, 2D for Dome)
+        bool Fits = false;            // the image is what the mapping reads (a cube for Cube, 2D for the others)
         bool Hdr = false;             // the texels are floats, or OverAlpha
         uint32_t Size = 0, Width = 0; // the image's (a face's) width, the panorama's (its height half)
         std::string Format;           // the image's DXGI format, as a number
@@ -84,6 +89,21 @@ namespace Maps
 
     // The panorama of a sky image (its DDS bytes) written to Out
     SkyPanorama WriteSkyPanorama(const void* Dds, size_t Size, const std::string& Out, const SkyLook& Look);
+
+    // A cube image (its DDS bytes), its mip Mip (or its last), as a panorama of its 8-bit texels as
+    // stored, PNG bytes (a water's reflection: MaterialDescription.h's WaterSurface::Environment).
+    // With Most, a cube holding rgb / (a + 1e-6) (Black Ops II's probes): the square root of those
+    // over their highest, which goes to Most (64 at most, a choice: the sun's few texels cut)
+    // Up gets the texel straight up (four floats, as stored).
+    bool CubePanoramaPng(const void* Dds, size_t Size, uint32_t Mip, std::vector<uint8_t>& Png, float* Most = nullptr, float* Up = nullptr);
+
+    // A 2D image's first level (its DDS bytes) as stored, from 0 to 1, four floats a texel
+    bool StoredTexels(const void* Dds, size_t Size, uint32_t& W, uint32_t& H, std::vector<float>& Rgba);
+    // Three bytes a texel as PNG bytes
+    bool RgbPng(const std::vector<uint8_t>& Rgb, uint32_t W, uint32_t H, std::vector<uint8_t>& Png);
+
+    // The panorama at Out from a cube its reader holds (its DDS bytes), unless made this run already
+    SkyPanorama SkyFromCube(const void* Dds, size_t Size, const std::string& Out, const SkyLook& Look);
 
     // When an image sink writes ImageFile (the sky image, any format), its panorama goes to Out
     void WatchSky(const std::string& ImageFile, const std::string& Out, const SkyLook& Look);

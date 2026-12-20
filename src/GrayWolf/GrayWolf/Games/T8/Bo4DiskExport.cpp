@@ -741,135 +741,29 @@ namespace
         return Out;
     }
 
-    // a common zone's fast file: beside Zone, else from the packages; "" when neither has it
-    std::string CommonZoneFile(const std::string& Zone, const std::string& Name, CoDPackageCache* Packages, const std::string& FfCache)
+    // the material struct (0x138): technique set 0x30, image records 0x38 (0x20 each) counted at 0x130,
+    // constants 0x120 (size) and 0x128; an image's name hash at 0x20
+    Treyarch::MaterialLayout MaterialPlaces()
     {
-        std::error_code Ec;
-        std::string Error;
-        std::string Ff = (fs::path(Zone).parent_path() / (Name + ".ff")).string();
-        if (fs::exists(Ff, Ec)) return Ff;
-        const auto Pulled = Packages ? TreyarchPackages::ExtractFastFiles(Packages, Name + ".ff", FfCache, Error) : std::vector<std::string>();
-        return Pulled.empty() ? std::string() : Pulled.front();
-    }
-
-    // the zone's full materials; the first occurrence of a name gives its images
-    MaterialBook BookOf(ByteView Zone, const ZoneAssets& Assets)
-    {
-        MaterialBook Book;
-        std::vector<std::pair<uint64_t, uint32_t>>* Open = nullptr;
-        for (const auto& M : MaterialImages(Zone, Assets))
-        {
-            if (M.Slot == 0)
-            {
-                const auto [It, New] = Book.try_emplace(M.Material);
-                Open = New ? &It->second.Images : nullptr;
-            }
-            if (Open != nullptr && M.Image != 0) Open->emplace_back(M.Image, M.Semantic);
-        }
-        for (auto It = Book.begin(); It != Book.end();) It = It->second.Images.empty() ? Book.erase(It) : std::next(It);
-        // the technique set (+0x30, its name hash at 0) and the constant blob (+0x120 size, +0x128 bytes)
-        std::unordered_map<int64_t, int64_t> Link(Assets.Links.begin(), Assets.Links.end());
-        for (const auto& [Hash, Pos] : Assets.Materials)
-        {
-            const auto Entry = Book.find(Hash);
-            if (Entry == Book.end() || Entry->second.Techset != 0) continue;
-            if (const auto Ts = Link.find(Pos + 0x30); Ts != Link.end()) Entry->second.Techset = At<uint64_t>(Zone, Ts->second) & 0xFFFFFFFFFFFFFFFull;
-            const uint64_t Size = At<uint64_t>(Zone, Pos + 0x120);
-            const auto Data = Link.find(Pos + 0x128);
-            if (Data != Link.end() && Size > 0 && Size <= 0x4000 && Data->second + static_cast<int64_t>(Size) <= static_cast<int64_t>(Zone.size()))
-                Entry->second.Constants.assign(Zone.begin() + Data->second, Zone.begin() + Data->second + static_cast<int64_t>(Size));
-        }
-        return Book;
-    }
-
-    bool LoadBook(const std::string& Path, MaterialBook& Book)
-    {
-        std::ifstream In(Path, std::ios::binary);
-        uint64_t Count = 0;
-        if (!In.read(reinterpret_cast<char*>(&Count), 8)) return false;
-        for (uint64_t K = 0; K < Count; K++)
-        {
-            uint64_t Hash = 0;
-            uint32_t N = 0;
-            if (!In.read(reinterpret_cast<char*>(&Hash), 8) || !In.read(reinterpret_cast<char*>(&N), 4)) return false;
-            auto& M = Book[Hash];
-            M.Images.resize(N);
-            for (auto& [Image, Semantic] : M.Images)
-                if (!In.read(reinterpret_cast<char*>(&Image), 8) || !In.read(reinterpret_cast<char*>(&Semantic), 4)) return false;
-            uint32_t Bytes = 0;
-            if (!In.read(reinterpret_cast<char*>(&M.Techset), 8) || !In.read(reinterpret_cast<char*>(&Bytes), 4) || Bytes > 0x4000) return false;
-            M.Constants.resize(Bytes);
-            if (Bytes && !In.read(reinterpret_cast<char*>(M.Constants.data()), Bytes)) return false;
-        }
-        return true;
-    }
-
-    void SaveBook(const std::string& Path, const MaterialBook& Book)
-    {
-        const std::string Temp = Path + ".tmp";
-        {
-            std::ofstream Out(Temp, std::ios::binary | std::ios::trunc);
-            const uint64_t Count = Book.size();
-            Out.write(reinterpret_cast<const char*>(&Count), 8);
-            for (const auto& [Hash, M] : Book)
-            {
-                const uint32_t N = static_cast<uint32_t>(M.Images.size());
-                Out.write(reinterpret_cast<const char*>(&Hash), 8);
-                Out.write(reinterpret_cast<const char*>(&N), 4);
-                for (const auto& [Image, Semantic] : M.Images)
-                {
-                    Out.write(reinterpret_cast<const char*>(&Image), 8);
-                    Out.write(reinterpret_cast<const char*>(&Semantic), 4);
-                }
-                const uint32_t Bytes = static_cast<uint32_t>(M.Constants.size());
-                Out.write(reinterpret_cast<const char*>(&M.Techset), 8);
-                Out.write(reinterpret_cast<const char*>(&Bytes), 4);
-                if (Bytes) Out.write(reinterpret_cast<const char*>(M.Constants.data()), Bytes);
-            }
-            if (!Out) return;
-        }
-        std::error_code Ec;
-        fs::rename(Temp, Path, Ec);
+        Treyarch::MaterialLayout L;
+        L.Profile = "bo4", L.DerefAssetPointers = true;
+        L.Techset = 0x30, L.Images = 0x38, L.ImageCount = 0x130, L.GameFlags = GameBlackOps4::GameFlags;
+        L.ConstantsSize = 0x120, L.Constants = 0x128;
+        L.ImageStride = 0x20, L.ImageHash = 0x20;
+        return L;
     }
 }
 
-std::vector<std::shared_ptr<const MaterialBook>> CommonMaterials(const std::string& Zone, CoDPackageCache* Packages,
-                                                                 const std::string& FfCache, const std::string& BookDir)
+std::vector<std::shared_ptr<const Treyarch::MaterialBook>> CommonMaterials(const std::string& Zone, CoDPackageCache* Packages,
+                                                                           const std::string& FfCache, const std::string& BookDir)
 {
-    static std::mutex Lock;
-    static std::map<std::string, std::shared_ptr<const MaterialBook>> Kept;   // by book file
-    std::vector<std::shared_ptr<const MaterialBook>> Out;
+    std::vector<std::shared_ptr<const Treyarch::MaterialBook>> Out;
     std::string Error;
-    const ExportWriters::LoadedProfile* Profile = ExportWriters::ZoneProfile("bo4", Error);
-    if (Profile == nullptr) return Out;
-    const std::string Key = ProfileKey(*Profile);
-    std::error_code Ec;
-    fs::create_directories(BookDir, Ec);
     for (const std::string& Name : CommonZonesOf(Zone))
     {
-        const std::string Ff = CommonZoneFile(Zone, Name, Packages, FfCache);
+        const std::string Ff = TreyarchPackages::CommonZoneFile(Zone, Name, Packages, FfCache);
         if (Ff.empty()) continue;
-        const fs::path Fd = fs::path(Ff).replace_extension(".fd");
-        const uint64_t Sizes = fs::file_size(Ff, Ec) * 31 + (fs::exists(Fd, Ec) ? fs::file_size(Fd, Ec) : 0);
-        const std::string File = (fs::path(BookDir) / (Name + "_" + Key + "_" + std::to_string(Sizes) + ".v2.book")).string();
-        std::lock_guard<std::mutex> Guard(Lock);
-        if (const auto It = Kept.find(File); It != Kept.end())
-        {
-            Out.push_back(It->second);
-            continue;
-        }
-        auto Book = std::make_shared<MaterialBook>();
-        if (!LoadBook(File, *Book))
-        {
-            Book->clear();
-            ZoneBytes Bytes;
-            ZoneAssets Assets;
-            if (!LoadZone(Ff, Bytes, Error) || !ReadZone(Bytes, "bo4", Assets, Error)) continue;
-            *Book = BookOf(Bytes, Assets);
-            SaveBook(File, *Book);
-        }
-        Kept[File] = Book;
-        Out.push_back(std::move(Book));
+        if (auto Book = Treyarch::BookOf(MaterialPlaces(), Ff, BookDir, false, Error)) Out.push_back(std::move(Book));
     }
     return Out;
 }
@@ -881,7 +775,7 @@ std::vector<std::string> CommonZoneFiles(const std::string& Zone, CoDPackageCach
     if (Lower(fs::path(Zone).stem().string()) != "core_bootstrap") Names.emplace_back("core_bootstrap");
     std::vector<std::string> Out;
     for (const std::string& Name : Names)
-        if (std::string Ff = CommonZoneFile(Zone, Name, Packages, FfCache); !Ff.empty()) Out.push_back(std::move(Ff));
+        if (std::string Ff = TreyarchPackages::CommonZoneFile(Zone, Name, Packages, FfCache); !Ff.empty()) Out.push_back(std::move(Ff));
     return Out;
 }
 

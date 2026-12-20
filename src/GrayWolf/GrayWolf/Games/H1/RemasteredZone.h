@@ -40,6 +40,7 @@ public:
         const char* Profile = "";                      // its zonekit profile
         const char* Live = "";                         // its live readers' engine (LiveGames)
         LodLayout Lods;                                // XModel's LOD records, its LOD count byte at Lods.LodCount
+        bool MeshesElsewhere = false;                  // a LOD's xmodelsurfs other zones hold loaded from there (the index lists them)
         // a composite XModel (a weapon's view and world models): its part count (u8) and its list of
         // part model pointers; -1: not read
         int64_t CompositeCount = -1, CompositeList = 0;
@@ -56,8 +57,8 @@ public:
         MapLayout Level;
         // its live material reader's lookup of the images a name-only header's material has elsewhere
         GameReaders::ImagesElsewhereFn& (*ImagesElsewhere)() = nullptr;
-        // and of its techset's name and sort key (the books' layout reading them); null: none
-        using DetailsElsewhereFn = std::function<bool(const std::string&, std::string&, int&)>;
+        // and of its techset's name, sort key and state (the books' layout reading them); null: none
+        using DetailsElsewhereFn = std::function<bool(const std::string&, std::string&, int&, uint8_t&)>;
         DetailsElsewhereFn& (*DetailsElsewhere)() = nullptr;
     };
 
@@ -93,8 +94,14 @@ protected:
     void Served(bool On) override;
     void DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const override;
     void Weigh(DiskGame::Kind K, int64_t Pos, DiskGame::Weight& W) const override;
+    void Parts(std::vector<std::pair<std::string, uint64_t>>& Out) const override
+    {
+        if (G.MeshesElsewhere) SurfsParts(G.Lods, Out);
+    }
     // a stream entry's word: {u16 locale, u16 pak index, u32 checksum}
     uint64_t PakOf(const PakEntry& E) const override { return (E.Pak >> 16) & 0xffff; }
+    // shadow casters (region 12) are left out of a map
+    bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
     bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
     // its characters' bodies and heads, from its compiled scripts' strings (IwZoneAnimOwners::BodyHeads)
     std::vector<std::pair<std::string, std::vector<std::string>>> CharacterHeads() override { return IwZoneAnimOwners::BodyHeads(OwnerView()); }
@@ -129,6 +136,9 @@ private:
     {
         return G.CompositeCount >= 0 && At<uint8_t>(Zone(), Pos + G.CompositeCount) != 0 && At<uint8_t>(Zone(), Pos + G.Lods.LodCount) == 0;
     }
+    // the meshes other zones hold of the models Wanted says, a composite's parts with it
+    // (Title::MeshesElsewhere)
+    void LoadMeshes(const std::function<bool(int64_t Model)>& Wanted);
     // each composite as one model of its parts this zone holds (<name>/<name>.parts.json: their names)
     void ExportComposites(const DiskGame::Context& C, DiskGame::Totals& T);
     void ExportImages(const DiskGame::Context& C, DiskGame::Totals& T);

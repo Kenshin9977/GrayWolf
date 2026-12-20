@@ -54,6 +54,10 @@ public:
     // The game's package cache, if any
     static std::shared_ptr<CoDPackageCache> GamePackageCache;
     static std::shared_ptr<CoDPackageCache> OnDemandCache;
+    // The package cache asked as if it were always there: without one (an export without
+    // --install) no object is in it, and reading one gives nullptr. Size -1: the object's own.
+    static bool InPackages(uint64_t Key);
+    static std::unique_ptr<uint8_t[]> ReadPackages(uint64_t Key, uint32_t& ResultSize, int32_t Size = -1);
     // The game's cdn downloader, if any
     static std::shared_ptr<CoDCDNDownloader> CDNDownloader;
     static LoadXImageHandler GameXImageHandler;

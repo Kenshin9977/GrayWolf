@@ -314,6 +314,7 @@ void SABSupport::CloseBanks()
 std::unique_ptr<XSound> SABSupport::LoadSound(const CoDSound_t* SoundAsset)
 {
     // The entry's own bank wins; the cache path is only the fallback for an entry without BankFile.
+    if (SoundAsset->BankFile.empty() && CoDAssets::GamePackageCache == nullptr) return nullptr;
     const std::string SoundBankPath = !SoundAsset->BankFile.empty()
         ? SoundAsset->BankFile
         : CoDAssets::GamePackageCache->GetPackagesPath();
@@ -355,6 +356,7 @@ std::unique_ptr<XSound> SABSupport::LoadSound(const CoDSound_t* SoundAsset)
 
 std::unique_ptr<XSound> SABSupport::LoadOpusSound(const CoDSound_t* SoundAsset, int32_t PreSkip)
 {
+    if (SoundAsset->BankFile.empty() && CoDAssets::GamePackageCache == nullptr) return nullptr;
     // GetPackagesPath() returns by value: bind a copy, not a reference to the temporary.
     // The entry's own bank wins (several banks parsed in one run, LoadSound's rule)
     const std::string SoundBankPath = !SoundAsset->BankFile.empty() ? SoundAsset->BankFile : CoDAssets::GamePackageCache->GetPackagesPath();

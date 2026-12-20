@@ -153,6 +153,25 @@ namespace T5PrimaryLights
     std::vector<float> Bake(const std::vector<Light>& Lights, const std::vector<Triangle>& Tris, uint32_t Width, uint32_t Height,
                             const std::vector<float>& Vis, uint32_t VisW, uint32_t VisH, const SunShadow* Shadow, size_t& Lit)
     {
+        const auto Of = [&](uint32_t K, const float P[3], const float N[3], float Out[3]) {
+            if (K >= Lights.size()) return false;
+            const Light& L = Lights[K];
+            if (L.Type < 1 || L.Type > 3 || (L.Diffuse[0] <= 0 && L.Diffuse[1] <= 0 && L.Diffuse[2] <= 0)) return false;
+            const float R = Reach(L, P, N);
+            if (R <= 0 || (L.Type == 1 && Shadow && Shadow->Blocks(P, N))) return false;
+            for (int Ch = 0; Ch < 3; Ch++) Out[Ch] = L.Diffuse[Ch] * R;
+            return true;
+        };
+        std::vector<Triangle> Drawn;   // a triangle without such a light covers no texel
+        for (const Triangle& T : Tris)
+            if (T.Light < Lights.size())
+                if (const Light& L = Lights[T.Light]; L.Type >= 1 && L.Type <= 3 && (L.Diffuse[0] > 0 || L.Diffuse[1] > 0 || L.Diffuse[2] > 0)) Drawn.push_back(T);
+        return BakeWith(Of, Drawn, Width, Height, Vis, VisW, VisH, Lit);
+    }
+
+    std::vector<float> BakeWith(const Shade& Of, const std::vector<Triangle>& Tris, uint32_t Width, uint32_t Height,
+                                const std::vector<float>& Vis, uint32_t VisW, uint32_t VisH, size_t& Lit)
+    {
         Lit = 0;
         const size_t Texels = (size_t)Width * Height;
         std::vector<float> Page(Texels * 3, 0.0f);
@@ -169,9 +188,6 @@ namespace T5PrimaryLights
         };
         for (const Triangle& Tr : Tris)
         {
-            if (Tr.Light >= Lights.size()) continue;
-            const Light& L = Lights[Tr.Light];
-            if (L.Type < 1 || L.Type > 3 || (L.Diffuse[0] <= 0 && L.Diffuse[1] <= 0 && L.Diffuse[2] <= 0)) continue;
             float X[3], Y[3];
             for (int K = 0; K < 3; K++) X[K] = Tr.V[K].Uv[0] * Width - 0.5f, Y[K] = Tr.V[K].Uv[1] * Height - 0.5f;
             const float Area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
@@ -194,11 +210,10 @@ namespace T5PrimaryLights
                     Normalize(N);
                     const size_t K = (size_t)Ty * Width + Tx;
                     Covered[K] = 1;
-                    const float R = Reach(L, P, N);
-                    if (R <= 0) continue;
                     const float V = Visible((uint32_t)Tx, (uint32_t)Ty);
-                    if (V <= 0 || (L.Type == 1 && Shadow && Shadow->Blocks(P, N))) continue;
-                    for (int Ch = 0; Ch < 3; Ch++) Page[K * 3 + Ch] = L.Diffuse[Ch] * R * V;
+                    float Rgb[3];
+                    if (V <= 0 || !Of(Tr.Light, P, N, Rgb)) continue;
+                    for (int Ch = 0; Ch < 3; Ch++) Page[K * 3 + Ch] = Rgb[Ch] * V;
                     Lit++;
                 }
         }

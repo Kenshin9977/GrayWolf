@@ -286,6 +286,7 @@ namespace
         M.LayerDataSize = 0x108, M.LayerData = 0x110;
         M.BrushCount = 0x758, M.Brushes = 0x760, M.BrushSize = 0x3c, M.BrushFirstSurface = 52, M.BrushSurfaceCount = 56;
         M.SModelCount = 0x8a0, M.Surfaces = 0x968, M.SModels = 0x978, M.SModelSize = 0xb0;
+        M.SortedSurfaces = 0x968 - 0x10;
         M.SurfaceTris = 14, M.SurfaceBaseIndex = 16;
         M.Clip = "col_map_sp", M.DynSize = 0x78, M.DynDestroyed = 56;
         M.Lights.Size = 0x78, M.Lights.Color = 4, M.Lights.Dir = 16, M.Lights.Origin = 40, M.Lights.Radius = 52, M.Lights.CosHalfFov = 56, M.Lights.Shadow = 1;

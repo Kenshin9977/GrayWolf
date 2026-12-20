@@ -33,7 +33,7 @@ def model_material(name):
     base = re.sub(r"\.\d{3}$", "", name)
     if base not in BUILT:
         d = SIDECAR.get(base)
-        BUILT[base] = None if d is None else invisible_material(base) if normal_only(d) else sidecar_material(base, d, None)
+        BUILT[base] = None if d is None else invisible_material(base, d) if normal_only(d) else sidecar_material(base, d, None)
     return BUILT[base]
 
 
@@ -153,10 +153,16 @@ def cast_mesh(node, name, mat):
         uvs[:, 1] = 1.0 - uvs[:, 1]
         me.uv_layers.new(name="UVMap" if layer == 0 else "UVMap%d" % layer).uv.foreach_set("vector", uvs.ravel())
     c = node.props.get("c0")
+    needed = mat is not None and bool(mat.get("graywolf_vertex_color"))
+    if c is None and needed:
+        c = np.full(len(me.vertices), 0xffffffff, np.uint32)
     if c is not None:
         c = np.asarray(c, np.uint32).view(np.uint8).reshape(-1, 4)
-        if (c != 255).any():
+        if (c != 255).any() or needed:
             me.color_attributes.new("Col", "BYTE_COLOR", "POINT").data.foreach_set("color_srgb", (c.astype(np.float32) / 255.0).ravel())
+    for layer in ("LayerWeights", "LayerWeights1"):   # a model file holds no layer weights: full, where Blender would read 0
+        if mat is not None and mat.node_tree is not None and mat.node_tree.get("graywolf_" + layer):
+            me.color_attributes.new(layer, "FLOAT_COLOR", "POINT").data.foreach_set("color", np.ones(len(me.vertices) * 4, np.float32))
     if mat is not None:
         me.materials.append(mat)
     me.validate(clean_customdata=False)
@@ -262,11 +268,46 @@ def import_gltf(path, col):
             "bones": sum(len(o.data.bones) for o in new if o.type == "ARMATURE"), "shapes": 0}
 
 
+def cull_doubled(objects):
+    """A sheet whose two sides are two materials (a photo and its back) is two meshes in the same place,
+    facing opposite ways: the game draws each from its front only, where Blender's two-sided materials
+    show either. Backface culling for a material when 9 in 10 of its triangles lie on another's, reversed."""
+    tris, normals, owner, mats = [], [], [], []
+    for o in objects:
+        me = o.data
+        if not me.polygons or len(me.materials) == 0 or me.materials[0] is None:
+            continue
+        me.calc_loop_triangles()
+        v = np.empty(len(me.loop_triangles) * 3, np.int32)
+        me.loop_triangles.foreach_get("vertices", v)
+        co = np.empty(len(me.vertices) * 3, np.float32)
+        me.vertices.foreach_get("co", co)
+        t = co.reshape(-1, 3)[v].reshape(-1, 3, 3)
+        if me.materials[0] not in mats:
+            mats.append(me.materials[0])
+        tris.append(t)
+        normals.append(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]))
+        owner.append(np.full(len(t), mats.index(me.materials[0])))
+    if len(mats) < 2:
+        return
+    tris, normals, owner = np.concatenate(tris), np.concatenate(normals), np.concatenate(owner)
+    key = np.round(tris * 1e5).astype(np.int64)   # a hundredth of a millimetre
+    key = np.take_along_axis(key, np.lexsort((key[:, :, 2], key[:, :, 1], key[:, :, 0]), axis=1)[:, :, None], axis=1)
+    order = np.lexsort(key.reshape(-1, 9).T)
+    key, normals, owner = key.reshape(-1, 9)[order], normals[order], owner[order]
+    same = (key[1:] == key[:-1]).all(axis=1) & (owner[1:] != owner[:-1]) & (np.einsum("ij,ij->i", normals[1:], normals[:-1]) < 0)
+    doubled = np.concatenate((same, [False])) | np.concatenate(([False], same))
+    for i, m in enumerate(mats):
+        if doubled[owner == i].mean() >= 0.9:
+            m.use_backface_culling = True
+
+
 if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
     bpy.ops.object.mode_set(mode="OBJECT")
 COL = bpy.data.collections.new(NAME)
 bpy.context.scene.collection.children.link(COL)
 COUNTS = (import_cast if MODEL.lower().endswith(".cast") else import_gltf)(os.path.join(DIR, MODEL), COL)
+cull_doubled([o for o in COL.objects if o.type == "MESH"])
 
 made = [m for m in BUILT.values() if m is not None]
 wired = sum(any(n.type == "TEX_IMAGE" and n.image for n in m.node_tree.nodes) for m in made)

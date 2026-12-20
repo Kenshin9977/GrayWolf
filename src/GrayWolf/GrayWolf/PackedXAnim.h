@@ -227,7 +227,7 @@ namespace PackedXAnim
                 animBuffers.push_back(std::make_unique<uint8_t[]>(16));
             }
             else
-                animBuffers.push_back(CoDAssets::GamePackageCache->ExtractPackageObject(StreamInfo.StreamKey, StreamInfo.Size, bufferSize));
+                animBuffers.push_back(CoDAssets::ReadPackages(StreamInfo.StreamKey, bufferSize, (int32_t)StreamInfo.Size));
             // a buffer no package holds: the keys cannot be read (an exception, not a read at null)
             if (!animBuffers.back())
                 throw std::runtime_error(std::format("anim buffer {} of {} (key {:x}, {} bytes, flags {:x}) not in a package", i, Offsets, StreamInfo.StreamKey,

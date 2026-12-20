@@ -23,8 +23,11 @@ namespace
     public:
         AdvancedWarfareMaterials() : SemanticAdapter("aw", Table()) {}
     protected:
-        void Refine(const Materials::Source&, Materials::Description& D, bool) const override
+        void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
+            // its technique set's letter, as the older games' (mp_seoul2's state bits: 427 r0 without an
+            // alpha test, 44 t0 with one, 107 b0 blended, no exception)
+            Materials::AlphaFromTechset(M.Techset, D);
             if (!D.Roughness.Empty() && D.Roughness.Invert) D.GlossRange[0] = 0.0f, D.GlossRange[1] = 16.0f;
         }
     };

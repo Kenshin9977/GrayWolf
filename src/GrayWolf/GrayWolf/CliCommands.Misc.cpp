@@ -42,6 +42,8 @@
 #include "FBXWriter.h"
 #include "WraithModel.h"
 #include "Games/Common/MeshDecode.h"
+#include "Games/IW/BlendedLayer.h"
+#include "Games/Treyarch/TreyarchMaterials.h"
 #include "DiskGame.h"
 #include "NameDbUpdater.h"
 #include "Games/Treyarch/TreyarchHashNames.h"
@@ -586,6 +588,8 @@ static int SelfTest(std::string& Failures)
 
     // The mesh decoder every model reader shares
     Failed += MeshDecode::SelfTest(Failures);
+    Failed += IwBlended::SelfTest(Failures);
+    Failed += TreyarchMaterials::WaterSelfTest(Failures);
 
     // the CDN images' consent (ask / on / off, the GUI's question)
     if (const std::string Cdn = CdnObjects::SelfTest(); !Cdn.empty())

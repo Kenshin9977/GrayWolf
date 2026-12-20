@@ -147,8 +147,10 @@ namespace
         // GfxStaticModelDrawInst (0x50): the model at 0, the placement at 8
         M.SModelCount = 0x758, M.Surfaces = 0x9f8, M.SModels = 0xa08, M.SModelSize = 0x50, M.SModelModel = 0, M.SModelPlacement = 8;
         M.SurfaceTris = 18, M.SurfaceBaseIndex = 20;
+        M.SortedSurfaces = 0x9f8 - 0x10;
         M.Clip = "col_map_mp", M.DynSize = 0x88;
         M.Lights.Size = 0xa0, M.Lights.Color = 8, M.Lights.Dir = 0x20, M.Lights.Origin = 0x38, M.Lights.Radius = 0x5c, M.Lights.CosHalfFov = 0x60, M.Lights.Shadow = 1;
+        M.Lights.Unit = Maps::CandelaAtOneInch;
         M.ImageNameAt = ImageNameAt;
         // the entity string's keys by token id (gsc-tool's h2_token.cpp; 170 classname, 1050 sundirection)
         M.EntityKeys = H2Keys::EntityKeys;
@@ -164,7 +166,9 @@ namespace
             G.Lods = ModelLods();
             // a composite (numCompositeModels u8 at 0xd, compositeModels at 0x2a8: XModel pointers):
             // the weapons' view and world models
-            G.CompositeCount = 0xd, G.CompositeList = 0x2a8, G.IndexSuffix = "_composites1";
+            G.CompositeCount = 0xd, G.CompositeList = 0x2a8, G.IndexSuffix = "_composites1+parts1";
+            // (dc_whitehouse's h1_food_fruit_lemon_chunk1: its one LOD names common's xmodelsurfs)
+            G.MeshesElsewhere = true;
             G.Materials = MaterialLayout();
             G.ScriptVm = Scripts::GscToolBin("h2");
             G.Weapons = &WeaponLayout(), G.AnimOwners = &AnimOwnerLayout();

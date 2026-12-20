@@ -29,8 +29,13 @@ std::pair<Materials::Source, Materials::Description> DescribeMaterial(const MapS
     Src.Name = M.Name;
     Src.Techset = M.Techset;
     Src.Constants = M.Constants;
+    Src.Paints = M.Paints;
     Src.SortKey = M.SortKey;
     Src.MultipliesTarget = M.MultipliesTarget;
+    Src.AlphaTested = M.AlphaTested;
+    Src.AddsTarget = M.AddsTarget;
+    Src.BlendsTarget = M.BlendsTarget;
+    Src.LiesOnOthers = M.LiesOnOthers;
     for (const Texture& T : M.Textures)
     {
         const auto Img = Scene.Images.find(T.Image);

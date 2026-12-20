@@ -996,8 +996,12 @@ namespace
     // graphs the code names: colour 0, rotation 1 (delta, total), size 2 and 3 (3 read only with
     // nonUniformScale, 0x9837e5d), scale 4 (three: a model's, a cloud's), and 5, 7, 8 sampled
     // together by the light code (0x982f23e), written as intensity, radius and fov (their order
-    // in Black Ops III's visual state and their values: radius 25-150, fov 90); graphs 6, 9, 10
-    // and 11 by number
+    // in Black Ops III's visual state and their values: radius 25-150, fov 90); 9 is the scale
+    // of the effect the particle emits along its path (0x97efbb0, into 0x97fbca0's play parameters
+    // at 0x88, 1 elsewhere) and multiplies its spacing by density, 10 the wind's
+    // strength (0x97f9950), 11 is a drag (0x97fb7a0: velocity /= 1 + drag * seconds); 6, read by
+    // the lens flare and cloud draw (0x983e7b0) and never used, by number. The colour's bytes go
+    // out in their order as the vertex colour's x, y, z, w (0x9837bf0): red, green, blue, alpha
     Json ColdWarVisualSamples(const Reader& R, int64_t O)
     {
         using ExportNaming::At;
@@ -1021,8 +1025,9 @@ namespace
                         { "size", Json::array({ G.F(W[2][0]), G.F(W[3][0]) }) }, { "scale", G.F(W[4][0]) },
                         { "scale3", Json::array({ G.F(W[4][0]), G.F(W[4][1]), G.F(W[4][2]) }) },
                         { "lightIntensity", G.F(W[5][0]) }, { "lightRadius", G.F(W[7][0]) }, { "lightFov", G.F(W[8][0]) } };
-                for (int Gi : { 6, 9, 10, 11 })
-                    if (Used(Gi)) P["graph" + std::to_string(Gi)] = G.F(W[Gi][0]);
+                static constexpr std::pair<int, const char*> Rest[] = { { 6, "graph6" }, { 9, "emittedScale" }, { 10, "wind" }, { 11, "drag" } };
+                for (const auto& [Gi, Name] : Rest)
+                    if (Used(Gi)) P[Name] = G.F(W[Gi][0]);
                 S[C == 0 ? "base" : "amplitude"] = std::move(P);
             }
             Out.push_back(std::move(S));
@@ -1109,6 +1114,59 @@ namespace
         float Box[6];
         for (int I = 0; I < 6; I++) Box[I] = At<float>(Img, O + 0x264 + 4 * I);
         E["collision"] = Json{ { "mins", Vec(Box, 3) }, { "maxs", Vec(Box + 3, 3) } };
+        // the emission along the path (0x97fbca0): under extra flag 0x1000 a density, its spacing the
+        // size at 0x2f4 over it, else the distances 0x23c and their variance 0x244 (BO4's order)
+        E["emitDist"] = FRange(0x23c);
+        E["emitDistVariance"] = FRange(0x244);
+        E["emitDensity"] = FRange(0x24c);
+        E["emitSizeForDensity"] = At<float>(Img, O + 0x2f4);
+        // the wind (0x97f9950, 0x97fb762): its influence, the radius it is sampled over (0x2f0 when
+        // set and not above 0x31c, else 0x31c), and its speed's threshold and scale
+        E["wind"] = Json{ { "influence", At<float>(Img, O + 0x2fc) }, { "radius", At<float>(Img, O + 0x2f0) }, { "radiusMax", At<float>(Img, O + 0x31c) },
+                          { "speedMin", At<float>(Img, O + 0x25c) }, { "speedScale", At<float>(Img, O + 0x260) } };
+        // a value over the life, {base, amplitude} an interval, the game's lerp of two samples: at
+        // 0x128 under flag 0x40000 the share of its own position a particle keeps from the point at
+        // 0x27c (0x97fa820: 0 on the point), at 0x120 under 0x10000 Black Ops III's parent movement
+        // (0x981dd69; 1 without it: by its place and flag, its use not traced)
+        const auto LifeRanges = [&](int64_t At2, int64_t CountAt) {
+            Json L = Json::array();
+            const int64_t Q = R.Z.Off(R.PointerAt(O + At2));
+            const int N = At<uint8_t>(Img, O + CountAt) + 1;
+            if (Q >= 0 && Q + 8LL * N <= (int64_t)Img.size())
+                for (int I = 0; I < N; I++) L.push_back(Range(FxFloatRange{ At<float>(Img, Q + 8LL * I), At<float>(Img, Q + 8LL * I + 4) }));
+            return L;
+        };
+        const uint32_t Bits = At<uint32_t>(Img, O + 0x198);
+        if (Json L = Bits & 0x10000 ? LifeRanges(0x120, 0x334) : Json::array(); !L.empty()) E["parentMovementSamples"] = std::move(L);
+        if (Json L = Bits & 0x40000 ? LifeRanges(0x128, 0x335) : Json::array(); !L.empty())
+        {
+            float Point[3];
+            for (int I = 0; I < 3; I++) Point[I] = At<float>(Img, O + 0x27c + 4 * I);
+            E["attractor"] = Json{ { "localPosition", Vec(Point, 3) }, { "samples", std::move(L) } };
+        }
+        // the turn over the life, added to the spawn angles (0xc2d2731): an interval's sample of 0x30
+        // {total, total amplitude, rate, rate amplitude} in three angles, the totals and rates joined
+        // as the velocity's
+        if (const int64_t Q = R.Z.Off(R.PointerAt(O + 0x130)); Q >= 0)
+        {
+            Json L = Json::array();
+            bool Turns = false;
+            const int N = At<uint8_t>(Img, O + 0x336) + 1;
+            for (int I = 0; I < N && Q + 0x30LL * (I + 1) <= (int64_t)Img.size(); I++)
+            {
+                float V[12];
+                std::memcpy(V, Img.data() + Q + 0x30LL * I, sizeof(V));
+                Turns = Turns || std::any_of(V, V + 12, [](float F) { return F != 0; });
+                L.push_back(Json{ { "total", Vec(V, 3) }, { "totalAmplitude", Vec(V + 3, 3) }, { "rate", Vec(V + 6, 3) }, { "rateAmplitude", Vec(V + 9, 3) } });
+            }
+            if (Turns) E["angleSamples"] = std::move(L);
+        }
+        // the draw's floats at 0x300 (0x983e215: the first an exponent of 2, times the intensity
+        // graph; the five others as the shader gets them, not named)
+        E["emissiveExposure"] = At<float>(Img, O + 0x300);
+        float Draw[5];
+        for (int I = 0; I < 5; I++) Draw[I] = At<float>(Img, O + 0x304 + 4 * I);
+        E["drawParams304"] = Vec(Draw, 5);
         // the atlas (BO4's FxElemAtlas, right after the type as there: 8 bytes at 0x329)
         FxElemAtlas A{};
         std::memcpy(&A, Img.data() + O + 0x329, sizeof(A));

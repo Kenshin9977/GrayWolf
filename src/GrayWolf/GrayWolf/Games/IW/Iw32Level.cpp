@@ -21,7 +21,7 @@ namespace
     // GfxWorldVertex (44): position, binormal sign, colour (16), uv (20), lightmap uv, then the
     // normal (36) as a PackedUnitVec: three bytes around 127 and a scale byte (the live model
     // translator's unpacking)
-    constexpr int64_t VertexSize = 44, VertexColor = 16, VertexUv = 20, VertexNormal = 36;
+    constexpr int64_t VertexSize = 44, VertexColor = 16, VertexUv = 20, VertexLightmapUv = 28, VertexNormal = 36;
     // srfTriangles_t at the start of a GfxSurface: first vertex (u32 at 4), triangle count (u16 at
     // 10), first index (u32 at 12)
     constexpr int64_t SurfaceFirstVertex = 4, SurfaceTris = 10, SurfaceBaseIndex = 12;
@@ -64,8 +64,7 @@ bool Iw32LevelZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_
         if (I >= VertexCount || Vertices < 0) return false;
         const int64_t P = Vertices + (int64_t)I * VertexSize;
         for (int K = 0; K < 3; K++) V.Pos[K] = At<float>(Img, P + K * 4);
-        const uint32_t Color = At<uint32_t>(Img, P + VertexColor);
-        std::memcpy(V.Color, &Color, 4);
+        V.SetD3dColor(At<uint32_t>(Img, P + VertexColor));
         V.Uv[0] = At<float>(Img, P + VertexUv);
         V.Uv[1] = At<float>(Img, P + VertexUv + 4);
         UnpackNormal(At<uint32_t>(Img, P + VertexNormal), V.Normal);
@@ -83,6 +82,16 @@ bool Iw32LevelZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_
     if (M.LayerData >= 0 && M.LayerDataSize >= 0)
         L.MoreUvs = Maps::NamedLayerUvs(Img, Off(At<uint32_t>(Img, World + M.LayerData)), At<uint32_t>(Img, World + M.LayerDataSize), M.SurfaceMaterial, 4,
                                         [&](uint64_t A) { return Off(A) < 0 ? std::string() : StringAt(At<uint32_t>(Img, Off(A))); });
+    if (M.SurfaceLightmap >= 0)
+    {
+        L.Lightmap = M.SurfaceLightmap, L.NoLightmap = 31;
+        L.PrimaryLight = M.SurfaceLightmap + 2, L.OnlyPrimary = 1;
+        L.LightmapUv = [&Img, Vertices, VertexCount](uint32_t Key, float* Out) {
+            if (Key >= VertexCount || Vertices < 0) return false;
+            for (int K = 0; K < 2; K++) Out[K] = At<float>(Img, Vertices + (int64_t)Key * VertexSize + VertexLightmapUv + K * 4);
+            return true;
+        };
+    }
     // a shadow caster's surfaces (drawn into shadow maps only) and a sky's (the sky image, drawn
     // by view direction) are left out of the world: the game does not draw them as textured geometry
     std::set<std::string> Hidden;
@@ -177,6 +186,7 @@ bool Iw32LevelZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_
             Counter(Type == 1 ? "map_lights_sun" : Type == 2 ? "map_lights_spot" : "map_lights_omni")++;
         }
     }
+    Maps::SunFromLights(Scene);   // the sun primary light: the import script's sun lamp
 
     // ---- the models the entity string places (script models, vehicles; "*n" is a brush model,
     // already in the world), found among the zone's models by name
@@ -257,6 +267,7 @@ bool Iw32LevelZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_
         else if (!Sky.empty())
             Counter("map_sky_model_elsewhere")++;
     }
+    ReadBakedLight(Scene, World);
     if (Dbg)
     {
         // the layout's own checks: brush models cover disjoint surface ranges inside the array,

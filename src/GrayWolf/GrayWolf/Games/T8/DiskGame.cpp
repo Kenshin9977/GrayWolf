@@ -8,7 +8,6 @@
 #include "Bo4Camos.h"
 #include "Bo4DiskExport.h"
 #include "Bo4EffectNames.h"
-#include "Bo4Meshes.h"
 #include "DBGameAssets.h"
 #include "DiskGame.h"
 #include "DiskGameSizes.h"
@@ -19,12 +18,12 @@
 #include "Games/Treyarch/TreyarchHashNames.h"
 #include "Games/Treyarch/TreyarchLevelNames.h"
 #include "Games/Treyarch/TreyarchMaps.h"
+#include "Games/Treyarch/TreyarchMeshes.h"
 #include "Games/Treyarch/TreyarchPackages.h"
 #include "Games/Treyarch/TreyarchScriptBundles.h"
 #include "Games/Treyarch/TreyarchWeaponStats.h"
 #include "XPAKCache.h"
 #include "MapLive.h"
-#include "MemoryBudget.h"
 #include "WraithX.h"
 #include "ZonekitZone.h"
 #include "WraithNameIndex.h"
@@ -91,8 +90,8 @@ namespace
     class Bo4Zone final : public ZonekitZone
     {
     public:
-        Bo4Zone(const std::string& Path, std::shared_ptr<CoDPackageCache> P, std::vector<std::shared_ptr<const Bo4DiskExport::MaterialBook>> Common)
-            : ZonekitZone(Path), Pkg(P), Common(std::move(Common))
+        Bo4Zone(const std::string& Path, std::shared_ptr<CoDPackageCache> P, std::vector<std::shared_ptr<const Treyarch::MaterialBook>> Common)
+            : ZonekitZone(Path), Pkg(P), CommonMaterials(std::move(Common))
         {
             using namespace DiskGame;
             ServesPackages(std::move(P));
@@ -263,8 +262,8 @@ namespace
         void Measures(DiskGame::Totals& T) const override
         {
             ZonekitZone::Measures(T);
-            if (!Booked.empty()) T.Counters["materials_from_common"] += Booked.size();
-            if (!NotBooked.empty()) T.Counters["materials_in_no_common_zone"] += NotBooked.size();
+            if (CommonMaterials.Found() != 0) T.Counters["materials_from_common"] += CommonMaterials.Found();
+            if (CommonMaterials.Missing() != 0) T.Counters["materials_in_no_common_zone"] += CommonMaterials.Missing();
         }
 
         // its characters' bodies and heads, from its anim owners' facts (TreyarchAnimOwners::BodyHeads)
@@ -396,8 +395,8 @@ namespace
             for (const auto& M : S.MissingSamples) T.Fail(Name(), DiskGame::Kind::Image, M, "without pixels");
         }
 
-        // A model one of whose LODs has its mesh outside the zone (its mesh info's status, u8 0, not
-        // 8: GameBlackOps4::LoadXModel) is read from the install's packages
+        // A model one of whose LODs has its mesh outside the zone (its mesh info's status, bit 0
+        // set: MeshDecode::StreamedMesh) is read from the install's packages
         static constexpr const char* NeedInstall = "models_need_install";
         bool MeshInPackages(int64_t Pos) const
         {
@@ -407,7 +406,7 @@ namespace
                 // a LOD or mesh info outside the zone is not loaded either
                 const int64_t Lod = Off(At<uint64_t>(Image(), Pos + offsetof(BO4XModel, ModelLodPtrs) + 8 * I));
                 const int64_t Mesh = Lod < 0 ? -1 : Off(At<uint64_t>(Image(), Lod + offsetof(BO4XModelLod, XModelMeshPtr)));
-                if (Mesh < 0 || (At<uint8_t>(Image(), Mesh) & 0x3f) != 8) return true;
+                if (Mesh < 0 || (At<uint8_t>(Image(), Mesh) & 1) != 0) return true;
             }
             return false;
         }
@@ -415,62 +414,42 @@ namespace
         {
             return K == DiskGame::Kind::Model && Pkg == nullptr && MeshInPackages(Pos) ? NeedInstall : nullptr;
         }
+        // xmodelmesh (table f2e35290, 0x58) and the mesh info it points to (f2e35770, 0x200 bytes):
+        // its vertex buffer at 0x20 (u32 size 0x28), its blend shapes' pairs at 0x1f0 (u32 count 0x1e0)
+        static Treyarch::MeshLayout MeshPlaces()
+        {
+            Treyarch::MeshLayout L;
+            L.ModelLods = offsetof(BO4XModel, ModelLodPtrs), L.ModelLodCount = offsetof(BO4XModel, NumLods);
+            L.LodSize = sizeof(BO4XModelLod), L.Surfaces = offsetof(BO4XModelLod, XSurfacePtr), L.SurfaceCount = offsetof(BO4XModelLod, NumSurfs);
+            L.SurfaceSize = sizeof(BO4XModelSurface), L.Info = offsetof(BO4XModelLod, XModelMeshPtr);
+            L.InfoSize = 0x200, L.Buffer = 0x20, L.BufferSize = 0x28, L.ShapeCount = 0x1e0, L.Shapes = 0x1f0;
+            return L;
+        }
         // The meshes the models to export name and another zone defines, copied from the common zones
-        // and served beside this one, the models' LODs pointed at them (Bo4Meshes.h). A model left
+        // and served beside this one, the models' LODs pointed at them (TreyarchMeshes.h). A model left
         // without fails (GameBlackOps4::LoadXModel). The models wanted; all of them for a map, or when
-        // bodies are joined with their heads. Each common zone is read once, for all of them, and only
-        // when a mesh is still wanted.
+        // bodies are joined with their heads.
         void LoadMeshesElsewhere(const DiskGame::Context& C, DiskGame::Totals& T, DiskGame::Kind K)
         {
             if (Pkg == nullptr || IndexOptions.ZoneAlone) return;
             const bool Every = K == DiskGame::Kind::Map || DiskGame::CharacterHeads.Of(C.Settings) != "off";
-            std::vector<std::pair<int64_t, uint64_t>> Fields;   // a model's LOD pointer -> the mesh's name hash
-            std::set<uint64_t> Wanted;
+            Treyarch::MeshesElsewhere::User U;
+            U.Image = Image(), U.Origin = Live().Origin();
+            U.Profile = Profile(), U.DerefAssetPointers = DerefAssetPointers();
             for (const auto& I : Walk().Instances)
-            {
-                if (!OwnerIs(I, ModelType()) || (!Every && !C.Wants(DiskGame::Kind::Model, AssetName(DiskGame::Kind::Model, I.Pos)))) continue;
-                const uint32_t Lods = std::min<uint32_t>(At<uint32_t>(Image(), I.Pos + offsetof(BO4XModel, NumLods)), 8);
-                for (uint32_t L = 0; L < Lods; L++)
-                {
-                    const int64_t Field = I.Pos + offsetof(BO4XModel, ModelLodPtrs) + 8 * L;
-                    const int64_t Lod = Off(PointerAt(Field));
-                    if (Lod < 0 || !Bo4Meshes::IsHeader(Image(), Lod)) continue;
-                    const uint64_t Mesh = Bo4Meshes::NameAt(Image(), Lod);
-                    Fields.emplace_back(Field, Mesh);
-                    if (Meshes.Find(Mesh) == 0 && !MeshesNowhere.count(Mesh)) Wanted.insert(Mesh);
-                }
-            }
-            if (Fields.empty()) return;
-            const size_t Asked = Wanted.size();
-            if (!Wanted.empty())
-            {
-                // above the zone's image, 16 MB aligned
-                const uint64_t Above = (Live().Origin() + Image().size() + 0x1ffffff) & ~0xffffffull;
-                for (const std::string& Ff : Bo4DiskExport::CommonZoneFiles(FastFilePath(), Pkg.get(), CacheDir(IndexOptions, "greyhound_bo4ff")))
-                {
-                    if (Wanted.empty()) break;
-                    const std::string Common = fs::path(Ff).stem().string();
-                    ZoneBytes Bytes;
-                    Bo4DiskExport::ZoneAssets Held;
-                    // its bytes and its walk: about 4 times its files (core_common: 307 MB with its patch, 651 MB decompressed)
-                    std::error_code Ec;
-                    const fs::path Fd = fs::path(Ff).replace_extension(".fd");
-                    std::string Error = MemoryBudget::CheckFits(4 * (fs::file_size(Ff, Ec) + (fs::exists(Fd, Ec) ? fs::file_size(Fd, Ec) : 0)), Common);
-                    if (!Error.empty() || !Bo4DiskExport::LoadZone(Ff, Bytes, Error) || !Bo4DiskExport::ReadZone(Bytes, Profile(), Held, Error))
-                    {
-                        T.Fail(Name(), K, "", "the models' meshes in " + Common + " not read: " + Error);
-                        continue;
-                    }
-                    Meshes.Take(Bytes, Held, Above, Wanted);
-                }
-                // the zone's strings again (a common zone's may have been read), and the meshes
-                Served(true);
-            }
-            for (const auto& [Field, Mesh] : Fields)
-                if (const uint64_t Address = Meshes.Find(Mesh); Address != 0) Live().Poke((uint64_t)Field, Address);
-            Counter("model_meshes_elsewhere") += Asked;
-            if (!Wanted.empty()) Counter("model_meshes_in_no_common_zone") += Wanted.size();
-            MeshesNowhere.merge(Wanted);
+                if (OwnerIs(I, ModelType()) && (Every || C.Wants(DiskGame::Kind::Model, AssetName(DiskGame::Kind::Model, I.Pos)))) U.Models.push_back(I.Pos);
+            U.CommonZones = [this] { return Bo4DiskExport::CommonZoneFiles(FastFilePath(), Pkg.get(), CacheDir(IndexOptions, "greyhound_bo4ff")); };
+            U.StringTable = [](ByteView Zone) { return Bo4DiskExport::ZoneStringTable(Zone); };
+            U.Intern = [this](std::string Text) {
+                MeshStrings.push_back(std::move(Text));
+                return Bo4DiskExport::BesideString | (uint32_t)(MeshStrings.size() - 1);
+            };
+            U.Poke = [this](uint64_t Field, uint64_t Address) { Live().Poke(Field, Address); };
+            U.ServeAgain = [this] { Served(true); };
+            U.Fail = [&](const std::string& Zone, const std::string& Why) { T.Fail(Name(), K, "", "the models' meshes in " + Zone + " not read: " + Why); };
+            const auto [Asked, Missing] = Meshes.Load(U);
+            if (Asked != 0) Counter("model_meshes_elsewhere") += Asked;
+            if (Missing != 0) Counter("model_meshes_in_no_common_zone") += Missing;
         }
         void TellNeedInstall(DiskGame::Kind K, size_t Models, DiskGame::Totals& T) const
         {
@@ -561,6 +540,7 @@ namespace
         // an asset pointer's back reference goes through resolve_asset (0x2eba2b0), which reads
         // the pointer at the referenced place: another material's image slot, not an image
         bool DerefAssetPointers() const override { return true; }
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
         void Fixups() override
         {
             Bo4DiskExport::DescribeZone(Zone(), Walk(), Assets);
@@ -573,20 +553,9 @@ namespace
             if (!On) return;
             LiveServed.emplace(Zone(), Assets);
             // a material header takes its images from the common zone that defines it
-            ElsewhereServed.emplace(GameBlackOps4::ImagesElsewhere, [this](uint64_t Hash, GameBlackOps4::MaterialElsewhere& Out) {
-                for (const auto& Book : Common)
-                    if (const auto It = Book->find(Hash); It != Book->end())
-                    {
-                        Out.Images = It->second.Images;
-                        Out.Techset = It->second.Techset;
-                        Out.Constants = It->second.Constants;
-                        Booked.insert(Hash);
-                        return true;
-                    }
-                NotBooked.insert(Hash);
-                return false;
-            });
+            ElsewhereServed.emplace(GameBlackOps4::ImagesElsewhere, [this](uint64_t Hash, Treyarch::MaterialElsewhere& Out) { return CommonMaterials.Find(Hash, Out); });
             Meshes.Serve();
+            Bo4DiskExport::ServeBesideStrings(&MeshStrings);
         }
         // the effects named from Black Ops III's names (EffectName): an index of before lists them
         // as fx_<hash>
@@ -665,10 +634,9 @@ namespace
     private:
         std::shared_ptr<CoDPackageCache> Pkg;
         Bo4DiskExport::ZoneAssets Assets;
-        std::vector<std::shared_ptr<const Bo4DiskExport::MaterialBook>> Common;
-        Bo4Meshes Meshes;   // the meshes other zones define (LoadMeshesElsewhere)
-        std::set<uint64_t> MeshesNowhere;   // those no common zone defined, not looked for again
-        std::set<uint64_t> Booked, NotBooked;   // material headers met, filled or not
+        Treyarch::MaterialsElsewhere CommonMaterials;   // the material headers the common zones' books fill
+        Treyarch::MeshesElsewhere Meshes{ MeshPlaces() };   // the meshes other zones define (LoadMeshesElsewhere)
+        std::vector<std::string> MeshStrings;   // their blend shapes' names, from their own zones' string tables
         // the readers pointed at this zone while it is served (after what they read: they end first)
         std::optional<Bo4DiskExport::ServedZone> LiveServed;
         std::optional<CoDAssets::Scoped<decltype(GameBlackOps4::ImagesElsewhere)>> ElsewhereServed;
@@ -691,7 +659,7 @@ namespace
     // a sky entry's image at +0x18 (null for the light state: its sky material samples none, its
     // technique set is the Bruneton scattering shader, earth radius 6360 km at state +0x150); the
     // state's sun angles (pitch, yaw, degrees: light travels along their forward) at +0x50
-    constexpr int64_t SkyImage = 0x18, StateSunAngles = 0x50;
+    constexpr int64_t SkyImage = 0x18, StateSunAngles = 0x50, StateSunColor = 0x58, StateSunIntensity = 0x64;
 
     // entity_list (0x20): the entity count at 0x10, the entities at 0x18 (Treyarch::EntityText)
     constexpr int64_t EntCount = 0x10, Ents = 0x18;
@@ -928,6 +896,9 @@ namespace
         const auto MaterialOf = [&](uint64_t Address) {
             return Address == 0 ? std::string() : Maps::AddMaterial(Scene, GameBlackOps4::ReadXMaterial(Address));
         };
+        const auto Undrawn = Treyarch::UndrawnSurfaces(L, [&](uint64_t Address) { return Address == 0 || MaterialDrawn(GameBlackOps4::ReadXMaterial(Address)); });
+        if (!Undrawn.empty()) Counter("map_surfaces_undrawn") += Undrawn.size();
+        L.Skip = &Undrawn;
         if (const size_t Bad = Maps::AddWorld(Scene, L, Treyarch::WorldVertices(Img, Positions, Data, VertexCount), MaterialOf))
             Counter("map_triangles_unread") += Bad;
 
@@ -961,7 +932,8 @@ namespace
                                           DynSize, "dynent_" + std::to_string(List) + "_", Model, Scene, Models);
         if (const int64_t Com = Root("comworld"); Com >= 0)
             Treyarch::Lights(Img, Off(At<uint64_t>(Img, Com + ComLights)), At<uint32_t>(Img, Com + ComLightCount),
-                             { 600, 168, 84, 188, 204, 72, 192, true }, Scene);   // radius 204 (200: cut_on, 0.0001), fov_feather 192
+                             { .Size = 600, .Color = 168, .Dir = 84, .CosHalfFov = 188, .Radius = 204, .Origin = 72, .Feather = 192, .DirShines = true,
+                               .Unit = Maps::CandelaAtOneInch }, Scene);   // radius 204 (200: cut_on, 0.0001), fov_feather 192
 
         // ---- the entities as the map_ents text: { "key" "value" ... } per entity; a brush model's
         // its model index as "*N". The trigger_list's entities after them, the first ones each
@@ -969,6 +941,7 @@ namespace
         // entities, trigger_hurt's two the sky-sized last; the radius and box triggers after them
         // have none)
         Scene.MapEnts = EntityString();
+        if (const size_t Left = Treyarch::PlaceBrushModels(Scene)) Counter("map_brushmodels_unplaced") += Left;
         AddVehicleModels(Scene, Models);   // a vehicle kept as a script_model of its model
         if (Root("trigger_list") >= 0) AddTriggers(Scene, TriggerModelCount, "trigger_list");
 
@@ -986,9 +959,13 @@ namespace
         AddNavigation(Scene, "navmesh", 6, 0x10, 8, 0x10, true);
         AddNavigation(Scene, "navvolume", 4, 0x10, 8, 0x10);
 
-        // ---- the sky: the first lighting state's first sky model but the black default
+        // ---- the sky: the first lighting state's first sky model but the black default; the sun's
+        // brightness, its linear colour's (0x58) times its intensity (0x64, 2^stops: as Black Ops III's)
         if (const int64_t Lit = Root("lighting"); Lit >= 0 && At<uint32_t>(Img, Lit + LightingStateCount) > 0)
             if (const int64_t State = Off(At<uint64_t>(Img, Lit + LightingStates)); State >= 0)
+            {
+                for (int J = 0; J < 3; J++)
+                    Scene.Sky.SunBrightness = std::max(Scene.Sky.SunBrightness, At<float>(Img, State + StateSunColor + J * 4) * At<float>(Img, State + StateSunIntensity));
                 for (int K = 0; K < 4; K++)
                 {
                     const uint64_t Address = At<uint64_t>(Img, State + StateSky + K * StateSkyStride);
@@ -1003,6 +980,8 @@ namespace
                     for (int J = 0; J < 3; J++) Scene.Sky.Sun[J] = -Forward[J];
                     break;
                 }
+            }
+        if (Scene.Sky.SunBrightness <= 0.0f) Scene.Sky.SunBrightness = Treyarch::UsualSun;
         // without --install, a placed model whose mesh is in the packages is not read (ExportMap's
         // map_models_unread, counted under models_need_install too)
         if (Pkg == nullptr)
@@ -1044,7 +1023,7 @@ namespace
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override
         {
             return std::make_unique<Bo4Zone>(std::string(), nullptr,
-                                             std::vector<std::shared_ptr<const Bo4DiskExport::MaterialBook>>());
+                                             std::vector<std::shared_ptr<const Treyarch::MaterialBook>>());
         }
 
         // en_core_common's strings, their keys hashed (Treyarch::HashedLocalizeKey): multiplayer

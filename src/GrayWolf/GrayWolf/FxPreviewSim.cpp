@@ -22,7 +22,7 @@ namespace
         KColor, KSize0, KSize1, KRotation, KInitialRotation, KScale, KAtlas, KMaterial, KModel, KChild, KEmit,
         KChildSeed, KSparkSpeed, KSparkDir0, KSparkDir1, KBounce,
         // after the spark fountain's bounces (KBounce + 8): what came later
-        KMeshTri = KBounce + 16, KMeshU, KMeshV, KPos0, KPos1, KPos2, KElastic,
+        KMeshTri = KBounce + 16, KMeshU, KMeshV, KPos0, KPos1, KPos2, KElastic, KSimScale,
     };
 
     uint64_t Mix(uint64_t X)
@@ -163,6 +163,14 @@ namespace
         if (P.LightIntensity <= 0 && E.Light.Brightness > 0) P.LightIntensity = E.Light.Brightness;
     }
 
+    // the atlas's cell Index, under its count
+    void AtlasCell(const Element& E, int Index, float* Uv)
+    {
+        Uv[2] = 1.0f / E.AtlasCols;
+        Uv[3] = 1.0f / E.AtlasRows;
+        Uv[0] = (Index % E.AtlasCols) * Uv[2];
+        Uv[1] = (float)(Index / E.AtlasCols) * Uv[3];   // the row: an integer
+    }
     void AtlasAt(const Element& E, const Rng& R, int64_t Seq, float Life, float Age, float* Uv)
     {
         const int Count = E.AtlasCols * E.AtlasRows;
@@ -177,11 +185,7 @@ namespace
         if (E.AtlasOverLife) Index += (int)(Count * (Life > 0 ? std::clamp(Age / Life, 0.0f, 1.0f) : 0.0f));
         else if (E.AtlasFps) Index += (int)(E.AtlasFps * Age / 1000.0f);
         if (E.AtlasLoopLimited && Index >= Count * std::max(1, E.AtlasLoops)) Index = Count - 1;
-        Index = ((Index % Count) + Count) % Count;
-        Uv[2] = 1.0f / E.AtlasCols;
-        Uv[3] = 1.0f / E.AtlasRows;
-        Uv[0] = (Index % E.AtlasCols) * Uv[2];
-        Uv[1] = (float)(Index / E.AtlasCols) * Uv[3];   // the row: an integer
+        AtlasCell(E, ((Index % Count) + Count) % Count, Uv);
     }
 
     float MaxOf(const Range& R) { return R.Base + std::max(0.0f, R.Amp); }
@@ -494,8 +498,8 @@ namespace
 
     // what a field does at X moving at V (units/msec) Age msec into the life of a particle
     // spawned at the run's SpawnMsec: an acceleration in units/msec^2; Kill set when an
-    // attractor kills it there
-    Vec FieldAt(const LiveField& L, const Vec& X, const Vec& V, float Age, float Life, double SpawnMsec, float Dt, bool& Kill)
+    // attractor kills it there; Drift: a field that moves the particle adds its units/msec there
+    Vec FieldAt(const LiveField& L, const Vec& X, const Vec& V, float Age, float Life, double SpawnMsec, float Dt, bool& Kill, Vec* Drift = nullptr)
     {
         const ForceField& F = *L.F;
         const float T = (float)(SpawnMsec + Age - L.Start);   // the field's own time
@@ -599,6 +603,11 @@ namespace
         // a game's field: a velocity field sets the velocity (the step ends at its velocity), a
         // force adds its vector to the velocity each update (60 a second here: the games do it
         // each client frame, whatever its length)
+        if (F.Moves)
+        {
+            if (Drift) *Drift = Add(*Drift, Mul(A, 1.0f / 1000.0f));
+            return {};
+        }
         if (F.PerUpdate)
         {
             if (F.Velocity) return Mul(Sub(Mul(A, 1.0f / 1000.0f), V), 1.0f / std::max(1.0f, Dt));
@@ -638,16 +647,16 @@ namespace
             B0 = B1;
             if (Resting) continue;
             const Vec V = Add(Bv, U);
-            Vec A{};
+            Vec A{}, Drift{};
             bool Kill = false;
-            for (const LiveField& L : Fields) A = Add(A, FieldAt(L, X, V, T1 - Dt, Life, SpawnMsec, Dt, Kill));
+            for (const LiveField& L : Fields) A = Add(A, FieldAt(L, X, V, T1 - Dt, Life, SpawnMsec, Dt, Kill, &Drift));
             if (Kill)
             {
                 M.Dead = true;
                 break;
             }
             U = Add(U, Mul(A, Dt));
-            D = Add(D, Mul(U, Dt));
+            D = Add(D, Mul(Add(U, Drift), Dt));
             X = Add(B1, D);
             M.Vel = Add(Bv, U);
             if (!E.Collide || X[2] >= Ground || M.Vel[2] >= 0) continue;
@@ -1080,8 +1089,8 @@ void Simulator::Run(const Instance& I, double Now, Frame& Out)
             {
                 // a baked particle sim, as the games draw it (iw6 0x1402cc020 decoding with
                 // 0x1402cd050; s1 0x28d2e0/0x28e670, h1 0x3b51b0/0x3b6530, s2 0x4ed190/0x4ee570):
-                // while the particle is younger than the sim's duration (nothing after it), frame
-                // floor(age s * playbackRate), each record lerped to its next-frame values by the
+                // while the particle is younger than the sim's duration (nothing after it, the last frame
+                // under holdLastFrame), frame floor(age s * playbackRate), each record lerped to its next-frame values by the
                 // fraction; a sim particle at min + u16/65535 * boundsDelta from the particle, in
                 // its effect's frame (not the particle's angles); half extents u16/65535 * maxWidth
                 // (maxHeight) times the element's size; turned by the element's rotation +
@@ -1091,8 +1100,10 @@ void Simulator::Run(const Instance& I, double Now, Frame& Out)
                 // particle id; the colour table tints the element's colour (AW and after)
                 const ParticleSimData& Sd = *E.Sim;
                 const double Sec = Age / 1000.0;
-                if (!(Sec < Sd.Duration)) continue;
-                const double At = Sec * Sd.Rate;
+                const bool Over = !(Sec < Sd.Duration);
+                if (Over && !Sd.HoldLastFrame) continue;
+                const double At = Over ? (double)Sd.Frames.size() - 1 : Sec * Sd.Rate;
+                const float Scale = Sd.Scale.Base + Sd.Scale.Amp * R(KSimScale);
                 const size_t Fi = (size_t)std::max(0.0, std::floor(At));
                 if (Fi >= Sd.Frames.size()) continue;
                 const float Fr = (float)std::clamp(At - Fi, 0.0, 1.0);
@@ -1113,9 +1124,12 @@ void Simulator::Run(const Instance& I, double Now, Frame& Out)
                     const Rng Rp(I.Seed, Ei, -2 - (int64_t)Q[7]);
                     const float Tn = Fr / std::max(1e-6f, Sd.Duration * Sd.Rate) + U(Q[6]) * Sd.Duration;
                     if (Sd.PerParticle) VisualAt(E, Rp, Life, std::clamp(Tn, 0.0f, 1.0f) * Life, Sp);
-                    AtlasAt(E, Rp, S.Seq, Life, std::clamp(Tn, 0.0f, 1.0f) * Life, Sp.Uv);
+                    if (const int Cells = E.AtlasCols * E.AtlasRows; Cells > 1 && !Sd.Cells.empty())
+                        AtlasCell(E, Sd.Cells[(size_t)(First + J) * 2 + (Fr >= 0.5f ? 1 : 0)] % Cells, Sp.Uv);
+                    else
+                        AtlasAt(E, Rp, S.Seq, Life, std::clamp(Tn, 0.0f, 1.0f) * Life, Sp.Uv);
                     Vec L;
-                    for (int K = 0; K < 3; K++) L[K] = (Lerp16(Q, K) / 65535.0f * Sd.Delta[K] + Sd.Min[K]) * Sd.Scale;
+                    for (int K = 0; K < 3; K++) L[K] = (Lerp16(Q, K) / 65535.0f * Sd.Delta[K] + Sd.Min[K]) * Scale;
                     const Vec W = Add(Pos, P.Frame.Dir(L));
                     for (int K = 0; K < 3; K++) Sp.Pos[K] = W[K];
                     Sp.Size[0] *= Lerp16(Q, 3) / 65535.0f * Sd.MaxWidth;

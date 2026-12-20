@@ -293,6 +293,8 @@ namespace
         // AlsoBeside those of the zones served beside it (MW4: the map's _subset_ai zone)
         void SpawnPoints(std::vector<IwctxReaders::MapEntity>& Out, bool AlsoBeside) const;
 
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
+
         // its characters' bodies and heads, of the zone and those served beside it (IwctxAnimOwners::BodyHeads)
         std::vector<std::pair<std::string, std::vector<std::string>>> CharacterHeads() override;
 
@@ -1062,9 +1064,10 @@ namespace
                 const uint64_t A = Live().Addr((uint64_t)Pos);
                 const uint64_t Mips = Get<uint64_t>(A + 0x30);
                 const uint32_t Count = Get<uint8_t>(A + 0x2e) & 0xF;
-                if (Get<uint64_t>(A + 0x38) != 0 || Mips == 0 || Count == 0 || CoDAssets::GamePackageCache == nullptr) return std::string();
+                if (Get<uint64_t>(A + 0x38) != 0 || Mips == 0 || Count == 0) return std::string();
+                if (LacksPackages()) return std::string(StreamedNoInstall);
                 for (uint32_t K = 0; K < Count; K++)
-                    if (CoDAssets::GamePackageCache->Exists(Get<uint64_t>(Mips + K * 24))) return std::string();
+                    if (CoDAssets::InPackages(Get<uint64_t>(Mips + K * 24))) return std::string();
                 return std::string("streamed: none of its mip levels is in a package of the install (a texture the game streams on demand, "
                                    "or a pack not installed; ") + CoDAssets::GamePackageCache->Describe() + ")";
             };
@@ -1586,8 +1589,9 @@ namespace
                 if (Uv + (L + 2) * 8 <= Z->second.PosSize) std::memcpy(Out + L * 2, Z->second.Pos + Uv + (L + 1) * 8, 8);
             return N;
         };
-        std::unordered_map<uint32_t, std::string> Materials;
-        const auto MaterialOf = [&](uint32_t Index) -> const std::string& {
+        // a surface's material, nullopt when the game never draws it (caulk, a shadow caster): no surface then
+        std::unordered_map<uint32_t, std::optional<std::string>> Materials;
+        const auto MaterialOf = [&](uint32_t Index) -> const std::optional<std::string>& {
             auto Found = Materials.find(Index);
             if (Found == Materials.end())
             {
@@ -1601,7 +1605,7 @@ namespace
                     for (const auto& I : Mat.Images)
                         std::fprintf(Dbg, "[map material]   %s semantic %x %s at %llx (%s)\n", Mat.MaterialName.c_str(), I.SemanticHash, I.ImageName.c_str(),
                                      (unsigned long long)I.ImagePtr, ZoneOf(I.ImagePtr).c_str());
-                Found = Materials.emplace(Index, Maps::AddMaterial(Scene, Mat)).first;
+                Found = Materials.emplace(Index, MaterialDrawn(Mat) ? std::optional<std::string>(Maps::AddMaterial(Scene, Mat)) : std::nullopt).first;
             }
             return Found->second;
         };
@@ -1619,8 +1623,13 @@ namespace
                 return;
             }
             const DrawData& Dz = Z->second;
-            const std::string& Material = MaterialOf(At<uint32_t>(Img, Sf + SfMaterial));
+            const std::optional<std::string>& Material = MaterialOf(At<uint32_t>(Img, Sf + SfMaterial));
             const uint16_t Faces = At<uint16_t>(Img, Sf + SfFaces), Vertices = At<uint16_t>(Img, Sf + SfVertices);
+            if (!Material)
+            {
+                Counter("map_triangles_not_drawn") += Faces;
+                return;
+            }
             const uint32_t TableCount = At<uint16_t>(Img, Sf + SfTables);
             const uint64_t TableAt = Dz.Tables + (uint64_t)At<uint32_t>(Img, Sf + SfTable) * 32;
             const uint64_t PackedAt = Dz.Packed + At<uint32_t>(Img, Sf + SfPacked);
@@ -1634,7 +1643,7 @@ namespace
                     Counter("map_triangles_unread") += 1;
                     continue;
                 }
-                if (!Mesh.Triangle(Material, FirstKey[S] + X[0], FirstKey[S] + X[1], FirstKey[S] + X[2])) Counter("map_triangles_unread") += 1;
+                if (!Mesh.Triangle(*Material, FirstKey[S] + X[0], FirstKey[S] + X[1], FirstKey[S] + X[2])) Counter("map_triangles_unread") += 1;
             }
         }, MoreUvs);
 
@@ -1663,7 +1672,10 @@ namespace
             Model.AssetPointer = Address;
             ExportWriters::LiveModel Read;
             std::string Crash;
-            const bool Added = ExportWriters::ReadModel(Model, Read, Crash) == 0 && Maps::AddModel(Scene, N, Read);
+            size_t Hidden = 0;
+            const bool Added = ExportWriters::ReadModel(Model, Read, Crash) == 0 &&
+                               Maps::AddModel(Scene, N, Read, [this](const XMaterial_t& M) { return MaterialDrawn(M); }, &Hidden);
+            if (Hidden) Counter("map_model_faces_not_drawn") += Hidden;
             Counter(Added ? "map_models_beside" : "map_models_beside_unread") += 1;
             Beside.emplace(Address, Added ? N : std::string());
             return Added ? N : std::string();

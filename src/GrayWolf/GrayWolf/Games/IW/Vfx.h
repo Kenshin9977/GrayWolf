@@ -68,6 +68,7 @@ namespace Vfx
         std::vector<Field> Fields;   // offsets from the data's start ({type, flags} header included)
         AssetKind Assets = AssetKind::None;
         int64_t AssetList = -1;      // the linked asset list {pointer, i32 count} in the data, -1 none
+        int64_t AssetAt = -1;        // or the one linked asset, in the data itself, -1 none
     };
 
     struct Layout

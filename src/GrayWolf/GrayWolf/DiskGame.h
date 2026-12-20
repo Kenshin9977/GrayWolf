@@ -413,7 +413,15 @@ namespace DiskGame
         uint32_t Hash = 0;
         std::string Image;
     };
-    using MaterialBook = std::map<std::string, std::vector<MaterialImage>>;
+    struct BookedMaterial
+    {
+        std::vector<MaterialImage> Images;
+        bool NoDraw = false;   // XMaterial_t's
+        // XMaterial_t's, for a game whose zones say so (IDiskZone::BooksShading): what draws it
+        std::string Techset;
+        std::vector<std::vector<uint8_t>> Constants;
+    };
+    using MaterialBook = std::map<std::string, BookedMaterial>;
     class IDiskZone;
 
     // What a run writes, the same for every game.
@@ -651,9 +659,14 @@ namespace DiskGame
         // then closed). Only one zone is in use at a time.
         virtual bool Park() { return false; }
         virtual void Resume() {}
-        // The images of every material it defines whole, by name, as its reader reads them; false
+        // The images of every material it defines whole (and whether it is never drawn), by name, as its reader reads them; false
         // when its reader reads none (Context::MaterialsElsewhere)
         virtual bool MaterialImages(MaterialBook&) { return false; }
+        // Its material books hold each material's technique set and shader constants too
+        virtual bool BooksShading() const { return false; }
+        // Whether its game keeps data in packages this export was not given (no --install): said once
+        // by the run, with what is then missing
+        virtual bool LacksPackages() const { return false; }
 
         // The one dispatch: K's exporter, false when this reader has none ("not supported").
         bool Export(Kind K, const Context& C, Totals& T) const;
@@ -794,6 +807,10 @@ namespace DiskGame
         // pulled from. By default the zone's folder; a game whose zones sit in a subfolder of the
         // install (Black Ops 6's cod24\, sp24\) names the install above it.
         virtual std::string InstallOfZone(const std::string& Zone) const;
+        // The game whose build a zone is of: a title's other one when it opens that one's zones too (a
+        // campaign zone given to its multiplayer's id). A run reads a zone's strings with the cipher of
+        // that game (EnsureStringCipher). By default this one.
+        virtual const IDiskGame& GameOfZone(const std::string&) const { return *this; }
         // The language a zone is of, a Languages code ("" for a zone of no language): by default
         // the language folder it is in or its name's first word (Languages::OfZone). A run whose
         // input names several zones (a folder, a pattern) leaves out those of the languages it

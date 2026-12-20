@@ -65,6 +65,13 @@ public:
         // drawn into the shadow maps only; wc_tools)
         int64_t MaterialTechniques = -1;
         int DrawnTechniqueFirst = 0, DrawnTechniqueEnd = 0;
+        // Material's gameFlags (u32, bit 0 nodraw; -1: not read): such a world surface is left out
+        // too (Black Ops II's shadowcaster has the techniques of an unlit one)
+        int64_t MaterialGameFlags = -1;
+        // the brush models (glass panes, doors, script pieces) are centred on their entity's origin:
+        // moved to it
+        bool PlaceBrushModels = false;
+        bool PlaceDestructibles = false;   // the entity string's, whole (ZonekitZone::AddDestructibles)
         // ComWorld: the primary light count and array, a light's size
         int64_t LightCount = 8, Lights = 0xc, LightSize = 0;
         // a light's dAttenuation and falloff[4] (Black Ops II 0x48, 0x60; -1: not read)
@@ -102,6 +109,9 @@ protected:
     // ReadMap for a title of the family, its materials read by the live reader
     bool ReadLevel(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models, const Level32Layout& L,
                    const std::function<XMaterial_t(uint64_t)>& Material);
+    // The reflection probe most triangles of each world material name (GfxSurface + 0x35, u8 in
+    // Black Ops and II), by the material's name without its folder
+    std::map<std::string, uint32_t> MaterialProbes(const Level32Layout& L) const;
     // The anim owners' weapon documents (GscAnimOwners::WeaponDocument) of the weapons and
     // attachment uniques this zone defines
     void WeaponDocuments(std::vector<std::pair<std::string, std::string>>& Out, const WeaponLayout& L) const;

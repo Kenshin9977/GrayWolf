@@ -167,6 +167,9 @@ namespace FxPreview
         // velocity field sets the velocity (Velocity)
         float Cell[3] = {}, Angles[3] = {}, Scale = 1;
         bool Constant = false, Turned = true, PerUpdate = false, Scaled = false;
+        // Infinite Warfare's: both types move the particle itself, by their vector times the time
+        // (iw7 0x140d26ca0), and leave its velocity alone
+        bool Moves = false;
         float ElementScale = 1;   // its element's scale, Scale when the game scales it (Scaled)
         // Ghosts' to WWII's: the vector field element (Carrier, its index in the effect) whose
         // every particle carries one, moved with it; per visual sample of that element, the
@@ -188,7 +191,12 @@ namespace FxPreview
     {
         float Rate = 30, Duration = 0, Min[3] = {}, Delta[3] = {}, MaxWidth = 0, MaxHeight = 0;
         bool PerParticle = false, TableColor = true;
-        float Scale = 1;   // Infinite Warfare's InitParticleSim scaleFactor: its positions times it (iw7 0x140a91420)
+        // Infinite Warfare's InitParticleSim (iw7 0x140a931a0): its positions times a factor drawn once
+        // an element particle, the last frame held past Duration, and each sim particle's atlas cell in
+        // its frame and (from half way) the next one's (empty: the element's own atlas rule)
+        Range Scale{ 1, 0 };
+        bool HoldLastFrame = false;
+        std::vector<uint8_t> Cells;
         std::vector<std::pair<uint32_t, uint32_t>> Frames;   // first particle, count
         std::vector<std::array<float, 4>> Colors;
         std::vector<uint16_t> Particles;

@@ -57,6 +57,8 @@ namespace Iw3Family
         std::string AssetName(DiskGame::Kind K, int64_t Pos) const override;
 
         const std::string& InstallDir() const { return Install; }
+        // an image's .iwi file as the .iwd archives hold it (null: they do not)
+        std::unique_ptr<uint8_t[]> PackedImage(const std::string& ImageName, uint32_t& Size);
 
     private:
         std::string Install;

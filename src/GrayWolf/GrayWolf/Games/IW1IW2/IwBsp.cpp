@@ -2,6 +2,8 @@
 
 #include "IwBsp.h"
 
+#include "IwImages.h"
+
 #include <algorithm>
 #include <cstring>
 #include <tuple>
@@ -19,10 +21,12 @@ namespace
         // collision vertices, triangles, partitions, AABB tree (SIZE_MAX: none)
         size_t Patches, CollisionVertices, CollisionIndices, PatchRefs;
         size_t Triangles, Partitions, AabbTree;
+        size_t Lightmaps, LightmapPage;   // the pages, the bytes of one
+        size_t GridPoints, GridColors, Lights;
     };
     constexpr size_t None = SIZE_MAX;
-    const Layout V59{ 33, 0, 6, 7, 8, 29, 44, 2, 3, 4, 27, 24, 25, 26, 23, None, None, None };   // CoD1
-    const Layout V4{ 39, 0, 7, 8, 9, 37, 68, 4, 5, 6, 35, None, 29, None, None, 31, 33, 34 };    // CoD2
+    const Layout V59{ 33, 0, 6, 7, 8, 29, 44, 2, 3, 4, 27, 24, 25, 26, 23, None, None, None, 1, LightmapBytes, None, None, 30 };   // CoD1
+    const Layout V4{ 39, 0, 7, 8, 9, 37, 68, 4, 5, 6, 35, None, 29, None, None, 31, 33, 34, 1, BasisPageBytes, 2, 3, None };     // CoD2
 
     template <class T> T At(const uint8_t* P)
     {
@@ -100,6 +104,7 @@ bool ParseBsp(const uint8_t* Data, size_t Size, BspFile& Out, std::string& Error
     }
     if (!(P = Lump(L->Vertices, L->VertexSize, N))) return false;
     Out.Vertices.resize(N);
+    Out.LightmapUvs.resize(N * 2);
     for (size_t I = 0; I < N; I++)
     {
         const uint8_t* V = P + L->VertexSize * I;
@@ -108,6 +113,7 @@ bool ParseBsp(const uint8_t* Data, size_t Size, BspFile& Out, std::string& Error
         if (Out.Version == 59)   // pos, uv, lightmap uv, normal, colour
         {
             std::memcpy(O.Uv, V + 12, 8);
+            std::memcpy(&Out.LightmapUvs[2 * I], V + 20, 8);
             std::memcpy(O.Normal, V + 28, 12);
             std::memcpy(O.Color, V + 40, 4);
         }
@@ -116,7 +122,26 @@ bool ParseBsp(const uint8_t* Data, size_t Size, BspFile& Out, std::string& Error
             std::memcpy(O.Normal, V + 12, 12);
             std::memcpy(O.Color, V + 24, 4);
             std::memcpy(O.Uv, V + 28, 8);
+            std::memcpy(&Out.LightmapUvs[2 * I], V + 36, 8);
         }
+    }
+    if (!(P = Lump(L->Lightmaps, L->LightmapPage, Out.LightmapPages))) return false;
+    Out.Lightmaps.assign(P, P + Out.LightmapPages * L->LightmapPage);
+    if (L->GridPoints != None)
+    {
+        static_assert(sizeof(BspFile::GridPoint) == 8);
+        if (!(P = Lump(L->GridPoints, 8, N))) return false;
+        Out.GridPoints.resize(N);
+        if (N) std::memcpy(Out.GridPoints.data(), P, N * 8);
+        if (!(P = Lump(L->GridColors, 24, N))) return false;
+        Out.GridColors.assign(P, P + N * 24);
+    }
+    if (L->Lights != None)
+    {
+        static_assert(sizeof(BspFile::Light) == 72);
+        if (!(P = Lump(L->Lights, 72, N))) return false;
+        Out.Lights.resize(N);
+        if (N) std::memcpy(Out.Lights.data(), P, N * 72);
     }
     if (!(P = Lump(L->Indices, 2, N))) return false;
     Out.Indices.resize(N);
@@ -128,7 +153,7 @@ bool ParseBsp(const uint8_t* Data, size_t Size, BspFile& Out, std::string& Error
         auto& S = Out.Soups[I];
         const uint8_t* R = P + 16 * I;
         S.Material = At<uint16_t>(R);
-        S.DrawOrder = At<uint16_t>(R + 2);
+        S.Lightmap = At<uint16_t>(R + 2);
         S.FirstVertex = At<uint32_t>(R + 4);
         S.VertexCount = At<uint16_t>(R + 8);
         S.IndexCount = At<uint16_t>(R + 10);

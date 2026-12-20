@@ -2124,7 +2124,7 @@ namespace
         if (L.Kind == Light::Type::Spot)
         {
             E["fov_outer"] = Num((std::min)(179.0, 2.0 * L.OuterHalfAngle() * Deg));
-            if (L.HasInner()) E["fov_inner"] = Num((std::min)(179.0, 2.0 * L.InnerHalfAngle() * Deg));
+            if (L.HasInner() && !L.InnerFromShape) E["fov_inner"] = Num((std::min)(179.0, 2.0 * L.InnerHalfAngle() * Deg));
         }
         if (L.Shadows >= 0) E["PRIMARY_NOSHADOWMAP"] = L.Shadows ? "0" : "1";
         for (const char* State : { "lightingstate1", "lightingstate2", "lightingstate3", "lightingstate4" }) E[State] = "1";
@@ -3495,7 +3495,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         for (const Instance& I : *List)
         {
             // a scriptable's hidden states (another level of an upgradable building) would overlap the one shown
-            if (I.Model.empty() || Scene.Hidden(I.Group)) continue;
+            if (I.Model.empty() || Scene.LeftOut(I.Group)) continue;
             if (!Within(I.Origin)) Stats.BeyondWorld++;
             else if (!Scene.Models.count(I.Model) && !Target->PlacesUnwrittenModels() && !Target->Stock(I.Model, "xmodel.gdf")) Stats.ModelsLeftOut++;
             else if (I.Scale < Target->MinModelScale()) Stats.ScaledToNothing++;

@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -23,11 +24,15 @@ namespace Maps
 {
     // Adds M once (by name) and returns the name surfaces use for it.
     std::string AddMaterial(MapScene& Scene, const XMaterial_t& M);
+    // The scene without these materials and the surfaces that have them (a model left with none goes too): how many triangles
+    size_t DropMaterials(MapScene& Scene, const std::set<std::string>& Names);
     // The model's loaded LOD as Scene.Models[Name], its materials added; false without a triangle.
     // Drawn (when set) leaves out the surfaces of a material the game does not draw as geometry
     // (a shadow caster), counted in Hidden.
     bool AddModel(MapScene& Scene, const std::string& Name, const ExportWriters::LiveModel& M,
                   const std::function<bool(const XMaterial_t&)>& Drawn = nullptr, size_t* Hidden = nullptr);
+    // Drops M's faces that hang on one of Bones (a destructible's broken parts); the number dropped
+    size_t HideBones(ExportWriters::LiveModel& M, const std::set<uint32_t>& Bones);
     // The terrain alone (map_content terrain): the world meshes named "terrain*" and their materials
     // and images; models, instances, lights, entities and collision dropped
     void KeepTerrain(MapScene& Scene, std::map<std::string, uint64_t>& Models);
@@ -134,6 +139,7 @@ namespace Maps
         WorldBuilder::FetchLightmapUv LightmapUv;
         // a surface's primary light, a u8 at this offset (-1: not read; 0: none, Surface::NoPrimary)
         int64_t PrimaryLight = -1;
+        uint8_t OnlyPrimary = 0;   // not 0: the one whose light the lightmap's pages hold, any other as none
     };
     // Adds one world mesh per brush model with triangles; the triangles left out (a vertex not read).
     size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch& Read,

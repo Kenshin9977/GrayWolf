@@ -109,7 +109,7 @@ namespace
             { "billboardSprite", E::Billboard }, { "orientedSprite", E::Oriented }, { "tail", E::Tail }, { "geoTrail", E::Trail },
             { "cloud", E::Cloud }, { "sparkCloud", E::Cloud }, { "model", E::Model }, { "lightOmni", E::Light },
             { "lightSpot", E::SpotLight }, { "decal", E::Decal }, { "flare", E::LensFlare }, { "beam", E::Beam },
-            { "runner", E::Runner }, { "vfxLight", E::Light },
+            { "runner", E::Runner }, { "vfxLight", E::Light }, { "vectorField", E::VectorField },
         };
         for (const auto& [N, Ty] : Types)
             if (T == N) return Ty;
@@ -468,23 +468,19 @@ namespace
     {
         using namespace FxPreview;
         // a particle sim the export holds whole (Infinite Warfare's, Vfx.cpp): its baked frames,
-        // played as Ghosts' to WWII's (the same decoder, iw7 0x140a95550), its positions times
-        // InitParticleSim's scaleFactor (its mean; the draw, iw7 0x140a91420, scales them by a
-        // factor taken to be it); holdLastFrame and the sim's own arrays (0x58, 0x60) not applied
+        // played as Ghosts' to WWII's (the same decoder, iw7 0x140a95550), with InitParticleSim's
+        // scaleFactor and holdLastFrame as its draw (0x140a931a0) has them. Not applied: its angles
+        // about x and y (particleAnglesXY, an oriented sprite's or a model's)
         if (const Json* M = St.Find("init", "InitParticleSim"))
             if (const auto A = M->find("assets"); A != M->end() && A->is_array())
                 for (const auto& V : *A)
                     if (V.is_object())
                         if (auto S = ReadParticleSimDef(V.value("particleSimDef", Json()), "iw7"))
                         {
-                            const float Scale = 0.5f * (At(*M, "scaleFactor", 0, 1) + At(*M, "scaleFactor", 1, 1));
-                            if (Scale > 0 && Scale != 1)
-                            {
-                                auto C = std::make_shared<ParticleSimData>(*S);
-                                C->Scale = Scale;
-                                S = std::move(C);
-                            }
-                            El.Sim = std::move(S);
+                            auto C = std::make_shared<ParticleSimData>(*S);
+                            C->Scale = MinMax(At(*M, "scaleFactor", 0, 1), At(*M, "scaleFactor", 1, 1));
+                            C->HoldLastFrame = M->value("holdLastFrame", false);
+                            El.Sim = std::move(C);
                             El.Type = ElemType::Billboard;
                             break;
                         }
@@ -548,9 +544,11 @@ namespace
                 F.Name = "ForceDragGraph";
                 if (*std::max_element(F.Gain.begin(), F.Gain.end()) > 0) El.Fields.push_back(F);
             }
-        // a vector field: its def when the export gives it, else its shape from its name; its
-        // strength over the particle's life from VectorFieldGraph's first curve (a guess: the
-        // graph's sense is not read)
+        // a vector field: its def when the export gives it, else its shape from its name. Infinite
+        // Warfare's (the only ones with a def) as its code sets one at each update (0x140d29280,
+        // 0x1405d9820): at its particle, turned by that one's angles, its boxes times the particle's
+        // size's first channel, its strength the second. A later game's strength over the particle's
+        // life from VectorFieldGraph's first curve (a guess: the graph's sense is not read)
         if (const Json* M = St.Find("init", "InitVectorField"))
             if (const auto A = M->find("assets"); A != M->end() && A->is_array())
                 for (const auto& V : *A)
@@ -559,7 +557,16 @@ namespace
                     if (!V.is_object() || !ReadVectorField(V, Fs)) continue;
                     for (ForceField& F : Fs)
                     {
-                        if (const Json* G = St.Find("update", "VectorFieldGraph"))
+                        if (F.PerUpdate)
+                        {
+                            F.Turned = F.Scaled = F.Moves = true;
+                            for (const auto& Vs : El.Visual)
+                            {
+                                F.ScaleBase.push_back(Vs.Size[0].Base), F.ScaleAmp.push_back(Vs.Size[0].Amp);
+                                F.GainBase.push_back(Vs.Size[1].Base), F.GainAmp.push_back(Vs.Size[1].Base + Vs.Size[1].Amp);
+                            }
+                        }
+                        else if (const Json* G = St.Find("update", "VectorFieldGraph"))
                             if (const auto Cs = CurvesOf(*G); !Cs.empty())
                             {
                                 F.GainOverParticle = true;
@@ -628,7 +635,20 @@ bool ReadPreview(const nlohmann::json& J, FxPreview::Effect& Fx, std::string& Er
         FxPreview::Element El;
         try
         {
-            if (Element(E, (*Ss)[0], El, Fx.Game == "iw7")) Fx.Elements.push_back(std::move(El));
+            if (!Element(E, (*Ss)[0], El, Fx.Game == "iw7")) continue;
+            if (Fx.Game == "iw7")
+            {
+                // its vector fields act on the effect's states under flag bit 26 (iw7 0x140d26701)
+                El.UseEffectFields = (FlagsOf((*Ss)[0]) & 0x4000000) != 0;
+                for (auto F = El.Fields.begin(); F != El.Fields.end();)
+                {
+                    if (!F->Moves) { ++F; continue; }
+                    F->Carrier = (int)Fx.Elements.size();
+                    Fx.Fields.push_back(std::move(*F));
+                    F = El.Fields.erase(F);
+                }
+            }
+            Fx.Elements.push_back(std::move(El));
         }
         catch (const std::exception&) {}
     }

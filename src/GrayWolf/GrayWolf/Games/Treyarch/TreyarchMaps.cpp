@@ -56,6 +56,7 @@ void DynamicEntities(ByteView Img, int64_t List, uint32_t Count, int64_t Stride,
 
 void Lights(ByteView Img, int64_t List, uint32_t Count, const LightFields& F, Maps::MapScene& Scene)
 {
+    Scene.LampUnit = F.Unit;
     for (uint32_t K = 0; List >= 0 && K < Count; K++)
     {
         const int64_t L = List + (int64_t)K * F.Size;
@@ -69,6 +70,8 @@ void Lights(ByteView Img, int64_t List, uint32_t Count, const LightFields& F, Ma
             Out.Dir[J] = At<float>(Img, L + F.Dir + J * 4) * (F.DirShines ? -1.0f : 1.0f);
             Out.Color[J] = At<float>(Img, L + F.Color + J * 4);
         }
+        if (F.GivenAt >= 0)
+            if (const float D = At<float>(Img, L + F.GivenAt); D > 0.0f) Out.GivenAt = D;
         Out.CosHalfFovOuter = At<float>(Img, L + F.CosHalfFov);
         Out.Radius = At<float>(Img, L + F.Radius);
         // the feather: the part of the cone (0..1) the light fades over, from an inner cone of
@@ -76,6 +79,24 @@ void Lights(ByteView Img, int64_t List, uint32_t Count, const LightFields& F, Ma
         const float Feather = F.Feather >= 0 ? At<float>(Img, L + F.Feather) : -1.0f;
         if (Out.Kind == Maps::Light::Type::Spot && Feather >= 0.0f && Feather <= 1.0f)
             Out.CosHalfFovInner = std::cos(Out.OuterHalfAngle() * (1.0f - Feather));
+        if (F.Falloff >= 0 && F.GivenAt >= 0 && Out.Kind != Maps::Light::Type::Sun)
+        {
+            const float CutOn = At<float>(Img, L + F.Falloff), Reach = Out.Radius - CutOn;
+            if (Reach > 0.0f)
+            {
+                Out.HasFalloff = true;
+                Out.Attenuation = Out.GivenAt * Out.GivenAt;
+                Out.Falloff[0] = CutOn, Out.Falloff[1] = Out.Radius;
+                for (int J = 2; J < 4; J++) Out.Falloff[J] = CutOn + (Reach * At<float>(Img, L + F.Falloff + ((int64_t)J * 4)));
+            }
+        }
+        if (F.Superellipse >= 0 && Out.Kind == Maps::Light::Type::Spot)
+        {
+            // a circle's inner edge: the mean of the inner width and height
+            const float Inner = (At<float>(Img, L + F.Superellipse) + At<float>(Img, L + F.Superellipse + 8)) / 2.0f;
+            if (Inner >= 0.0f && Inner <= 1.0f)
+                Out.CosHalfFovInner = std::cos(std::atan(Inner * std::tan(Out.OuterHalfAngle()))), Out.InnerFromShape = true;
+        }
         const uint32_t Quality = F.ShadowQuality >= 0 ? At<uint32_t>(Img, L + F.ShadowQuality) : 0;
         if (Quality == 1) Out.Shadows = 0;
         else if (Quality == 3) Out.Shadows = 1;   // the only two values mp_sector's 254 lights hold
@@ -145,6 +166,34 @@ std::string EntityText(ByteView Img, int64_t Array, uint64_t Count, const std::f
     }
     return S;
 }
+}
+
+std::unordered_set<uint32_t> Treyarch::UndrawnSurfaces(const Maps::WorldLayout& L, const std::function<bool(uint64_t)>& Drawn)
+{
+    std::unordered_set<uint32_t> Out;
+    std::map<uint64_t, bool> Known;   // by the material's address
+    for (uint32_t S = 0; L.Surfaces >= 0 && S < L.SurfaceCount; S++)
+    {
+        const auto [It, New] = Known.try_emplace(ExportNaming::At<uint64_t>(*L.Image, L.Surfaces + ((int64_t)S * L.SurfaceSize) + L.Material), true);
+        if (New) It->second = Drawn(It->first);
+        if (!It->second) Out.insert(S);
+    }
+    return Out;
+}
+
+size_t Treyarch::PlaceBrushModels(Maps::MapScene& Scene)
+{
+    std::vector<Maps::Entity> Ents;
+    if (Scene.MapEnts.empty() || !Maps::ParseEntities(Scene.MapEnts, Ents)) return 0;
+    std::set<std::string> Volumes;
+    for (const auto& E : Ents)
+    {
+        const auto Class = E.find("classname"), Model = E.find("model");
+        if (Class != E.end() && Class->second == "volume_weathergrime" && Model != E.end() && Model->second.starts_with('*'))
+            Volumes.insert("brushmodel_" + Model->second.substr(1));
+    }
+    std::erase_if(Scene.Objects, [&](const Maps::Mesh& Object) { return Volumes.contains(Object.Name); });
+    return Maps::PlaceBrushModels(Scene, Ents).size();
 }
 
 void Treyarch::ExportMapEnts(const DiskGame::Context& C, DiskGame::Totals& T, const std::string& Zone, const std::string& Text)

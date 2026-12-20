@@ -19,9 +19,9 @@ namespace Iw64
 {
     namespace
     {
-        // GfxSky: skySurfCount (i32) at 0; srfTriangles_t at the start of a GfxSurface {vertexLayerData,
-        // firstVertex 4, vertexCount u16 8, triCount u16 10, baseIndex 12}
-        constexpr int64_t SkySurfCount = 0, SurfaceFirstVertex = 4, SurfaceTris = 10, SurfaceBaseIndex = 12;
+        // srfTriangles_t at the start of a GfxSurface {vertexLayerData, firstVertex 4, vertexCount u16 8,
+        // triCount u16 10, baseIndex 12}
+        constexpr int64_t SurfaceFirstVertex = 4, SurfaceTris = 10, SurfaceBaseIndex = 12;
         // GfxWorldDpvsStatic: smodelCount 0
         constexpr int64_t DpvsSModelCount = 0;
         // GfxBrushModel (60 bytes, no pointer): surfaceCount u16 at 52, startSurfIndex u16 at 54
@@ -154,8 +154,7 @@ namespace Iw64
             if (I >= VertexCount || Vertices < 0) return false;
             const int64_t P = Vertices + (int64_t)I * VertexSize;
             for (int K = 0; K < 3; K++) V.Pos[K] = At<float>(Img, P + K * 4);
-            const uint32_t Color = At<uint32_t>(Img, P + VertexColor);
-            std::memcpy(V.Color, &Color, 4);
+            V.SetD3dColor(At<uint32_t>(Img, P + VertexColor));
             V.Uv[0] = At<float>(Img, P + VertexUv);
             V.Uv[1] = At<float>(Img, P + VertexUv + 4);
             UnpackNormal(At<uint32_t>(Img, P + VertexNormal), V.Normal);
@@ -164,22 +163,34 @@ namespace Iw64
         const auto MaterialOf = [&](uint64_t Address) {
             return Off(Address) < 0 ? std::string() : Maps::AddMaterial(Scene, ReadXMaterial(Address, *Game.Readers));
         };
-        // the skies' surfaces (GfxSky: skySurfCount, skyStartSurfs): the box drawn with the sky
-        // image, which the import script puts in the world's background instead
-        std::unordered_set<uint32_t> SkySurfaces;
-        const int32_t SkyCount = At<int32_t>(Img, World + M.WorldSkyCount);
-        const int64_t Skies = Off(PointerAt(World + M.WorldSkies));
-        for (int32_t K = 0; Skies >= 0 && K < SkyCount; K++)
+        // the sky: the first sky's image, which the import script puts in the world's background; the
+        // skies' boxes are left out then
+        if (At<int32_t>(Img, World + M.WorldSkyCount) > 0)
+            if (const int64_t Sky = Off(PointerAt(World + M.WorldSkies)); Sky >= 0)
+                if (const int64_t SkyImg = Off(PointerAt(Sky + M.SkyImage)); SkyImg >= 0)
+                    if (const std::string N = StringAt(PointerAt(SkyImg + Game.Readers->Image.Name)); !N.empty())
+                    {
+                        Scene.Sky.Image = N;
+                        Scene.Images[N];
+                    }
+        std::unordered_set<uint32_t> Skip;
+        if (!Scene.Sky.Image.empty())
         {
-            const int64_t Sky = Skies + (int64_t)K * M.SkySize;
-            const int64_t List = Off(PointerAt(Sky + M.SkySurfs));
-            for (int32_t J = 0, N = At<int32_t>(Img, Sky + SkySurfCount); List >= 0 && J < N; J++)
-                SkySurfaces.insert(At<uint32_t>(Img, List + (int64_t)J * 4));
+            SkyList S;
+            S.Count = M.WorldSkyCount, S.Skies = M.WorldSkies, S.Size = M.SkySize, S.Surfaces = M.SkySurfs;
+            S.Sorted = M.Dpvs + M.DpvsSurfaces - 2 * Game.Readers->PointerSize, S.SortedBytes = 2;
+            Skip = SkySurfaces(World, S, L);
         }
-        for (const uint32_t S : SkySurfaces)
-            if (L.Surfaces >= 0 && S < L.SurfaceCount)
-                Counter("map_sky_triangles_skipped") += At<uint16_t>(Img, L.Surfaces + (int64_t)S * M.SurfaceSize + SurfaceTris);
-        L.Skip = &SkySurfaces;
+        // the surfaces whose material the game never draws in the scene (shadow casters)
+        std::unordered_map<uint64_t, bool> Drawn;
+        for (uint32_t S = 0; L.Surfaces >= 0 && S < L.SurfaceCount; S++)
+        {
+            const uint64_t Address = PointerAt(L.Surfaces + (int64_t)S * L.SurfaceSize + L.Material);
+            const auto [It, New] = Drawn.try_emplace(Address, true);
+            if (New && Off(Address) >= 0) It->second = MaterialDrawn(ReadXMaterial(Address, *Game.Readers));
+            if (!It->second && Skip.insert(S).second) Counter("map_surfaces_undrawn")++;
+        }
+        L.Skip = &Skip;
         if (const size_t Bad = Maps::AddWorld(Scene, L, Fetch, MaterialOf)) Counter("map_triangles_unread") += Bad;
 
         AddStaticModels(Scene, Models, Off(PointerAt(Dpvs + M.DpvsSModels)), At<uint32_t>(Img, Dpvs + DpvsSModelCount),
@@ -194,16 +205,7 @@ namespace Iw64
         Lights.Radius = M.LightRadius, Lights.CosHalfFov = M.LightCosOuter, Lights.Def = M.LightSize - Game.Readers->PointerSize;
         Lights.Count = M.LightCount, Lights.Array = M.Lights, Lights.Shadow = 1;
         AddPrimaryLights(Scene, Lights);
-
-        // ---- the sky: the first sky's image
-        if (At<int32_t>(Img, World + M.WorldSkyCount) > 0)
-            if (const int64_t Sky = Off(PointerAt(World + M.WorldSkies)); Sky >= 0)
-                if (const int64_t SkyImg = Off(PointerAt(Sky + M.SkyImage)); SkyImg >= 0)
-                    if (const std::string N = StringAt(PointerAt(SkyImg + Game.Readers->Image.Name)); !N.empty())
-                    {
-                        Scene.Sky.Image = N;
-                        Scene.Images[N];
-                    }
+        Maps::SunFromLights(Scene);   // the sun primary light: the import script's sun lamp
 
         // ---- the entity string, and the models its script and misc models place
         AddMapEnts(Scene);

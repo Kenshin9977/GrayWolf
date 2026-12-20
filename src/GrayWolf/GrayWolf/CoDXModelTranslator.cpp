@@ -326,6 +326,10 @@ std::unique_ptr<WraithModel> CoDXModelTranslator::TranslateXModel(const std::uni
             Streams.VertexCount = Submesh.VertexCount, Streams.FaceCount = Submesh.FaceCount;
             Streams.Positions = { 0, sizeof(GfxVertexBuffer) };
             if (ExportColors) Streams.Colors = { 16, sizeof(GfxVertexBuffer) };
+            // variant A's games are the Direct3D 9 ones, whose exes each declare the model vertex {0, 0, FLOAT4}
+            // {0, 16, D3DCOLOR} {0, 20, FLOAT2} {0, 28, UBYTE4}: CoD4, World at War, MW2 and MW3 (both builds),
+            // CoD Online, Black Ops. Black Ops II's (B) says R8G8B8A8; the 64-bit ones' (C) is not found
+            Streams.ColorsBgra = Variant == NormalUnpackVariant::A;
             Streams.Uvs = { 20, sizeof(GfxVertexBuffer) };
             Streams.Normals = { 24, sizeof(GfxVertexBuffer) };
             Streams.Faces = 0;

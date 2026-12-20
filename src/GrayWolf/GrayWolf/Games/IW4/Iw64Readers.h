@@ -34,6 +34,8 @@ namespace Iw64
         // Material: the texture count (u8) and the MaterialTextureDef table pointer (16-byte
         // records, 12 in the 32-bit builds)
         int64_t MaterialTextureCount, MaterialTextureTable;
+        // its techniques (MW2 48, MW3 54: Iw4Family::Layout::MaterialTechniques)
+        int64_t MaterialTechniques;
         // snd_alias_t: its size in an alias list
         int64_t AliasSize;
         // The level (Games/IW4/IwMap.cpp), where the builds' structs differ: GfxWorld's
@@ -52,7 +54,7 @@ namespace Iw64
             int64_t DynCount, Dyns, DynSize;
             int64_t WorldBaseName = 8, WorldSurfaceCount = 0x18, WorldSkyCount = 0x1c, WorldSkies = 0x20;
             int64_t SkySize = 0x20, SkySurfs = 8, SkyImage = 0x10;
-            int64_t DpvsSurfaces = 0x78, DpvsSModels = 0x88;
+            int64_t DpvsSurfaces = 0x78, DpvsSModels = 0x88;   // (its sortedSurfIndex two pointers before the surfaces)
             int64_t SurfaceSize = 0x20, SurfaceMaterial = 0x10, SModelSize = 0x58, SModelModel = 0x38;
             int64_t LightCount = 0xc, Lights = 0x10;
             int64_t Triggers = 0x18;

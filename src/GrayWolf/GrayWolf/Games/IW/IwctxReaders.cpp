@@ -14,6 +14,7 @@
 #include "SABSupport.h"
 #include "SettingsManager.h"
 #include "Strings.h"
+#include "ZonekitZone.h"
 
 #include <algorithm>
 #include <cmath>
@@ -191,7 +192,12 @@ std::unique_ptr<XSound> IwctxReaders::ReadXSound(const CoDSound_t* Sound, const 
     // object, as Black Ops 6's primed sounds' and every campaign one, has none), the seek table (u32
     // offsets), then the frames
     const auto FromKey = [&](int64_t KeyAt) {
-        if (KeyAt < 0 || CoDAssets::GamePackageCache == nullptr) return;
+        if (KeyAt < 0) return;
+        if (CoDAssets::GamePackageCache == nullptr)
+        {
+            SoundWhy = ZonekitZone::StreamedNoInstall;
+            return;
+        }
         uint32_t Got = 0;
         const uint64_t Key = Read<uint64_t>(At + KeyAt);
         Data = CoDAssets::GamePackageCache->ExtractPackageObject(Key, Got);
@@ -274,6 +280,7 @@ void IwctxReaders::ExportSounds(const DiskGame::Context& C, DiskGame::Totals& T,
         Sink.Export(CoDAssets::Game, Sound, Dir, Extension, [&Kt, &T, &Zone, Dir, Stem = Sound.AssetName, Full = E.Full](int Code, const std::string& Crash) {
             if (Code == static_cast<int>(ExportGameResult::Success)) Kt.Written++;
             else if (Crash.empty() && !SoundAdm3.empty() && Adm3::Write(SoundAdm3.data(), SoundAdm3.size(), Dir, Stem, T.Counters)) Kt.Written++;
+            else if (Crash.empty() && SoundWhy == ZonekitZone::StreamedNoInstall) T.Lacks(Zone, Kind::Sound, Full, SoundWhy);
             else T.Fail(Zone, Kind::Sound, Full, "code " + std::to_string(Code) + " " + (Crash.empty() ? SoundWhy : Crash));
         });
         if (SoundWasIr) Sink.Locked([&T]() { T.Counters["sounds_impulse_responses"]++; });

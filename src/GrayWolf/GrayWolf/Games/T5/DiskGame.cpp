@@ -16,6 +16,8 @@
 #include "Games/Treyarch/TreyarchGscOwners.h"
 #include "Games/Treyarch/TreyarchLevel.h"
 #include "Games/Treyarch/TreyarchLook.h"
+#include "Games/T5/Water.h"
+#include "MapSky.h"
 #include "Games/Treyarch/TreyarchMapEffects.h"
 #include "LightGrid.h"
 #include "PrimaryLights.h"
@@ -92,6 +94,7 @@ namespace
         // shadow map builds, unlit and debug ones (2, 3, 4, 121, 122, 125), wc_tools 4, 115, 116,
         // 125 (mp_berlinwall2, zombie_cod5_asylum, mp_nuked: the only world technique sets without)
         L.MaterialTechniques = 0x28, L.DrawnTechniqueFirst = 5, L.DrawnTechniqueEnd = 0x73;
+        L.PlaceBrushModels = true;
         L.LightCount = 8, L.Lights = 0xc, L.LightSize = 0xdc;
         // clipMap_t (0x14c, OAT's T5 struct, the t5 tables' col_map): dmaterial_t 0x48 (char[64],
         // surface, contents); cbrush_t 0x60 (mins, contents 0xc, maxs 0x10, numsides 0x1c, sides
@@ -322,7 +325,7 @@ namespace
                     std::string Error;
                     if (!PackedZones::Read((fs::path(FastFilePath()).parent_path() / "code_post_gfx.ff").string(), Shared, Error)) Shared = ZoneBytes();
                 }
-                return StreamedRawfile(Shared, Want);
+                return TreyarchLook::StreamedRawfile(Shared.data(), Shared.size(), Want);
             });
             if (!Scene.Vision.Dvars.empty()) TreyarchLook::BlackOpsPost(Scene.Vision);
             ReadExposure(Scene);
@@ -334,6 +337,82 @@ namespace
             ReadSkyLook(Scene, Set);
             BakePrimaryLights(Scene, Lights);
             return true;
+        }
+
+        // What each water material reflects, as one more texture of it (T5Water::Environment): its
+        // own cube (wc_cod7water_cp: customReflectionMap, mp_cairo, zombie_coast), else the reflection
+        // probe most of its surfaces name (GfxSurface +0x35; GfxWorldDraw +0 the count, +4 the probes,
+        // 0x18 each, the image at 0xc): a DXT1 cube the zone holds whole, every mip of a face then the
+        // next face's, as a DDS file; mp_havoc, mp_cracked, mp_villa: probe 0 a black 4 x 4, probe 1
+        // the map's. The mip is the one its shader samples (EnvBlurLevel, the probe's full size at 0)
+        void CompleteMapMaterials(Maps::MapScene& Scene) override
+        {
+            const int64_t World = Root("gfx_map");
+            if (World < 0) return;
+            const auto& Z = Image();
+            const TreyarchLevelZone::Level32Layout L = Level();
+            const int64_t Probes = Off(PointerAt(World + 0x158 + 4));
+            const uint32_t ProbeCount = At<uint32_t>(Z, World + 0x158);
+            const std::map<std::string, uint32_t> Used = MaterialProbes(L);
+            for (auto& [Name, Mat] : Scene.Materials)
+            {
+                if (!T5Water::Reflects(Mat.Techset)) continue;
+                uint32_t Mip = 0;
+                for (size_t K = 0; !Mat.Constants.empty() && K + 0x20 <= Mat.Constants[0].size(); K += 0x20)
+                    if (std::memcmp(Mat.Constants[0].data() + K + 4, "EnvBlurLevel", 12) == 0)
+                    {
+                        float V;
+                        std::memcpy(&V, Mat.Constants[0].data() + K + 0x10, 4);
+                        Mip = (uint32_t)std::lround(std::clamp(V, 0.0f, 12.0f));
+                    }
+                std::string Cube;
+                std::vector<uint8_t> Dds;
+                for (const Maps::Texture& T : Mat.Textures)
+                    if (T.Semantic == T5Water::CustomReflection)
+                        if (const auto Px = Pixels(Referenced(Kind::Image, T.Image), -1); Px && Px->DataBuffer)
+                            Cube = Referenced(Kind::Image, T.Image), Dds.assign((const uint8_t*)Px->DataBuffer, (const uint8_t*)Px->DataBuffer + Px->DataSize);
+                if (Dds.empty() && Probes >= 0 && ProbeCount > 0)
+                {
+                    // (a placed model's water: the probes of the world's surfaces are not its; the last one)
+                    uint32_t Probe = ProbeCount - 1;
+                    if (const auto It = Used.find(Name); It != Used.end()) Probe = It->second;
+                    if (Probe < ProbeCount)
+                        if (const int64_t Img = Off(PointerAt(Probes + (int64_t)Probe * 0x18 + 0xc)); Img >= 0)
+                            Cube = AssetName(Kind::Image, Img), Dds = ProbeDds(Img);
+                }
+                Cube.erase(0, Cube.find_first_not_of("*,"));
+                const std::string Panorama = Cube + "_panorama" + std::to_string(Mip);
+                if (Dds.empty() || Cube.empty()) { Counter("map_water_reflections_unread")++; continue; }
+                if (auto& Png = Scene.Images[Panorama].Png; Png.empty() && !Maps::CubePanoramaPng(Dds.data(), Dds.size(), Mip, Png))
+                {
+                    Scene.Images.erase(Panorama);
+                    Counter("map_water_reflections_unread")++;
+                    continue;
+                }
+                Mat.Textures.push_back({ T5Water::Environment, Panorama });
+                Counter("map_water_reflections")++;
+            }
+        }
+
+        // An inline DXT1 cube with its mips (its loadDef: flags, "DXT1", size, data) as a DDS file
+        std::vector<uint8_t> ProbeDds(int64_t Img) const
+        {
+            const auto& Z = Image();
+            const int64_t Def = Off(PointerAt(Img));
+            const uint32_t W = At<uint16_t>(Z, Img + ImageWidth);
+            if (Def < 0 || W == 0 || W != At<uint16_t>(Z, Img + ImageHeight) || At<uint32_t>(Z, Def + 4) != 0x31545844) return {};
+            uint32_t Mips = 0;
+            uint64_t Bytes = 0;
+            for (uint32_t S = W; S > 0; S /= 2, Mips++) Bytes += (uint64_t)(std::max)(S / 4, 1u) * (std::max)(S / 4, 1u) * 8 * 6;
+            if (Bytes != At<uint32_t>(Z, Def + 8) || Def + 0xc + (int64_t)Bytes > (int64_t)Z.size()) return {};
+            // the magic, then DDS_HEADER (124 bytes): size, flags, height, width, linear size, depth, mips, 11
+            // reserved, the pixel format (size, fourcc flag, "DXT1", 5 more), caps, caps2 (a cube's six faces)
+            uint32_t H[32] = { 0x20534444, 124, 0xa1007, W, W, W * W / 2, 0, Mips };
+            H[19] = 32, H[20] = 4, H[21] = 0x31545844, H[27] = 0x401008, H[28] = 0xfe00;
+            std::vector<uint8_t> Out(sizeof(H) + (size_t)Bytes);
+            std::memcpy(Out.data(), H, sizeof(H));
+            std::memcpy(Out.data() + sizeof(H), Z.data() + Def + 0xc, (size_t)Bytes);
+            return Out;
         }
 
         // ComWorld's primary lights (ComPrimaryLight, 0xdc): 1 the sun, its colour sunlight x suncolor
@@ -497,24 +576,6 @@ namespace
         }
 
         // a rawfile stored whole in a zone's bytes (a zone not opened: no session), by name: its
-        // RawFile (0xc: name -1, len 4, buffer -1 at 8) streamed with the name after it, then len
-        // bytes of text ("" when absent, or compressed: the vision files are stored plain)
-        static std::string StreamedRawfile(const ZoneBytes& Z, const std::string& Want)
-        {
-            const std::string Key = Want + '\0';
-            const auto* B = Z.data();
-            for (const uint8_t* At = B; Z.size() >= 12 && (At = std::search(At, B + Z.size(), Key.begin(), Key.end())) != B + Z.size(); At++)
-            {
-                const size_t Name = (size_t)(At - B);
-                if (Name < 12) continue;
-                uint32_t Ptr = 0, Len = 0, Buf = 0;
-                std::memcpy(&Ptr, B + Name - 12, 4), std::memcpy(&Len, B + Name - 8, 4), std::memcpy(&Buf, B + Name - 4, 4);
-                if (Ptr != 0xFFFFFFFFu || Buf != 0xFFFFFFFFu || Name + Key.size() + Len > Z.size()) continue;
-                return std::string(reinterpret_cast<const char*>(B + Name + Key.size()), Len);
-            }
-            return {};
-        }
-
         // a rawfile of the zone by name, as text ("" when absent)
         std::string RawfileText(const std::string& Want) const
         {
@@ -635,9 +696,8 @@ namespace
             }
         }
 
-        // The light grid (GfxWorld + 0x218, OAT's T5 GfxLightGrid: mins 8, maxs 0xe, rowAxis 0x14,
-        // colAxis 0x18, rowDataStart 0x1c, rawRowDataSize 0x20, rawRowData 0x24, entryCount 0x28,
-        // entries 0x2c, colorCount 0x30, colors 0x34): copied, decoded when the export asks
+        // The light grid (GfxWorld + 0x218, OAT's T5 GfxLightGrid: mins 8, maxs 0xe, colorCount 0x30,
+        // colors 0x34, the rest T5LightGrid::ReadRows'): copied, decoded when the export asks
         // (map_lighting, Games/T5/LightGrid.h)
         void ReadLightGrid(Maps::MapScene& Scene, const TreyarchLook::Tweaks& Set, const std::vector<T5PrimaryLights::Light>& Lights)
         {
@@ -649,19 +709,9 @@ namespace
             if (Set.Grid) R.Intensity = Set.GridIntensity, R.Contrast = Set.GridContrast;
             if (Lights.size() > 1 && Lights[1].Type == 1)
                 for (int K = 0; K < 3; K++) R.Sun[K] = Lights[1].Diffuse[K], R.SunDir[K] = Lights[1].Dir[K];
-            for (int A = 0; A < 3; A++) R.Mins[A] = At<uint16_t>(Z, G + 8 + A * 2), R.Maxs[A] = At<uint16_t>(Z, G + 0xe + A * 2);
-            R.RowAxis = At<uint32_t>(Z, G + 0x14), R.ColAxis = At<uint32_t>(Z, G + 0x18);
-            if (R.RowAxis > 2 || R.Maxs[R.RowAxis] < R.Mins[R.RowAxis]) return;
-            const auto Copy = [&](int64_t Ptr, uint64_t N, auto& Out) {
-                const int64_t P = Off(PointerAt(Ptr));
-                if (P < 0 || N == 0 || P + (int64_t)N > (int64_t)Z.size()) return false;
-                Out.resize(N / sizeof(Out[0]));
-                std::memcpy(Out.data(), Z.data() + P, Out.size() * sizeof(Out[0]));
-                return true;
-            };
-            const uint64_t Rows = (uint64_t)R.Maxs[R.RowAxis] - R.Mins[R.RowAxis] + 1;
-            if (!Copy(G + 0x1c, Rows * 2, R.RowStart) || !Copy(G + 0x24, At<uint32_t>(Z, G + 0x20), R.Rows) ||
-                !Copy(G + 0x2c, (uint64_t)At<uint32_t>(Z, G + 0x28) * 4, R.Entries) || !Copy(G + 0x34, (uint64_t)At<uint32_t>(Z, G + 0x30) * 168, R.Colors))
+            const auto Target = [this](int64_t Field) { return Off(PointerAt(Field)); };
+            if (!T5LightGrid::ReadRows(Z, G, 8, Target, R) ||
+                !T5LightGrid::CopyArray(Z, Target(G + 0x34), (uint64_t)At<uint32_t>(Z, G + 0x30) * 168, R.Colors))
                 return;
             Scene.Lighting = T5LightGrid::Make(std::move(R));
         }

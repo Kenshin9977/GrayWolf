@@ -36,6 +36,10 @@ namespace Iw4Family
         // Material: its name, texture count (u8) and MaterialTextureDef table (records of
         // TextureDefSize: name hash 0, semantic u8 7, image 8); GfxImage's name
         int64_t MaterialName = 0, MaterialTextureCount = 0, MaterialTextureTable = 0, TextureDefSize = 0, ImageName = 0;
+        // Material's techniques (0: not read): how many state entries (u8 each, 0xff: the technique set
+        // has none) end at its texture count; its state bits table (GfxStateBits, two u32) is two
+        // pointers after its texture table, its camera region four bytes after the count
+        int64_t MaterialTechniques = 0;
         // XAnimParts: numframes (u16), the flags byte (looping: a bit of LoopMask), boneCount[10]
         // and notifyCount (u8), the frame rate, ten pointers from AnimPointers (bone names, data
         // bytes, shorts, ints, random data shorts, bytes, ints, indices, notifies), the delta part

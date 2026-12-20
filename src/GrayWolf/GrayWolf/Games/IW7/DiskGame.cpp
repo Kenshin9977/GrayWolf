@@ -745,11 +745,16 @@ namespace
         M.IndexCount = 0xa8 + 0x1f0, M.Indices = 0xa8 + 0x1f8;
         M.BrushCount = 0x9f8, M.Brushes = 0xa00, M.BrushSize = 60, M.BrushFirstSurface = 52, M.BrushSurfaceCount = 56;
         M.SModelCount = 0xba0, M.Surfaces = 0xba0 + 0x348, M.SModels = 0xba0 + 0x358, M.SModelSize = 0xb8, M.SModelModel = 0x38;
+        M.SortedSurfaces = 0xba0 + 0x338;
         M.SurfaceSize = 0x30, M.SurfaceMaterial = 0x18, M.SurfaceFirstVertex = 4, M.SurfaceTris = 0xe, M.SurfaceBaseIndex = 0x10;
         M.Clip = "map_ents", M.DynCounts = 0x170, M.DynLists = 0x178, M.DynSize = 0x70;
         M.DynPose.Quat = 32, M.DynPose.Origin = 48, M.DynPose.Model = 64;
         M.Lights.Count = 0x14, M.Lights.Array = 0x18, M.Lights.Size = 0x90;
-        M.Lights.Color = 24, M.Lights.Dir = 36, M.Lights.Origin = 60, M.Lights.Radius = 72, M.Lights.CosHalfFov = 76, M.Lights.Def = 0x88, M.Lights.Shadow = 1;
+        M.Lights.Color = 24, M.Lights.Dir = 36, M.Lights.Origin = 60, M.Lights.Radius = 72, M.Lights.Def = 0x88, M.Lights.Shadow = 1;
+        // (84: the source's radius, 88 its half length as a vector; the cones' cosines at 100 and 104: whole half
+        // degrees on all of mp_flip's 130 lamps and mp_desert's 53, where 76 holds 0)
+        M.Lights.CosHalfFov = 100;
+        M.Lights.Unit = Maps::CandelaAtOneInch;
         M.ImageNameAt = ImageNameAt;
         M.EntityKeys = IW7Keys::EntityKeys;
         return M;

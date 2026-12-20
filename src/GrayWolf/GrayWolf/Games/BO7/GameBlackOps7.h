@@ -23,12 +23,17 @@ struct BO7MaterialLayout
 {
     int64_t Size = 0x78, Flags = 0x18, Techset = 0x20, Slots = 0x28, Images = 0x30, Constants = 0x40, SortKey = 0x67,
             SlotCount = 0x68, Layers = 0x6c, ImageCount = 0x6d, ConstantCount = 0x6e;
+    // The surface flags, u32 (GameReaders::NoDrawFlags): 0x14 in the 0x78 material, Black Ops 7's and
+    // Modern Warfare 4's before that update (mp_rew_escape, mp_rex_x01). Not checked in the 0x70 one, where
+    // Shifted leaves them unread (-1) and every material drawn: 0xc if they moved with the others
+    int64_t SurfaceFlags = 0x14;
     static constexpr BO7MaterialLayout Shifted(int64_t By)
     {
         BO7MaterialLayout L;
         for (int64_t* F : { &L.Size, &L.Flags, &L.Techset, &L.Slots, &L.Images, &L.Constants, &L.SortKey, &L.SlotCount, &L.Layers,
                             &L.ImageCount, &L.ConstantCount })
             *F += By;
+        L.SurfaceFlags = -1;
         return L;
     }
 };

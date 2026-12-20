@@ -51,6 +51,10 @@ struct PreviewGpuMaterial
         float SlopeMaskX[4] = { 1, 0, 0, 0 }, SlopeMaskY[4] = { 0, 1, 0, 0 };   // its x and y channels
         float SpecularChannel[4] = {};             // a specular mask's channel (0: the map is an F0 colour)
         float SpecularTint[4] = { 1, 1, 1, 0 };     // the mask's tint (linear): F0 = tint * map[channel]^gamma
+        float BaseColor[4] = { 0.62f, 0.62f, 0.66f, 1 };   // rgb: the colour without a colour map (linear)
+        float RoughSpan[4] = { 0, 1, 1, 1 };       // xy: the roughness a map's 0..1 spans; zw: the emission's uv scale
+        float LayerRoughSpan[4] = { 1, 0, 1, 0 };  // each layer's (a gloss: 1 to 0)
+        float AlbedoPlace[4] = { 1, 1, 0, 0 };     // the colour map's uv scale and offset
     } C;
     int Blend = 0;                              // 0 opaque, 1 cutout, 2 blend
 };
@@ -63,6 +67,8 @@ enum PreviewMaterialFlags : uint32_t
     PreviewHasLayerMask = 4096, PreviewHasColorTint = 8192, PreviewHasTransmission = 16384,
     PreviewBlended = 32768,     // alpha blended: the alpha is written out
     PreviewHasAlphaMap = 65536,
+    PreviewAdditive = 131072,   // its colour added to what is behind it, unlit (with PreviewBlended)
+    PreviewAdditiveSolid = 262144,   // the alpha of an additive one unread
 };
 
 // A PreviewGeometry on the GPU: one interleaved vertex buffer (pos3, nrm3, uv2), the triangles

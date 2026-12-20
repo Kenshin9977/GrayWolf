@@ -30,6 +30,7 @@ namespace MaterialSplit
         NormalSlope::Params Slope = NormalSlope::IwDxt5nm;                 // Normal, Enc Slope: its channels, scale, bias
         float Gamma = 0.0f;            // Rgb: a gamma 2.0 map (> 0) written as sRGB, srgb(v^2)
         float GlossRange[2] = { -1.0f, -1.0f };   // Grey roughness: through Materials::RoughnessFromSample
+        float RoughnessRange[2] = { -1.0f, -1.0f };   // or over this, linearly (Description::RoughnessRange)
         float GlossBias = 2.0f;
         bool GlossSqrt = false;
         Materials::Description::MetalEncoding Metal = Materials::Description::MetalEncoding::Linear;   // Grey: a metalness decoded

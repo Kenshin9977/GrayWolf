@@ -5,6 +5,10 @@
 #include "EfxEffects.h"
 #include "IwAssetFiles.h"
 #include "IwBsp.h"
+#include "IwFog.h"
+#include "IwModelLight.h"
+#include "IwScriptHides.h"
+#include "IwImages.h"
 #include "IwShaders.h"
 #include "IwInstall.h"
 
@@ -16,6 +20,7 @@
 #include "Games/Common/WeaponFiles.h"
 #include "Games/IwClassic/IwClassicAnimOwners.h"
 #include "MapSceneExport.h"
+#include "MapSky.h"
 #include "MaterialDescription.h"
 #include "ModelImages.h"
 #include "ScriptExport.h"
@@ -400,6 +405,28 @@ namespace
         return *S;
     }
 
+    // CoD1's shader types (IwShaders.h), by "world/<type>" and "model/<type>", read once per install.
+    const ShaderScripts& ShaderTypesOf(const Install& I)
+    {
+        static std::mutex Lock;
+        static std::map<const Install*, std::unique_ptr<ShaderScripts>> All;
+        std::lock_guard<std::mutex> Guard(Lock);
+        auto& S = All[&I];
+        if (!S)
+        {
+            S = std::make_unique<ShaderScripts>();
+            const std::string Folder = "shadertypes/";
+            std::vector<uint8_t> Bytes;
+            for (const auto& [Path, A] : I.Files())
+                if (Path.rfind(Folder, 0) == 0 && Extension(Path) == ".stype" && I.Read(Path, Bytes))
+                {
+                    bool Ok;   // (asphalt_clampy has a brace too many, after its shader)
+                    S->Parse(WithoutExtension(Path.substr(Folder.size())) + " " + std::string(Bytes.begin(), Bytes.end()), Ok);
+                }
+        }
+        return *S;
+    }
+
     // CoD2's technique set names say how a material draws ("<lighting>_<blend>_..."): replace is
     // opaque, alphatest cut out, blend, add and multiply blended; without one (CoD1, or a model
     // without a material file), the colour map's alpha decides (auto), or the name says cut out.
@@ -415,6 +442,9 @@ namespace
     // a normal map written as X, Y and Z (ArchiveZone::NormalMapImages)
     bool PatchNormals() { return SettingsManager::GetSetting("patchnormals", "true") == "true"; }
 
+    // CoD2's water (techset "water"), CoD1's (waterMap): the cube it reflects, a panorama made by the map (ArchiveZone::WaterImage)
+    constexpr uint32_t WaterEnvironment = 0x100;
+
     // CoD1/CoD2 materials as the one description (MaterialDescription.h): the roles the game gives
     // its images (CoD2's samplers; CoD1's one colour map), never the file names.
     class Adapter final : public Materials::IAdapter
@@ -428,11 +458,17 @@ namespace
             for (const auto& I : M.Images)
                 // a map's textures carry their role as their semantic (MapSemantic), its colour map
                 // also as the hint
-                switch (I.Hint != Materials::Role::Unknown || I.Semantic > (uint32_t)Materials::Role::Emissive
+                switch (I.Hint != Materials::Role::Unknown || I.Semantic > (uint32_t)Materials::Role::Detail
                             ? I.Hint : static_cast<Materials::Role>(I.Semantic))
                 {
                 case Materials::Role::Albedo: if (D.Albedo.Empty()) D.Albedo.Path = I.Path; break;
                 case Materials::Role::Normal: if (D.Normal.Empty()) D.Normal.Path = I.Path; break;
+                case Materials::Role::Detail:
+                    // added to the colour on display values, at uv * detailScale.xy (lib/shade.hlsl)
+                    if (!D.Detail.Empty() || M.Constants.empty() || M.Constants[0].size() != sizeof(D.DetailScale)) break;
+                    D.Detail.Path = I.Path;
+                    std::memcpy(D.DetailScale, M.Constants[0].data(), sizeof(D.DetailScale));
+                    break;
                 case Materials::Role::Specular:
                     if (!D.Specular.Empty()) break;
                     D.Specular.Path = I.Path;
@@ -455,6 +491,44 @@ namespace
             // lib/normalmap.hlsl, NormalSlope::Cod2)
             Materials::SlopeNormals(D, NormalSlope::Cod2, Materials::NormalsPatched());
             D.Alpha = AlphaOf(M.Techset, M.Name);
+            // layered ground: the opacity is the texel's times the vertex's (CoD2's phong_blend*:
+            // lib/shade.hlsl; CoD1's shaders with alphaGen vertex)
+            D.VertexAlpha = M.Techset.rfind("phong_blend", 0) == 0 || M.Techset.rfind("shader_blend_vertex", 0) == 0;
+            // CoD2's stains and grime (effect_multiply, effect_multiply_nofog, unlit): the frame is
+            // multiplied by lerp(white, vertex colour * texel, the vertex's alpha) (mul.hlsl; blend zero,
+            // source colour; the texel's alpha is not read). Drawn as a surface they are white cards.
+            if (M.Techset.rfind("effect_multiply", 0) == 0) D.Multiply = D.MultiplyFades = D.MultiplyDisplay = D.Decal = true;
+            // light stains and snow over a wall (phong_add) and glows (effect_add): blend one, one (a
+            // material file's byte 44, 0x22); the first carry the lightmap, their alpha unread
+            D.AdditiveLit = M.Techset.rfind("phong_add", 0) == 0;
+            if (D.AdditiveLit || M.Techset.rfind("effect_add", 0) == 0) D.Additive = D.Decal = true;
+            // CoD1's shaders with polygonOffset lie on another surface
+            if (M.Techset.rfind("shader_", 0) == 0 && M.Techset.find("_decal") != std::string::npos) D.Decal = true;
+            // no specular map, no highlight: CoD2's shaders without one add 0 (lib/phong.hlsl,
+            // USE_SPECULAR 0); CoD1 has none
+            D.Matte = D.Specular.Empty();
+            D.SunHighlight = !D.Specular.Empty();
+            if (const auto* E = M.BySemantic(WaterEnvironment); E != nullptr && !M.Constants.empty() && M.Constants[0].size() == 5 * sizeof(float))
+            {
+                // lib/water.hlsl: lerp(waterColor n.z, the cube's rgb, its alpha) on display values, unlit; the
+                // opacity the vertices' alpha. CoD1's scripts (water.shader) make the same sum. The cube's alpha is
+                // F0 + (1 - F0)(1 - z)^5 by the ray's height (CoD2's six cubes measured: 0.01 off on average). The
+                // waves are made at run time from a spectrum's parameters: flat here, without the sun's glint, a
+                // choice. The constant: waterColor's rgb, whether it is blended, F0.
+                float V[5];
+                std::memcpy(V, M.Constants[0].data(), sizeof(V));
+                auto& W = D.Water;
+                W.On = W.Unlit = true;
+                W.VertexAlpha = V[3] > 0;
+                for (int K = 0; K < 3; K++) W.Color[K] = W.Facing[K] = Materials::FromDisplay(V[K]);
+                W.F0 = V[4];
+                W.Environment.Path = E->Path;
+                D.Albedo = D.Normal = {};
+                D.RoughnessValue = 0.1f;
+            }
+            // the colour times the vertices', which hold the light: CoD1's world without a lightmap
+            // (trees, distant cars), CoD2's unlit_* (lib/vertex_color_shaded.hlsl)
+            D.Unlit = D.UnlitVertexColor = M.Techset.rfind("unlit_", 0) == 0 || M.Techset.find("_vertexlit") != std::string::npos;
             return D;
         }
     };
@@ -693,6 +767,7 @@ namespace
             size_t Failed = 0;
             const std::set<std::string>* Normals = PatchNormals() ? &NormalMapImages() : nullptr;
             const auto Patched = [&](std::unique_ptr<XImageDDS> Dds, const std::string& Path) {
+                if (Dds && LowAlphaDrawn(Path)) Counter(InvertAlpha(*Dds) ? "images_alpha_inverted" : "images_alpha_not_inverted")++;
                 if (Dds && Normals != nullptr && Normals->count(Path))
                 {
                     Dds->ImagePatchType = ImagePatch::Normal_Slope_Cod2;
@@ -758,6 +833,18 @@ namespace
                     if (Sampler == "normalMap") Normals.insert("images/" + ExportNaming::Lower(Image) + ".iwi");
             }
             return Normals;
+        }
+
+        // CoD1: an image whose picture is where its alpha is low, written the usual way round, for what
+        // reads it knows no other. No file of CoD1's says so: its 177 skins/foliage_masked@ and
+        // skins/foliage_detail@ hold the plant at low alpha, the background (near black) at high, and
+        // CoD2's materials of the same pictures (which none of its models, maps or effects names) test
+        // the alpha below 128. CoD1's other cut out images, the foliage below textures/ among them
+        // (its shaders' alphaFunc is GE128, all 82), are not.
+        bool LowAlphaDrawn(const std::string& Path) const
+        {
+            return Row.TexturesByName &&
+                   (Path.compare(0, 21, "skins/foliage_masked@") == 0 || Path.compare(0, 21, "skins/foliage_detail@") == 0);
         }
 
         void ExportImages(const Context& C, Totals& T)
@@ -909,6 +996,12 @@ namespace
             std::vector<std::pair<Materials::Role, std::string>> Images;   // role, install path
             std::vector<std::string> Frames;                     // CoD1: an animMap's images (install paths)
             float FrameRate = 0;                                 // their rate a second
+            std::vector<uint8_t> DetailScale;                    // CoD2: the detail map's two floats, empty without one
+            std::vector<uint8_t> WaterColor;                     // CoD2: a water's constant (Adapter), empty for another
+            std::string WaterCube;                               // and the cube it reflects
+            std::vector<std::string> WaterCubes;                 // CoD1: its colour's and its reflection's
+            bool WaterBlends = false;
+            std::string SkyBox;                                  // CoD1: the sky's six images (Shader::SkyBox)
         };
 
         // an image a shader script names (the path as written, or with .dds, .tga, .jpg; a leading
@@ -930,9 +1023,12 @@ namespace
             const auto It = All.find(Name);
             if (It == All.end()) return false;
             const Shader& S = It->second;
-            M.Techset = std::string("shader_") + S.BlendWord();
+            // (an effect's are drawn by its own quads)
+            TakeShader(S, Name.rfind("textures/", 0) == 0, M);
             M.NoDraw = S.NoDraw;
             M.Sky = S.Sky;
+            M.SkyBox = S.SkyBox;
+            if (S.WaterCubes.size() == 2) M.WaterCubes = S.WaterCubes, M.WaterBlends = S.WaterBlends;
             Counter("shader_materials")++;
             if (S.ColorMap.empty()) return true;
             const std::string P = ScriptImage(S.ColorMap);
@@ -948,6 +1044,23 @@ namespace
             if (M.Frames.size() == S.Frames.size()) M.FrameRate = S.FrameRate;
             else M.Frames.clear();
             return true;
+        }
+
+        static void TakeShader(const Shader& S, bool World, Material& M)
+        {
+            M.Techset = std::string("shader_") + S.BlendWord() + (World && S.VertexLit ? "_vertexlit" : "") + (World && S.OnOthers ? "_decal" : "");
+        }
+        // CoD1: the image at Path drawn as its shader type says ("<type>@<name>"; Space: "world", "model")
+        void FromType(const char* Space, const std::string& Path, Material& M)
+        {
+            const std::string File = fs::path(Path).filename().string();
+            const size_t At = File.find('@');
+            if (At == std::string::npos) return;
+            const auto& All = ShaderTypesOf(*Files).Shaders;
+            const auto It = All.find(std::string(Space) + "/" + File.substr(0, At));
+            if (It == All.end() || It->second.ColorMap.empty()) return;
+            TakeShader(It->second, Space[0] == 'w', M);
+            Counter("shader_type_materials")++;
         }
 
         // CoD1: the model names its colour map (skins/ or textures/ <name>), or a shader script
@@ -966,6 +1079,7 @@ namespace
                     if (Files->Owner(P) >= 0)
                     {
                         M.Images.emplace_back(Materials::Role::Albedo, P);
+                        FromType("model", P, M);
                         return true;
                     }
                 Error = "texture " + Ref + " not in the install";
@@ -991,12 +1105,26 @@ namespace
             M.Techset = It->second.first.Techset;
             M.AtlasRows = It->second.first.AtlasRows;
             M.AtlasCols = It->second.first.AtlasCols;
+            for (const auto& [Constant, Value] : It->second.first.Constants)
+                if (Constant == "detailScale")
+                {
+                    const auto* At = reinterpret_cast<const uint8_t*>(Value.data());
+                    M.DetailScale.assign(At, At + 2 * sizeof(float));
+                }
+                else if (Constant == "waterColor" && M.Techset == "water")
+                {
+                    const float V[4] = { Value[0], Value[1], Value[2], It->second.first.Blend == 0x65 ? 1.0f : 0.0f };
+                    const auto* At = reinterpret_cast<const uint8_t*>(V);
+                    M.WaterColor.assign(At, At + sizeof(V));
+                }
             for (const auto& [Sampler, Image] : It->second.first.Textures)
             {
                 const Materials::Role R = Sampler == "colorMap" ? Materials::Role::Albedo
                     : Sampler == "normalMap" ? Materials::Role::Normal
-                    : Sampler == "specularMap" ? Materials::Role::Specular : Materials::Role::Unknown;
+                    : Sampler == "specularMap" ? Materials::Role::Specular
+                    : Sampler == "detailMap" ? Materials::Role::Detail : Materials::Role::Unknown;
                 M.Images.emplace_back(R, "images/" + ExportNaming::Lower(Image) + ".iwi");
+                if (Sampler == "cubicEnvMap" && M.Techset == "water") M.WaterCube = M.Images.back().second;
             }
             return true;
         }
@@ -1271,6 +1399,7 @@ namespace
                 Materials::Source Src;
                 Src.Name = Wm.MaterialName;
                 Src.Techset = B.Images[Mi].Techset;
+                if (!B.Images[Mi].DetailScale.empty()) Src.Constants = { B.Images[Mi].DetailScale };
                 const std::string Folder = ModelImages::MaterialRelative(Relative, MaterialFolders, Wm.MaterialName);
                 for (const auto& [Role, Path] : B.Images[Mi].Images)
                 {
@@ -1486,12 +1615,59 @@ namespace
             Maps::Material& Out = Scene.Materials[Name];
             Out.Name = Name;
             Out.Techset = M.Techset;
+            if (!M.DetailScale.empty()) Out.Constants = { M.DetailScale };
             for (const auto& [Role, Path] : M.Images)
             {
                 const std::string Image = ImageName(Path, Textures);
                 if (Role == Materials::Role::Albedo && Out.ColorMap.empty()) Out.ColorMap = Image;
                 Out.Textures.push_back({ static_cast<uint32_t>(Role), Image });
             }
+            if (!M.WaterColor.empty() || !M.WaterCubes.empty()) WaterImage(Scene, M, Out);
+        }
+        // six images of a CoD1 cube (<Box>_rt...) as one DDS
+        bool BoxCube(const std::string& Box, std::vector<uint8_t>& Cube, std::string& Error)
+        {
+            std::array<std::unique_ptr<XImageDDS>, 6> Faces;
+            std::array<const XImageDDS*, 6> Six{};
+            std::vector<uint8_t> Bytes;
+            for (size_t F = 0; F < Faces.size(); F++)
+            {
+                const std::string Path = ScriptImage(Box + SkyBoxFaces[F]);
+                if (!Path.empty() && Files->Read(Path, Bytes)) Faces[F] = DdsOf(Extension(Path), Bytes, Error);
+                Six[F] = Faces[F].get();
+            }
+            return SkyBoxCube(Six, Cube, Error);
+        }
+        // The cube a water reflects (CoD2's lib/water.hlsl, CoD1's waterMap stages: the same sum, CoD1's
+        // colour a cube by the waves' normal, taken straight up), as a panorama
+        void WaterImage(Maps::MapScene& Scene, const Material& M, Maps::Material& Out)
+        {
+            std::vector<uint8_t> Bytes, Png, Under;
+            std::string Error;
+            float V[5] = {}, Up[4] = {};   // the adapter's constant
+            if (!M.WaterCubes.empty())
+            {
+                if (BoxCube(M.WaterCubes[0], Bytes, Error) && Maps::CubePanoramaPng(Bytes.data(), Bytes.size(), 0, Under, nullptr, Up))
+                {
+                    std::copy(Up, Up + 3, V);
+                    if (BoxCube(M.WaterCubes[1], Bytes, Error)) Maps::CubePanoramaPng(Bytes.data(), Bytes.size(), 0, Png, nullptr, Up);
+                }
+                V[3] = M.WaterBlends ? 1.0f : 0.0f;
+            }
+            else
+            {
+                std::memcpy(V, M.WaterColor.data(), 4 * sizeof(float));
+                if (Files->Read(M.WaterCube, Bytes))
+                    if (const auto Cube = DdsOf(Extension(M.WaterCube), Bytes, Error)) Maps::CubePanoramaPng(Cube->DataBuffer, Cube->DataSize, 0, Png, nullptr, Up);
+            }
+            V[4] = Up[3];
+            Counter(Png.empty() ? "map_waters_unread" : "map_waters")++;
+            if (Png.empty()) return;
+            const auto* At = reinterpret_cast<const uint8_t*>(V);
+            Out.Constants = { std::vector<uint8_t>(At, At + sizeof(V)) };
+            const std::string Image = Out.Name + "_environment";
+            Out.Textures.push_back({ WaterEnvironment, Image });
+            Scene.Images[Image].Png = std::move(Png);
         }
         bool ResolveLevelMaterial(const std::string& Name, Material& M, std::string& Error)
         {
@@ -1504,10 +1680,113 @@ namespace
                 if (Files->Owner(Lower + Ext) >= 0)
                 {
                     M.Images.emplace_back(Materials::Role::Albedo, Lower + Ext);
+                    FromType("world", Lower, M);
                     return true;
                 }
             Error = "no image " + Name;
             return false;
+        }
+
+        // The level's sky as a panorama: CoD2's sky material names a cube, which its shader samples by
+        // the view direction (materials/shaders/sky.hlsl), CoD1's shader six images (SkyBoxCube).
+        // Made here, from the install's own files: the image kind may have written the cube before,
+        // and a PNG of it holds one face.
+        void MakeSky(Maps::MapScene& Scene, const Material& Sky, const Context& C, Totals& T, std::map<std::string, std::string>& Textures)
+        {
+            std::string Name, CubePath;
+            if (Row.TexturesByName) Name = fs::path(Sky.SkyBox).filename().string();
+            else
+                for (const auto& [Role, Path] : Sky.Images)
+                    if (Role == Materials::Role::Albedo && CubePath.empty() && Files->Owner(Path) >= 0) CubePath = Path;
+            if (!CubePath.empty())
+            {
+                Name = Scene.Sky.Image = ImageName(CubePath, Textures);
+                Scene.Images[Name];
+            }
+            if (Name.empty() || DiskGame::MapTextures.Of(C.Settings) == "none") return;
+            const std::string Out = Maps::SkyPanoramaFile(C.KindDir(Kind::Map), Name).string();
+            Scene.Sky.Panorama = Out;
+            if (Maps::SkyResult(Out).Seen) return;   // another level's of this run
+            std::vector<uint8_t> Bytes, Cube;
+            std::string Error;
+            if (!CubePath.empty())
+            {
+                if (Files->Read(CubePath, Bytes))
+                    if (const auto Dds = DdsOf(Extension(CubePath), Bytes, Error))
+                        Maps::SkyFromCube(Dds->DataBuffer, Dds->DataSize, Out, Scene.Sky.Look);
+            }
+            else
+            {
+                if (BoxCube(Sky.SkyBox, Cube, Error)) Maps::SkyFromCube(Cube.data(), Cube.size(), Out, Scene.Sky.Look);
+            }
+            if (Maps::SkyResult(Out).Seen) return;
+            Counter("map_sky_panorama_missing")++;
+            T.Warnings.push_back(ZoneName + ": map " + Scene.Name + " sky " + Name + " not read" + (Error.empty() ? "" : ": " + Error));
+            Scene.Sky.Panorama.clear();
+        }
+
+        // CoD2's sun as its renderer reads the worldspawn's keys (gfx_d3d_mp_x86_s.dll: the parser
+        // 0x10003430, the light 0x10004dc0): (sunlight - ambient) * (1 - diffuseFraction) * suncolor
+        // with its brightest channel 1; an ambient above 2 is on the old 0 to 255 scale. Black without
+        // a sundirection.
+        static void SunLight(const std::vector<Entity>& Ents, float Out[3])
+        {
+            Out[0] = Out[1] = Out[2] = 0;
+            const auto W = std::find_if(Ents.begin(), Ents.end(), [](const Entity& E) {
+                const auto It = E.find("classname");
+                return It != E.end() && It->second == "worldspawn";
+            });
+            float Dir[3], Color[3] = { 1, 1, 1 }, Light = 0, Ambient = 0, Diffuse = 0.5f;
+            if (W == Ents.end() || !Maps::EntityFloats(*W, "sundirection", Dir, 3)) return;
+            Maps::EntityFloats(*W, "suncolor", Color, 3);
+            Maps::EntityFloats(*W, "sunlight", &Light, 1);
+            Maps::EntityFloats(*W, "ambient", &Ambient, 1);
+            Maps::EntityFloats(*W, "diffusefraction", &Diffuse, 1);
+            if (Ambient > 2) Ambient *= 0.0156863f;
+            const float Most = (std::max)({ Color[0], Color[1], Color[2] });
+            for (int I = 0; I < 3 && Most > 0; I++) Out[I] = (std::max)(0.0f, (Light - Ambient) * (1 - Diffuse) * Color[I] / Most);
+        }
+
+        // What the game's own scripts hide as a level starts (maps/_load.gsc, maps/mp/_load.gsc): the
+        // broken state of what an explosion breaks, shown when it goes off. And what they take out then and
+        // spawn later: CoD2's vehicles of a spawn group (maps/_vehicle.gsc, main and setspawnervariables).
+        static bool HiddenAtStart(const Entity& E, const std::set<std::string>& ByScript)
+        {
+            // by the map's own script (IwScriptHides.h)
+            if (const auto Name = E.find("targetname"); Name != E.end() && ByScript.count(ExportNaming::Lower(Name->second))) return true;
+            const auto Is = [&](const char* Key, std::initializer_list<const char*> Of) {
+                const auto It = E.find(Key);
+                return It != E.end() && std::any_of(Of.begin(), Of.end(), [&](const char* V) { return It->second == V; });
+            };
+            // the maps spell this key in several cases
+            if ((Is("classname", { "script_vehicle" }) || Is("targetname", { "vehiclespawnmodel" })) &&
+                std::any_of(E.begin(), E.end(), [](const auto& P) { return ExportNaming::Lower(P.first) == "script_vehiclespawngroup"; }))
+                return true;
+            return E.count("script_exploder") && Is("targetname", { "exploder", "exploderchunk" }) && Is("classname", { "script_model", "script_brushmodel" });
+        }
+
+        // Where each soup is drawn: a brush model's vertices are around its entity's origin.
+        struct SoupPlace
+        {
+            float Origin[3] = { 0, 0, 0 };
+            bool Hidden = false;
+        };
+        static std::vector<SoupPlace> PlaceSoups(const BspFile& Bsp, const std::vector<Entity>& Ents, const std::set<std::string>& ByScript)
+        {
+            std::vector<SoupPlace> Out(Bsp.Soups.size());
+            for (const auto& E : Ents)
+            {
+                const auto Model = E.find("model");
+                if (Model == E.end() || Model->second.size() < 2 || Model->second[0] != '*') continue;
+                const size_t Index = std::strtoul(Model->second.c_str() + 1, nullptr, 10);
+                if (!Index || Index >= Bsp.Models.size()) continue;
+                SoupPlace Place;
+                Maps::EntityFloats(E, "origin", Place.Origin, 3);
+                Place.Hidden = HiddenAtStart(E, ByScript);
+                const auto& M = Bsp.Models[Index];
+                for (size_t S = M.FirstSoup; S < (size_t)M.FirstSoup + M.Soups && S < Out.size(); S++) Out[S] = Place;
+            }
+            return Out;
         }
 
         // One level: its drawn surfaces as the world mesh, its collision (brushes, brush models,
@@ -1533,9 +1812,15 @@ namespace
             std::map<std::string, std::string> Textures;   // install path -> image name
 
             // world: the soups grouped by material, each vertex once per group
-            Maps::Mesh World{ "world", {} };
-            std::map<std::string, size_t> Group;
-            std::vector<std::map<uint32_t, uint32_t>> Remap;
+            // (the second of each: what the scripts hide at the start)
+            Maps::Mesh Worlds[2] = { { "world", {} }, { "world", {} } };
+            std::map<std::string, size_t> Groups[2];
+            // by vertex and lightmap page: a vertex two pages' soups share is one for each
+            std::vector<std::map<std::pair<uint32_t, int16_t>, uint32_t>> Remaps[2];
+            const size_t Pages = Bsp.LightmapPages;
+            const bool Basis = Bsp.Version == 4;   // CoD2's pages: one lightmap side by side, the UVs moved to it
+            const uint32_t Columns = Basis ? BasisColumns(Pages) : 1;
+            const Material* Sky = nullptr;   // the first sky drawn
             // what each material is: drawn, a tool's (clip, caulk...: never drawn) or the sky's
             enum class Use { Draw, Tool, Sky };
             std::vector<Use> Uses(Bsp.Materials.size(), Use::Draw);
@@ -1551,12 +1836,26 @@ namespace
                     Uses[I] = Use::Tool;
                 else if (Resolved[I].Sky || Tech == "sky" || (!Shaded && Name.compare(0, 13, "textures/sky/") == 0)) Uses[I] = Use::Sky;
             }
+            std::vector<uint8_t> ScriptBytes;
+            Files->Read(A.Path.substr(0, A.Path.rfind('.')) + ".gsc", ScriptBytes);
+            const std::string Script(ScriptBytes.begin(), ScriptBytes.end());
+            std::set<std::string> ByScript = HiddenByScript(Script);
+            // CoD1: the vehicle a group's trigger names, taken out and spawned by it (maps/_vehiclechase.gsc, main)
+            for (const auto& E : Ents)
+                if (const auto Name = E.find("targetname"), Target = E.find("target"); Name != E.end() && Target != E.end() && Name->second == "tgroupspawn")
+                    ByScript.insert(ExportNaming::Lower(Target->second));
+            const std::vector<SoupPlace> Places = PlaceSoups(Bsp, Ents, ByScript);
             for (const auto& S : Bsp.Soups)
             {
+                const SoupPlace& Place = Places[&S - Bsp.Soups.data()];
+                Maps::Mesh& World = Worlds[Place.Hidden];
+                auto& Group = Groups[Place.Hidden];
+                auto& Remap = Remaps[Place.Hidden];
                 const std::string& MatName = Bsp.Materials[S.Material].Name;
                 if (Uses[S.Material] != Use::Draw)
                 {
                     Counter(Uses[S.Material] == Use::Tool ? "map_tool_triangles_skipped" : "map_sky_triangles_skipped") += S.IndexCount / 3;
+                    if (Uses[S.Material] == Use::Sky && Sky == nullptr) Sky = &Resolved[S.Material];
                     continue;
                 }
                 auto G = Group.find(MatName);
@@ -1569,18 +1868,84 @@ namespace
                 }
                 auto& Surface = World.Surfaces[G->second];
                 auto& Map = Remap[G->second];
+                const int16_t Page = S.Lightmap < Pages ? (int16_t)S.Lightmap : -1;
                 for (uint32_t K = 0; K < S.IndexCount; K++)
                 {
                     const uint32_t V = S.FirstVertex + Bsp.Indices[S.FirstIndex + K];
-                    auto [It, New] = Map.emplace(V, (uint32_t)Surface.Vertices.size());
-                    if (New) Surface.Vertices.push_back(Bsp.Vertices[V]);
+                    auto [It, New] = Map.emplace(std::make_pair(V, Page), (uint32_t)Surface.Vertices.size());
+                    if (New)
+                    {
+                        Surface.Vertices.push_back(Bsp.Vertices[V]);
+                        for (int I = 0; I < 3; I++) Surface.Vertices.back().Pos[I] += Place.Origin[I];
+                        if (Pages)
+                        {
+                            float U = Bsp.LightmapUvs[2 * V], W = Bsp.LightmapUvs[2 * V + 1];
+                            if (Basis && Page >= 0)
+                            {
+                                const uint32_t Rows = ((uint32_t)Pages + Columns - 1) / Columns;
+                                U = (U + (float)(Page % Columns)) / (float)Columns, W = (W + (float)(Page / Columns)) / (float)Rows;
+                            }
+                            Surface.Lightmaps.push_back(Basis && Page >= 0 ? (int16_t)0 : Page);
+                            Surface.LightmapUvs.insert(Surface.LightmapUvs.end(), { U, W });
+                        }
+                    }
                     Surface.Indices.push_back(It->second);
                 }
             }
-            Scene.Objects.push_back(std::move(World));
+            Scene.Objects.push_back(std::move(Worlds[0]));
+            // the group of what the scripts hide at the start, made when something is
+            int HiddenGroup = -1;
+            const auto Hide = [&] {
+                if (HiddenGroup < 0)
+                {
+                    Maps::Group Hidden;
+                    Hidden.Name = "hidden at start", Hidden.Kind = "hidden", Hidden.Hidden = Hidden.Kept = true;
+                    HiddenGroup = (int)Scene.Groups.size();
+                    Scene.Groups.push_back(Hidden);
+                }
+                return HiddenGroup;
+            };
+            if (!Worlds[1].Surfaces.empty())
+            {
+                for (const auto& Surface : Worlds[1].Surfaces) Counter("map_hidden_triangles") += Surface.Triangles();
+                Worlds[1].Group = Hide();
+                Scene.Objects.push_back(std::move(Worlds[1]));
+            }
+            if (Sky) MakeSky(Scene, *Sky, C, T, Textures);
+            StandingFog(Script, Scene.Fog);
+            Counter(Scene.Fog.Set ? "map_fog" : "map_without_fog")++;
+            Scene.ViewTransform = "Standard";   // these engines light in display space: the picture needs no tone curve
+            const bool Lit = Pages && DiskGame::MapTextures.Of(C.Settings) != "none";
+            if (Lit && Basis)
+            {
+                Maps::Lightmap L;
+                L.Source = "lump 1, " + std::to_string(Pages) + " pages, " + std::to_string(Columns) + " a row";
+                float Sun[3];
+                SunLight(Ents, Sun);
+                BasisLightmap(Bsp.Lightmaps.data(), Pages, Columns, Sun, L);
+                float Lamp[3];
+                BasisSunLamp(L, Sun, Lamp);
+                if (const float Most = (std::max)({ Lamp[0], Lamp[1], Lamp[2] }); Most > 0)
+                {
+                    for (int I = 0; I < 3; I++) Scene.Sky.SunColor[I] = Lamp[I] / Most;
+                    Scene.Sky.HasLight = true, Scene.Sky.SunLight = Most;
+                }
+                Scene.Lightmaps.push_back(std::move(L));
+            }
+            for (size_t I = 0; I < Pages && Lit && !Basis; I++)
+            {
+                Maps::Lightmap L;
+                L.Index = (int)I;
+                L.Source = "lump 1, page " + std::to_string(I);
+                L.Width = L.Height = LightmapSide;
+                L.Ambient = LightmapLight(Bsp.Lightmaps.data() + I * LightmapBytes);   // the whole baked light: no direction
+                Scene.Lightmaps.push_back(std::move(L));
+            }
+            if (!Scene.Lightmaps.empty()) Counter("map_lightmaps") += Scene.Lightmaps.size();
 
             // entities: placed models, lights, the sun
             std::set<std::string> ModelNames;
+            float LeastLight[3] = { 0, 0, 0 }, SkyLight[3] = { 0, 0, 0 };   // CoD1: the light everywhere, the open sky's
             for (const auto& E : Ents)
             {
                 const auto Get = [&](const char* K) { const auto It = E.find(K); return It == E.end() ? std::string() : It->second; };
@@ -1610,6 +1975,24 @@ namespace
                         Maps::EntityFloats(E, "_color", Tint, 3);
                         for (int I = 0; I < 3; I++) Scene.AmbientColor[I] = Tint[I] * Ambient;
                     }
+                    // CoD1's bake gives the sun's diffusefraction to the sky (its lightmaps on 7 of 8 maps)
+                    float Diffuse = 0, Dome[3] = { Color[0], Color[1], Color[2] };
+                    if (Maps::EntityFloats(E, "sundirection", Dir, 3) && Maps::EntityFloats(E, "diffusefraction", &Diffuse, 1))
+                    {
+                        Maps::EntityFloats(E, "sundiffusecolor", Dome, 3);
+                        const float Brightest = (std::max)({ Dome[0], Dome[1], Dome[2], 1e-6f });
+                        for (int I = 0; I < 3; I++) SkyLight[I] = (std::max)(0.0f, Light - Ambient) * Diffuse * Dome[I] / Brightest;
+                    }
+                    float Minimum = 0, Shade[3] = { Tint[0], Tint[1], Tint[2] };
+                    Maps::EntityFloats(E, "_color", Shade, 3);
+                    const float Most = (std::max)({ Shade[0], Shade[1], Shade[2], 1e-6f });
+                    for (int I = 0; I < 3; I++) LeastLight[I] = Ambient * Shade[I] / Most;
+                    if (Maps::EntityFloats(E, "minlight", &Minimum, 1))
+                    {
+                        Maps::EntityFloats(E, "minlightcolor", Shade, 3);
+                        const float Top = (std::max)({ Shade[0], Shade[1], Shade[2], 1e-6f });
+                        for (int I = 0; I < 3; I++) LeastLight[I] = (std::max)(LeastLight[I], Minimum * Shade[I] / Top);
+                    }
                     continue;
                 }
                 if (Class == "light")
@@ -1630,20 +2013,36 @@ namespace
                 const std::string Name = Model.substr(7);
                 if (Files->Owner("xmodel/" + Name) < 0)
                 {
-                    Counter("map_placements_no_model")++;   // xmodel/fx and the like: script markers
+                    Counter("map_placements_no_model")++;   // a script's marker
                     continue;
                 }
                 Maps::Instance I;
                 I.Model = Name;
+                if (Name == "fx" || HiddenAtStart(E, ByScript))   // an effect's marker (its image is the missing one); a broken state
+                {
+                    I.Group = Hide();
+                    Counter("map_placements_hidden")++;
+                }
                 I.Name = Name + "_" + std::to_string(Scene.StaticInstances.size() + Scene.DynamicInstances.size());
                 Maps::EntityFloats(E, "origin", I.Origin, 3);
                 float Angles[3] = { 0, 0, 0 };
                 Maps::EntityFloats(E, "angles", Angles, 3);
                 Maps::AnglesToAxis(Angles, I.Axis);
                 Maps::EntityFloats(E, "modelscale", &I.Scale, 1);
+                // where its light is taken: at its box's centre (CoD2's static models: the bake's own,
+                // gfx_d3d_mp_x86_s.dll 0x1002aac0; CoD1: a choice), CoD2's others 4 above their origin (0x10036b10)
+                if (Basis && Class != "misc_model") I.LightAt = { I.Origin[0], I.Origin[1], I.Origin[2] + 4.0f };
                 (Class == "misc_model" ? Scene.StaticInstances : Scene.DynamicInstances).push_back(I);
                 ModelNames.insert(Name);
             }
+
+            if (Basis)
+            {
+                float Sun[3];
+                SunLight(Ents, Sun);
+                Scene.Lighting = GridModelLight(Bsp, Scene.Sky.Sun, Sun);
+            }
+            else Scene.Lighting = LumpModelLight(Bsp, LeastLight, SkyLight);
 
             // each placed model once, in its own space
             size_t N = 0;

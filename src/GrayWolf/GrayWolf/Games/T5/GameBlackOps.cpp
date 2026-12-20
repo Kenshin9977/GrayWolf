@@ -38,7 +38,7 @@ const XMaterial_t GameBlackOps::ReadXMaterial(uint64_t MaterialPointer)
     // gameFlags bit 0: the surface flags' nodraw (T6_Assets.h: "set when surfaceFlags has 0x80");
     // the exe leaves such a model surface out of every camera draw list (FUN_00728e50 @0x728f5d). Held by
     // wc/shadowcaster and the foliage's shadow cards (*_gobo, t5_foliage_null)
-    Result.NoDraw = (CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + 4) & 1) != 0;
+    Result.NoDraw = GameReaders::NoDrawGameFlags(CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + 4));
     // MaterialTechniqueSet: its name first (a zone's name-only header starts with ',')
     if (MaterialData.TechniqueSetPtr)
     {
@@ -67,10 +67,11 @@ const XMaterial_t GameBlackOps::ReadXMaterial(uint64_t MaterialPointer)
     // "<name>_settings.txt"
     AddBlendMode(Result, MaterialData.StateBitsTablePtr, MaterialData.StateBitsCount);
     // a sky box's constants (skyBoxRotation: how its cube is turned, for a map's sky panorama,
-    // MapSky.h) and a water's (its colours, reflection and scale), an auto_blend's
-    // (how its snow lies: Games/T5/MaterialAdapter.cpp);
+    // MapSky.h) and a water's (its colours, reflection and scale), a fountain's, the caustics', an
+    // auto_blend's (how its snow lies: Games/T5/MaterialAdapter.cpp);
     // the other materials' are not read
     if (Result.TechsetName.find("sky_cubemap") != std::string::npos || Result.TechsetName.find("water") != std::string::npos ||
+        Result.TechsetName.find("rainfall_ledge") != std::string::npos || Result.TechsetName.find("caustics") != std::string::npos ||
         Result.TechsetName.find("auto_blend") != std::string::npos)
         GameReaders::AddIwMaterialConstants(Result, MaterialData.ConstantTablePtr, MaterialData.ConstantCount);
     return Result;

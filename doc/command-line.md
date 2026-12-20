@@ -23,6 +23,8 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
 - The output does not reach a pipe: use `--report <file>` to read a run's result from a script.
   `result=ok` says the run ended: `failures=` counts what was not written, one `failure` line each,
   and `models_without_mesh=` the model files written with bones only, the first ones named on a `warning` line.
+- Without `--install`, a game that keeps data in its install's packages is exported without it: a
+  `warning` line says so, and each texture or sound left out has an `absent` line.
 - A map's geometry alone, fast (no image read or written), for top-down and navigation tools:
   `disk-export --game <id> <map .ff> --type map --map-textures none [--map-collision on] [--map-navmesh on]`
   ([Maps](maps.md#geometry-only); `--map-navmesh`, Black Ops III and 4: [AI navigation mesh](maps.md#ai-navigation-mesh)).

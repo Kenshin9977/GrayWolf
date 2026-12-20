@@ -164,6 +164,12 @@ namespace
             // a multiplayer mode's own (script_gameobjectname: its bomb zones, HQs, the cover BO1's
             // mp_nuked adds across doorways), which that game's scripts delete in every other
             // mode: kept in a zombies level, its collision stands as invisible walls
+            // a destructible already placed as a model (Black Ops II's): BO3 has not its definition
+            if (Scene.Game != "bo3" && E.count("destructibledef") && Placed(E, Scene, "destructible_"))
+            {
+                Stats.EntitiesLeftOut++;
+                return false;
+            }
             if (LeftOut(C) || OtherGlass || C == "misc_model" || E.count("weaponinfo") || E.count("script_gameobjectname"))
             {
                 Stats.EntitiesLeftOut++;
@@ -224,6 +230,21 @@ namespace
             return std::filesystem::is_regular_file(std::filesystem::path(Tree) / "share" / "raw" / Folder / (Name + Ext), Ec);
         }
 
+        // Whether a placement stands where E does: of its model, or by the start of its name when given
+        static bool Placed(const Entity& E, const MapScene& Scene, const char* Named = nullptr)
+        {
+            const auto M = E.find("model");
+            if (M == E.end()) return false;
+            float Origin[3] = { 0, 0, 0 };
+            EntityFloats(E, "origin", Origin, 3);
+            for (const auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances })
+                for (const Instance& I : *List)
+                    if ((Named ? Starts(I.Name, Named) : I.Model == M->second) && std::fabs(I.Origin[0] - Origin[0]) < 1.0f &&
+                        std::fabs(I.Origin[1] - Origin[1]) < 1.0f && std::fabs(I.Origin[2] - Origin[2]) < 1.0f)
+                        return true;
+            return false;
+        }
+
         // A vehicle (script_vehicle*) whose model the export holds, as a script_model of that model
         // where it stands: BO3 has none of the source's vehicle types (the linker refuses them), and
         // left out it went missing from the port (BO2 zm_transit's bus). Not when a placement already
@@ -237,13 +258,7 @@ namespace
             const auto M = E.find("model");
             if (M == E.end() || M->second.empty() || M->second[0] == '*' || M->second[0] == '?') return false;
             if (!Scene.Models.count(M->second) && !Stock(M->second, "xmodel.gdf")) return false;
-            float Origin[3] = { 0, 0, 0 };
-            EntityFloats(E, "origin", Origin, 3);
-            for (const auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances })
-                for (const Instance& I : *List)
-                    if (I.Model == M->second && std::fabs(I.Origin[0] - Origin[0]) < 1.0f && std::fabs(I.Origin[1] - Origin[1]) < 1.0f &&
-                        std::fabs(I.Origin[2] - Origin[2]) < 1.0f)
-                        return false;
+            if (Placed(E, Scene)) return false;
             Entity Kept;
             for (const char* Key : { "origin", "angles", "model", "modelscale", "targetname", "script_noteworthy" })
                 if (const auto K = E.find(Key); K != E.end()) Kept[Key] = K->second;

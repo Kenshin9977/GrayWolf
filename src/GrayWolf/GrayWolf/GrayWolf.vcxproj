@@ -392,6 +392,7 @@
     <ClInclude Include="PreviewTextures.h" />
     <ClInclude Include="PreviewShadows.h" />
     <ClInclude Include="MaterialDescription.h" />
+    <ClInclude Include="LayerPaint.h" />
     <ClInclude Include="CastMaterials.h" />
     <ClInclude Include="MapCastWriter.h" />
     <ClInclude Include="MapCollision.h" />

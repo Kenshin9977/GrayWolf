@@ -11,9 +11,16 @@
 
 #include "DiskGame.h"
 #include "GameWorldAtWar.h"
+#include "MapLive.h"
+#include "PackedZones.h"
 #include "WawAnimOwners.h"
+#include "WawLights.h"
+#include "WawLook.h"
 #include "Games/IW3/IwdZone.h"
+#include "Games/T5/LightGrid.h"
+#include "Games/T5/PrimaryLights.h"
 #include "Games/Treyarch/TreyarchEffects.h"
+#include "Games/Treyarch/TreyarchLook.h"
 #include "Games/OAT/OatWeapons.h"
 
 #include <cstring>
@@ -114,9 +121,200 @@ namespace
                          0x25c, 0x2a8, 0x34, 0x14, 0x2b0, 0x5c, 0x106, 0x110, 0x54, 0x48, 8 };
             M.LayerDataSize = 0x40, M.LayerData = 0x44;
             M.GammaLights = true;   // its lit shaders use the colour maps as sampled (gamma-space lighting)
+            M.SurfaceLightmap = 0x18;
             return M;
         }
+        void ReadBakedLight(Maps::MapScene& Scene, int64_t World) override
+        {
+            float Sun[3] = {}, SunDir[3] = {};
+            for (const Maps::Light& L : Scene.Lights)
+                if (L.Kind == Maps::Light::Type::Sun)
+                {
+                    for (int K = 0; K < 3; K++) Sun[K] = L.Color[K], SunDir[K] = L.Dir[K];
+                    break;
+                }
+            const auto& Z = Image();
+            // lightmapCount 0x120, lightmaps 0x124: GfxLightmapArray {primary, secondary image}
+            const int64_t Arrays = Off(PointerAt(World + 0x124));
+            const int32_t Count = At<int32_t>(Z, World + 0x120);
+            for (int32_t K = 0; Arrays >= 0 && K < Count && K < 31; K++)
+            {
+                Maps::Lightmap Lm;
+                Lm.Index = K;
+                if (ReadLightmap(Arrays + (int64_t)K * 8, Sun, Lm)) Scene.Lightmaps.push_back(std::move(Lm)), Counter("map_lightmaps")++;
+                else Counter("map_lightmaps_unread")++;
+            }
+            if (Scene.Lightmaps.empty()) return;
+            const auto Lamps = std::make_shared<const std::vector<WawLights::Lamp>>(ReadLamps());
+            BakeLamps(Scene, World, Arrays, *Lamps);
+            ReadLook(Scene);
+            Scene.ViewTransform = "Standard";   // lit in display space: the picture needs no tone curve
+            // the light grid (0x128): Black Ops' rows; sets of 56 r, g, b bytes
+            const int64_t Grid = World + 0x128;
+            T5LightGrid::Raw R;
+            R.Display = true;
+            R.Lamp = [Lamps](uint32_t L, const float* P, const float* N, float* Out) { return L < Lamps->size() && WawLights::At((*Lamps)[L], P, N, Out); };
+            for (int K = 0; K < 3; K++) R.Sun[K] = Sun[K], R.SunDir[K] = SunDir[K];
+            const auto Target = [this](int64_t Field) { return Off(PointerAt(Field)); };
+            if (T5LightGrid::ReadRows(Z, Grid, 8, Target, R) &&
+                T5LightGrid::CopyArray(Z, Target(Grid + 0x34), (uint64_t)At<uint32_t>(Z, Grid + 0x30) * 168, R.Colors))
+                Scene.Lighting = T5LightGrid::Make(std::move(R));
+        }
+        // the primary lights (com_map's, 0x48 each), a lamp with the falloff row of its light definition
+        std::vector<WawLights::Lamp> ReadLamps()
+        {
+            const int64_t Com = Root("com_map"), List = Com < 0 ? -1 : Off(PointerAt(Com + 0xc));
+            if (List < 0) return {};
+            const auto& Z = Image();
+            // GfxLightDef (0x10): name, attenuation image 4
+            std::map<std::string, std::string> Images;
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "lightdef"))
+                    if (const int64_t Img = Off(PointerAt(I.Pos + 4)); Img >= 0) Images[StringAt(PointerAt(I.Pos))] = AssetName(Kind::Image, Img);
+            std::map<std::string, std::vector<float>> Rows;
+            std::vector<WawLights::Lamp> Out((std::min)(At<uint32_t>(Z, Com + 8), 256u));
+            for (size_t K = 0; K < Out.size(); K++)
+            {
+                const int64_t P = List + (int64_t)K * 0x48;
+                WawLights::Lamp& L = Out[K];
+                L.Type = At<uint8_t>(Z, P), L.Exponent = At<uint8_t>(Z, P + 2);
+                if (L.Type != 2 && L.Type != 3) continue;
+                for (int C = 0; C < 3; C++)
+                    L.Color[C] = At<float>(Z, P + 8 + C * 4), L.Dir[C] = At<float>(Z, P + 0x14 + C * 4), L.Origin[C] = At<float>(Z, P + 0x20 + C * 4);
+                L.Radius = At<float>(Z, P + 0x2c), L.CosOuter = At<float>(Z, P + 0x30), L.CosInner = At<float>(Z, P + 0x34);
+                const std::string Def = StringAt(PointerAt(P + 0x44));
+                auto Row = Rows.find(Def);
+                if (Row == Rows.end())
+                {
+                    // a definition another zone holds: its image by the names the zones' own keep
+                    // (light_point_linear falloff_linear, tungsten_lamp falloff_tungsten)
+                    const auto Own = Images.find(Def);
+                    std::string Name = Own != Images.end() ? Own->second : Def == "tungsten_lamp" ? "falloff_tungsten" : "falloff_" + Def.substr(Def.rfind("light_point_", 0) == 0 ? 12 : 0);
+                    Name.erase(0, Name.find_first_not_of(','));
+                    uint32_t Size = 0;
+                    const auto Iwi = PackedImage(Name, Size);
+                    Row = Rows.emplace(Def, WawLights::Row(Iwi.get(), Size)).first;
+                    if (Row->second.empty()) Counter("map_light_falloffs_unread")++;
+                    if (FILE* Dbg = Maps::DebugFile()) std::fprintf(Dbg, "[map] light definition %s: %s%s, %zu texels\n", Def.c_str(), Name.c_str(), Own != Images.end() ? "" : " (by name)", Row->second.size() / 3);
+                }
+                L.Falloff = Row->second;
+            }
+            return Out;
+        }
+        // The lamps' light on the world surfaces that name one (GfxSurface 0x1a), a page beside each
+        // lightmap's: through the lightmap's primary image, as its shader masks it
+        void BakeLamps(Maps::MapScene& Scene, int64_t World, int64_t Arrays, const std::vector<WawLights::Lamp>& Lamps)
+        {
+            const auto& Z = Image();
+            const int64_t Surfaces = Off(PointerAt(World + 0x2a8)), Vertices = Off(PointerAt(World + 0x38)), Indices = Off(PointerAt(World + 0x14));
+            const uint32_t SurfaceCount = At<uint32_t>(Z, World + 0x18), VertexCount = At<uint32_t>(Z, World + 0x34), IndexCount = At<uint32_t>(Z, World + 0x10);
+            if (Surfaces < 0 || Vertices < 0 || Indices < 0) return;
+            std::map<int, std::vector<T5PrimaryLights::Triangle>> Tris;
+            for (uint32_t S = 0; S < SurfaceCount; S++)
+            {
+                const int64_t Sf = Surfaces + (int64_t)S * 0x34;
+                const uint8_t Map = At<uint8_t>(Z, Sf + 0x18), Light = At<uint8_t>(Z, Sf + 0x1a);
+                if (Map == 31 || Light >= Lamps.size() || Lamps[Light].Falloff.empty()) continue;
+                Counter("map_lamp_surfaces")++;
+                const uint32_t First = At<uint32_t>(Z, Sf + 4), Base = At<uint32_t>(Z, Sf + 12);
+                const uint16_t Count = At<uint16_t>(Z, Sf + 10);
+                for (uint32_t T = 0; T < Count && (uint64_t)Base + T * 3 + 3 <= IndexCount; T++)
+                {
+                    T5PrimaryLights::Triangle Tr;
+                    Tr.Light = Light;
+                    bool Ok = true;
+                    for (int K = 0; K < 3 && Ok; K++)
+                    {
+                        const uint32_t Vi = First + At<uint16_t>(Z, Indices + ((int64_t)Base + T * 3 + K) * 2);
+                        Ok = Vi < VertexCount;
+                        if (!Ok) break;
+                        const int64_t V = Vertices + (int64_t)Vi * 44;
+                        for (int C = 0; C < 3; C++) Tr.V[K].Pos[C] = At<float>(Z, V + C * 4), Tr.V[K].Normal[C] = (float)At<uint8_t>(Z, V + 36 + C) - 127.0f;
+                        Tr.V[K].Uv[0] = At<float>(Z, V + 28), Tr.V[K].Uv[1] = At<float>(Z, V + 32);
+                    }
+                    if (Ok) Tris[Map].push_back(Tr);
+                }
+            }
+            const auto Shade = [&](uint32_t L, const float* P, const float* N, float* Out) { return WawLights::At(Lamps[L], P, N, Out); };
+            for (Maps::Lightmap& Lm : Scene.Lightmaps)
+            {
+                const auto It = Tris.find(Lm.Index);
+                uint32_t W = 0, H = 0;
+                const uint8_t* P = It == Tris.end() ? nullptr : ZoneTexels(Off(PointerAt(Arrays + (int64_t)Lm.Index * 8)), 50, 1, W, H);
+                if (!P) continue;
+                std::vector<float> Vis((size_t)W * H * 4);
+                for (size_t K = 0; K < (size_t)W * H; K++) Vis[K * 4 + 1] = P[K] / 255.0f;
+                size_t Lit = 0;
+                Lm.Primary = T5PrimaryLights::BakeWith(Shade, It->second, Lm.Width, Lm.Height, Vis, W, H, Lit);
+                Counter("map_lamp_texels") += Lit;
+            }
+        }
+        // its fog and vision set (WawLook.h): a vision file the map zone lacks is in common_mp or common
+        void ReadLook(Maps::MapScene& Scene) const
+        {
+            ZoneBytes Shared;
+            bool SharedRead = false;
+            WawLook::Read(Scene, [&](const std::string& Want) {
+                for (const auto& I : Walk().Instances)
+                {
+                    if (I.Parent >= 0 || !OwnerIs(I, "rawfile")) continue;
+                    const std::string Nm = AssetName(Kind::Rawfile, I.Pos);
+                    std::vector<uint8_t> Bytes;
+                    if (Nm == Want && !IsReference(Kind::Rawfile, Nm, I.Pos) && RawBytes(I.Pos, { 4, 8 }, Bytes)) return std::string(Bytes.begin(), Bytes.end());
+                }
+                if (Want.rfind("vision/", 0) != 0) return std::string();
+                if (!SharedRead)
+                {
+                    SharedRead = true;
+                    const fs::path Zone = FastFilePath();
+                    const char* Common = Zone.filename().string().rfind("mp_", 0) == 0 ? "common_mp.ff" : "common.ff";
+                    std::string Error;
+                    if (!PackedZones::Read((Zone.parent_path() / Common).string(), Shared, Error)) Shared = ZoneBytes();
+                }
+                return TreyarchLook::StreamedRawfile(Shared.data(), Shared.size(), Want);
+            });
+        }
+        // An uncompressed image the zone holds: GfxImage's loadDef at 4, width 0x18, height 0x1a; GfxImageLoadDef's
+        // format at 8 (21 A8R8G8B8, 50 L8), size 0xc, texels 0x10
+        const uint8_t* ZoneTexels(int64_t Pos, uint32_t Format, uint32_t Texel, uint32_t& W, uint32_t& H) const
+        {
+            const auto& Z = Image();
+            const int64_t Def = Pos < 0 ? -1 : Off(PointerAt(Pos + 4));
+            if (Def < 0 || At<uint32_t>(Z, Def + 8) != Format) return nullptr;
+            W = At<uint16_t>(Z, Pos + 0x18), H = At<uint16_t>(Z, Pos + 0x1a);
+            const uint64_t Bytes = (uint64_t)W * H * Texel;
+            return Bytes == 0 || Bytes > At<uint32_t>(Z, Def + 0xc) || Def + 0x10 + (int64_t)Bytes > (int64_t)Z.size() ? nullptr : Z.data() + Def + 0x10;
+        }
+        // A lightmap as the lit world shaders decode it (wc_l_sm_r0c0n0s0_sco's, mp_shrine, ps_3_0 at 0x9a974b): the
+        // secondary image two pages stacked, rgb the light from every side and the highlight, their alphas a
+        // slope d = (4.08 a - 2.08, 4.06451607 b - 2.06451607); Black Ops' sum over the normal map's slope n; the
+        // sun's light x the primary image x sat(n . l); the colour map, as sampled, times all of it
+        bool ReadLightmap(int64_t Array, const float Sun[3], Maps::Lightmap& Lm) const
+        {
+            uint32_t W = 0, H = 0;
+            const int64_t Secondary = Off(PointerAt(Array + 4));
+            const uint8_t* S = ZoneTexels(Secondary, 21, 4, W, H);
+            if (!S || H % 2) return false;
+            const size_t N = (size_t)W * (H / 2);
+            Lm.Source = AssetName(Kind::Image, Secondary);
+            Lm.Width = W, Lm.Height = H / 2;
+            Lm.Display = Lm.TangentSlope = true;
+            Lm.Ambient.resize(N * 3), Lm.Highlight.resize(N * 3), Lm.Slope.resize(N * 2);
+            const auto Slope = [](uint8_t A, float Scale) { return (uint8_t)std::clamp(std::lround(((A / 255.0f - 1) * Scale + 4) / 4 * 255), 0L, 255L); };
+            for (size_t K = 0; K < N; K++)
+            {
+                const uint8_t *T = S + K * 4, *B = T + N * 4;   // b, g, r, a
+                for (int C = 0; C < 3; C++) Lm.Ambient[K * 3 + C] = T[2 - C] / 255.0f, Lm.Highlight[K * 3 + C] = B[2 - C] / 255.0f;
+                Lm.Slope[K * 2] = Slope(T[3], 4.08f), Lm.Slope[K * 2 + 1] = Slope(B[3], 4.06451607f);
+            }
+            for (int K = 0; K < 3; K++) Lm.BasisSun[K] = Sun[K];
+            if (const uint8_t* P = ZoneTexels(Off(PointerAt(Array)), 50, 1, W, H))
+                Lm.SunWidth = W, Lm.SunHeight = H, Lm.SunVisibility.assign(P, P + (size_t)W * H);
+            return true;
+        }
         XMaterial_t Material(uint64_t Address) const override { return GameWorldAtWar::ReadXMaterial(Address); }
+        // a placed model's shadow caster (camera region none) shows in no view
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw && IwdZone::MaterialDrawn(M); }
         // clipMap_t (OAT's T4 struct, the t4 tables' col_map): dmaterial_t 0x48 (char[64], surface,
         // contents); cbrush_t 0x50 (mins, contents 0xc, maxs 0x10, numsides 0x1c, sides 0x20, axial
         // material numbers 0x24); cbrushside_t 0xc (plane, material number); cmodel_t 0x48, its leaf's

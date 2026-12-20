@@ -125,6 +125,13 @@ int MeshDecode::SelfTest(std::string& Failures)
                   "the second record's position and colour");
             Check(Out.Verticies[0].UVLayers.empty(), "no UV layer when none is read");
         }
+        // a D3DCOLOR: blue first, alpha last
+        S.ColorsBgra = true;
+        WraithSubmesh Bgra;
+        DecodeVertices({ Buf, sizeof(Buf) }, S, E, nullptr, Bgra);
+        Check(Bgra.Verticies.size() == 2 && Bgra.Verticies[1].Color[0] == 7 && Bgra.Verticies[1].Color[1] == 6 && Bgra.Verticies[1].Color[2] == 5 &&
+                  Bgra.Verticies[1].Color[3] == 8, "a D3DCOLOR's red and blue");
+        S.ColorsBgra = false;
         // colours past the end: white, the vertices still read
         S.Colors = { 13, 16 };
         WraithSubmesh White;

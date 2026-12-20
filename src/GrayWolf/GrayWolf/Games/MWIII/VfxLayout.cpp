@@ -60,6 +60,9 @@ namespace
             // packed: MW2019's fields 4 bytes earlier throughout
             { 9, "InitGeoTrail", 0x60, { { "numPointsMax", 4, T::U32 }, { "splitDistance", 8, T::F32 }, { "numSheets", 0x14, T::U32 },
                                         { "tileDistance", 0x20, T::F32 } } },
+            // (no name in the exe: its init function between InitFlare's and InitGeoTrail's in their ASCII
+            // order, module table 0xc564fb0, and of Black Ops 6's InitGPURibbon's size)
+            { 10, "InitGPURibbon", 0x50, {} },
             { 11, "InitKillWrapBox", 0x30, {} },
             // the light's settings as they are (Black Ops 6's shape), flag bytes at 4
             { 12, "InitLightOmni", 0x60, { { "lightFlags", 4, T::Hex32 }, { "lightSettings", 0x18, T::F32, 18 } }, AssetKind::LightDef, 8 },

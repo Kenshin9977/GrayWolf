@@ -56,6 +56,10 @@ namespace
         L.Profile = "h1";
         L.ImageCount = 0x120, L.Images = 0x130, L.ImageName = ImageNameAt;
         L.WithSlotsOnly = true;
+        // MaterialInfo's sort key u8 9, atlas rows 0xa and columns 0xb, the techset at 0x128, the states
+        // at 0x140
+        L.SortKey = 9, L.AtlasRows = 0xa, L.AtlasCols = 0xb, L.Techset = 0x128;
+        L.State = GameModernWarfareRM::StateOf, L.States = 0x140, L.StateSize = 0x28, L.StateWord = 0xc;
         return L;
     }
 
@@ -161,9 +165,11 @@ namespace
         M.LayerDataSize = 0x150, M.LayerData = 0x158;
         M.BrushCount = 0x5e8, M.Brushes = 0x5f0, M.BrushSize = 96, M.BrushFirstSurface = 84, M.BrushSurfaceCount = 88;
         M.SModelCount = 0x748, M.Surfaces = 0x9e0, M.SModels = 0x9f0, M.SModelSize = 0x50;
+        M.SortedSurfaces = 0x9e0 - 0x10;
         M.SurfaceTris = 18, M.SurfaceBaseIndex = 20;
         M.Clip = "col_map_mp", M.DynSize = 0x88;
         M.Lights.Size = 0x90, M.Lights.Color = 8, M.Lights.Dir = 20, M.Lights.Origin = 44, M.Lights.Radius = 80, M.Lights.CosHalfFov = 84, M.Lights.Shadow = 1;
+        M.Lights.Unit = Maps::CandelaAtOneInch;
         M.ImageNameAt = ImageNameAt;
         M.EntityKeys = H1Keys::EntityKeys;
         // Advanced Warfare's shapes, its partitions and AABB tree too (h1 f377c40 and f377e90, the
@@ -188,6 +194,7 @@ namespace
             G.Aliases = AliasLayout(), G.AliasEntrySize = sizeof(MWRSoundAliasEntry);
             G.Level = Level();
             G.ImagesElsewhere = []() -> GameReaders::ImagesElsewhereFn& { return GameModernWarfareRM::ImagesElsewhere; };
+            G.DetailsElsewhere = []() -> RemasteredZone::Title::DetailsElsewhereFn& { return GameModernWarfareRM::DetailsElsewhere; };
             return G;
         }();
         return G;

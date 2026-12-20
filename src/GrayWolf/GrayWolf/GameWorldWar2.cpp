@@ -416,6 +416,7 @@ std::vector<uint8_t> GameWorldWar2::ReadSoundHead(const CoDSound_t* Sound, size_
 // "" when it is not there
 std::string GameWorldWar2::SoundPackagePath(const CoDSound_t* Sound)
 {
+    if (CoDAssets::GamePackageCache == nullptr) return std::string();
     std::error_code Ec;
     const std::filesystem::path Root = CoDAssets::GamePackageCache->GetPackagesPath();
     // an install in a Battle.net storage (Modern Warfare 2 Campaign Remastered) has no folder:
@@ -466,7 +467,7 @@ uint64_t GameWorldWar2::ReadPackage(const std::string& PackagePath, uint64_t Off
         Reader.Read(Out, Size, Read);
         return Read;
     }
-    CoDFileSystem* Storage = CoDAssets::GamePackageCache->GetFileSystem();
+    CoDFileSystem* Storage = CoDAssets::GamePackageCache == nullptr ? nullptr : CoDAssets::GamePackageCache->GetFileSystem();
     if (Storage == nullptr) return 0;
     const HANDLE File = Storage->OpenFile(PackagePath, "r");
     if (File == nullptr) return 0;
@@ -607,7 +608,7 @@ void GameWorldWar2::LoadXModel(const std::unique_ptr<XModel_t>& Model, const XMo
             else
             {
                 auto Key = Hashing::HashXXHashString(std::string(StreamMeshInfo.SubmeshKeyHash));
-                StreamDataBuffer = CoDAssets::GamePackageCache->ExtractPackageObject(Key, ResultSize);
+                StreamDataBuffer = CoDAssets::ReadPackages(Key, ResultSize);
             }
 
             if (StreamDataBuffer != nullptr && ResultSize > 0)

@@ -702,7 +702,7 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
         if (Roughness.Empty()) Roughness = D.Layers.front().Roughness;
         Counter("layered_first_layer")++;
     }
-    if (!D.Tint.Empty() || !D.Color.Empty()) Counter("tint_dropped")++;
+    if (!D.Tint.Empty() || !D.Color.Empty() || (!D.Layers.empty() && !D.Layers.front().Color.Empty())) Counter("tint_dropped")++;
     const bool Overlay = BlendLayerSort != nullptr;   // a layer drawn over a layered material
     if (!D.AlphaMap.Empty() && !Overlay) Counter("alpha_map_dropped")++;
     // a metal workflow (BO3 has none) as its specular one: the colour's metal part moved to an F0
@@ -879,7 +879,7 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
     // other games' from the power their shaders take of the gloss, MaterialDescription.h), a pre-PBR
     // description without one (an older sidecar) as Treyarch's ports (<custom> 0..13: 223 of 259 of
     // the t6_legacy GDTs), else the full range
-    if (M.Slots.count("cosinePowerMap") && D.GlossRange[0] >= 0.0f)
+    if (M.Slots.count("cosinePowerMap") && (D.GlossRange[0] >= 0.0f || D.RoughnessRange[0] >= 0.0f))
     {
         char B[32];
         float Range[2];

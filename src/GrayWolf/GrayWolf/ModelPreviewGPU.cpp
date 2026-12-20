@@ -68,6 +68,7 @@ cbuffer Material : register(b1)
     float4 GlossParams;                           // xy: the gloss range (x < 0: 1 - g); z: metal 0 linear, 1 reflectance^2, 2 reflectance; w: gloss bias (< 0: sqrt decode)
     float4 SlopeScaleBias, SlopeMaskX, SlopeMaskY; // NormalEncoding 4 (slopes): x, y = dot(t, mask) * scale + bias (NormalSlope.h)
     float4 SpecularChannel, SpecularTint;          // a specular mask: F0 = tint * map[channel]^gamma (channel 0: an F0 colour)
+    float4 BaseColor, RoughSpan, LayerRoughSpan, AlbedoPlace;   // PreviewGpuMaterial::Constants
 };
 cbuffer Scene : register(b2)
 {
@@ -158,9 +159,9 @@ float2 LayerUV(float2 uv, float4 s)
 // A layer's colour, tinted by its own alpha.
 float3 LayerColor(float4 c, float4 tint) { return c.rgb * lerp(1, tint.rgb, c.a); }
 
-float LayerRoughness(Texture2D<float4> map, float2 uv, float4 tint, float fallback, bool hasMap)
+float LayerRoughness(Texture2D<float4> map, float2 uv, float4 tint, float fallback, bool hasMap, float2 span)
 {
-    return hasMap ? 1 - map.Sample(Surface, uv).r : (tint.w >= 0 ? tint.w : fallback);
+    return hasMap ? lerp(span.x, span.y, map.Sample(Surface, uv).r) : (tint.w >= 0 ? tint.w : fallback);
 }
 
 float3 FresnelSchlick(float3 f0, float x) { return f0 + (1 - f0) * pow(1 - x, 5); }
@@ -198,7 +199,7 @@ float3 LightSurface(float3 V, float3 N, float3 cDiff, float3 cSpec, float roughn
 float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
 {
     float2 uv = i.TexCoord;
-    float4 albedo = (Flags & 1) ? AlbedoMap.Sample(Surface, uv) : float4(0.62, 0.62, 0.66, 1);
+    float4 albedo = (Flags & 1) ? AlbedoMap.Sample(Surface, uv * AlbedoPlace.xy + AlbedoPlace.zw) : float4(BaseColor.rgb, 1);
     // an alpha map in place of the colour map's alpha: a soft edge between low and high
     if (Flags & 65536)
         albedo.a = saturate((dot(AlphaMap.Sample(Surface, uv * AlphaParams.zw), AlphaMask) - AlphaParams.x) / max(AlphaParams.y - AlphaParams.x, 1e-4));
@@ -224,8 +225,8 @@ float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
         albedo.rgb = lerp(LayerColor(LayerAlbedo0.Sample(Surface, uv0), LayerTint[0]),
                           LayerColor(LayerAlbedo1.Sample(Surface, uv1), LayerTint[1]), mask);
     }
-    // A colour mixed in by a mask.
-    if (Flags & 8192) albedo.rgb *= lerp(1, ColorTint.rgb, dot(ColorMask.Sample(Surface, uv), ColorMaskChannel));
+    // A colour mixed in by a mask, or everywhere (w 1).
+    if (Flags & 8192) albedo.rgb *= lerp(1, ColorTint.rgb, max(ColorTint.w, dot(ColorMask.Sample(Surface, uv), ColorMaskChannel)));
     // Tint gradient: a column of the gradient, row by the mesh's v (plus an offset map).
     if (Flags & 512)
     {
@@ -233,6 +234,14 @@ float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
         if (Flags & 1024) v += TintParams.x * (2 * dot(TintOffsetMap.Sample(Surface, uv), OffsetChannel) - 1);
         float4 g = TintMap.SampleLevel(IblSampler, float2(TintColor.w, saturate(v)), 0);
         albedo.rgb *= TintParams.y > 0.5 ? g.rgb : dot(g, TintChannel) * TintColor.rgb;
+    }
+
+    if (Flags & 131072)
+    {
+        // added, under a blend over: its brightest channel as the alpha hides no more than it adds
+        float3 glow = albedo.rgb * ((Flags & 262144) ? 1 : albedo.a);
+        float a = saturate(max(glow.r, max(glow.g, glow.b)));
+        return float4(glow / max(a, 1e-4), a);
     }
 
     // Two sided: a normal facing away is the back of a card or an open mesh, seen from behind.
@@ -264,9 +273,10 @@ float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
             rough = pow(2 / (exp2(GlossParams.x + g * (GlossParams.y - GlossParams.x)) + abs(GlossParams.w)), 0.25);
         }
         else if (RoughInvert > 0.5) rough = 1 - rough;
+        else if (Flags & 4) rough = lerp(RoughSpan.x, RoughSpan.y, rough);
         if (Flags & 2048)
-            rough = lerp(LayerRoughness(LayerRough0, uv0, LayerTint[0], rough, MaterialPad.x > 0.5),
-                         LayerRoughness(LayerRough1, uv1, LayerTint[1], rough, MaterialPad.y > 0.5), mask);
+            rough = lerp(LayerRoughness(LayerRough0, uv0, LayerTint[0], rough, MaterialPad.x > 0.5, LayerRoughSpan.xy),
+                         LayerRoughness(LayerRough1, uv1, LayerTint[1], rough, MaterialPad.y > 0.5, LayerRoughSpan.zw), mask);
         rough = clamp(rough, 0.03, 1);
         float ao = (Flags & 32) ? dot(OcclusionMap.Sample(Surface, uv), OcclusionMask) : 1;
         if (!(Flags & 32768)) ao *= PreviewScreenAO(i.PositionPS.xy);   // PreviewPost hook: XeGTAO, not on blended surfaces
@@ -302,7 +312,7 @@ float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
         if (NoSpecular > 0.5) { cDiff = albedo.rgb; cSpec = 0.04; }
         color = LightSurface(V, N, cDiff, cSpec, rough, ao);
     }
-    if (Flags & 64) color += EmissiveMap.Sample(Surface, uv).rgb * EmissiveColor.rgb;
+    if (Flags & 64) color += EmissiveMap.Sample(Surface, uv * RoughSpan.zw).rgb * EmissiveColor.rgb;
     // Transmission: the light reaching the far side (the lights behind the surface, the sky along
     // -N) comes through, times the colour and the transmission map.
     if (Flags & 16384)
@@ -502,6 +512,15 @@ namespace
         M.C.GlossParams[3] = D.GlossRange[0] < 0.0f ? 2.0f : D.GlossSqrt ? -D.GlossBias : D.GlossBias;
         M.C.GlossParams[2] = D.MetalEnc == Materials::Description::MetalEncoding::Reflectance ? 1.0f
                            : D.MetalEnc == Materials::Description::MetalEncoding::ReflectanceLinear ? 2.0f : 0.0f;
+        if (D.RoughnessRange[0] >= 0.0f) M.C.RoughSpan[0] = D.RoughnessRange[0], M.C.RoughSpan[1] = D.RoughnessRange[1];
+        for (int c = 0; c < 2; c++)
+        {
+            M.C.RoughSpan[2 + c] = D.EmissiveUVScale[c];
+            M.C.AlbedoPlace[c] = D.AlbedoUVScale[c], M.C.AlbedoPlace[2 + c] = D.AlbedoUVOffset[c];
+        }
+        // without a colour map: the flat colour (an emission whose map is not drawn: its colour)
+        if (D.BaseColor[0] >= 0.0f)
+            for (int c = 0; c < 3; c++) M.C.BaseColor[c] = D.BaseColor[c];
         M.C.RoughValue = D.RoughnessValue;
         M.C.MetalValue = D.MetalnessValue;
         M.C.Cutoff = D.AlphaCutoff;
@@ -534,9 +553,10 @@ namespace
                 Mask(M.C.OffsetChannel, D.Tint.Offset.Channel);
             }
         }
-        if (!D.Color.Empty() && (M.ColorMask = CreatePreviewSRV(Dev, S.ColorMask, false, MaxSize)))
+        if (!D.Color.Empty() && (D.Color.Whole || (M.ColorMask = CreatePreviewSRV(Dev, S.ColorMask, false, MaxSize))))
         {
             M.C.Flags |= PreviewHasColorTint;
+            M.C.ColorTint[3] = D.Color.Whole ? 1.0f : 0.0f;
             for (int c = 0; c < 3; c++) M.C.ColorTint[c] = D.Color.Color[c];
             Mask(M.C.ColorMaskChannel, D.Color.Mask.Channel);
         }
@@ -552,6 +572,8 @@ namespace
                 if (!S.LayerNormal[l].Empty()) M.LayerNormal[l] = CreatePreviewSRV(Dev, S.LayerNormal[l], false, MaxSize);
                 if (!S.LayerRoughness[l].Empty()) M.LayerRoughness[l] = CreatePreviewSRV(Dev, S.LayerRoughness[l], false, MaxSize);
                 M.C.Pad[l] = M.LayerRoughness[l] ? 1.0f : 0.0f;
+                if (!L.Roughness.Invert)
+                    M.C.LayerRoughSpan[2 * l] = std::max(L.RoughnessRange[0], 0.0f), M.C.LayerRoughSpan[2 * l + 1] = L.RoughnessRange[0] >= 0.0f ? L.RoughnessRange[1] : 1.0f;
                 const float Layer[4] = { L.UVScale[0], L.UVScale[1], L.UVRotation, M.LayerNormal[l] ? L.NormalScale : 0.0f };
                 std::memcpy(M.C.Layer[l], Layer, sizeof(Layer));
                 const float Tint[4] = { L.Tint[0], L.Tint[1], L.Tint[2], L.RoughnessValue };
@@ -583,6 +605,11 @@ namespace
         }
         if (S.Alpha == Materials::AlphaMode::Cutout && M.Albedo) { M.C.Flags |= PreviewCutout; M.Blend = 1; }
         if (S.Alpha == Materials::AlphaMode::Blend && M.Albedo) { M.C.Flags |= PreviewBlended; M.Blend = 2; }
+        if (D.Additive && M.Albedo)
+        {
+            M.C.Flags = (M.C.Flags & ~(uint32_t)PreviewCutout) | PreviewBlended | PreviewAdditive | (D.AdditiveSolid ? (uint32_t)PreviewAdditiveSolid : 0u);
+            M.Blend = 2;
+        }
         return M;
     }
 }
@@ -681,7 +708,9 @@ PreviewGpuMesh UploadPreviewMesh(ID3D11Device* Dev, const PreviewGeometry& Geo, 
         for (int Layer = 0; Layer < LayerCount; Layer++)
         {
             const size_t B = (size_t)(m + 1) * LayerCount + Layer;
-            if (const size_t Count = Bucket[B + 1] - Bucket[B])
+            // a decal that writes no colour is drawn as nothing (no shadow either)
+            const bool Drawn = m < 0 || m >= (int)Geo.MaterialMaps.size() || !Geo.MaterialMaps[m].Desc.NormalOnly;
+            if (const size_t Count = Bucket[B + 1] - Bucket[B]; Count && Drawn)
                 M.Ranges.push_back({ m, (UINT)Bucket[B], (UINT)Count, Layer });
         }
     std::vector<uint32_t> SortedIdx(TriCount * 3);

@@ -42,12 +42,16 @@ protected:
         int64_t LayerDataSize = -1, LayerData = -1;
         // the primary lights' colours are in gamma space (Maps::MapScene::GammaLights: CoD4, World at War)
         bool GammaLights = false;
+        // GfxSurface's lightmap (u8, 31 none; -1: not read), its primary light two bytes on (1 the sun)
+        int64_t SurfaceLightmap = -1;
     };
     virtual MapLayout Map() const = 0;
     // clipMap_t's brushes (MapCollision.h); none by default
     virtual Maps::ClipLayout ClipBrushes() const { return {}; }
     // where MapEnts keeps its MapTriggers (Maps::ReadTriggers), -1: it has none
     virtual int64_t TriggersAt() const { return -1; }
+    // the baked light of the level (its lightmaps, its light grid), the lights and the sky read; none by default
+    virtual void ReadBakedLight(Maps::MapScene&, int64_t World) { (void)World; }
     // the live material reader
     virtual XMaterial_t Material(uint64_t Address) const = 0;
 

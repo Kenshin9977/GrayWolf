@@ -623,6 +623,7 @@ namespace
                 return GameBlackOps6::LoadXImage(XImage_t(ImageUsageType::DiffuseMap, 0, Live().Addr((uint64_t)Pos), Name));
             };
             L.FailWhy = [this](int64_t Pos) { return std::string(PointerAt(Pos + GameBlackOps6::ImagePixels) != 0 ? "in zone" : "streamed"); };
+            L.Absent = [this](int64_t Pos) { return std::string(LacksPackages() && PointerAt(Pos + GameBlackOps6::ImagePixels) == 0 ? StreamedNoInstall : ""); };
             L.Prefetch = [this](const std::vector<int64_t>& Positions, const std::function<bool(size_t, size_t)>& Progress) {
                 std::vector<uint64_t> Images;
                 for (const int64_t Pos : Positions) Images.push_back(Live().Addr((uint64_t)Pos));

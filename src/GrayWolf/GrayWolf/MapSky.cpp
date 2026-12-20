@@ -10,6 +10,7 @@
 #include "Strings.h"
 
 #include "DirectXTex.h"
+#include <stb_image_write.h>
 
 #include <algorithm>
 #include <cmath>
@@ -54,9 +55,9 @@ namespace Maps
             }
         };
 
-        // The image's faces, mip 0, as linear floats (SkyTexels): a cube's six (D3D's order: +X,
+        // The image's faces, mip Mip (or its last), as linear floats (SkyTexels): a cube's six (D3D's order: +X,
         // -X, +Y, -Y, +Z, -Z) for Cube, a 2D image's one for Dome; false when it is not that
-        bool Faces(const void* Dds, size_t Size, const SkyLook& Look, std::vector<Face>& Out, SkyPanorama& R)
+        bool Faces(const void* Dds, size_t Size, const SkyLook& Look, std::vector<Face>& Out, SkyPanorama& R, uint32_t Mip = 0)
         {
             using namespace DirectX;
             TexMetadata Meta;
@@ -72,7 +73,7 @@ namespace Maps
             Out.resize(Cube ? 6 : 1);
             for (size_t F = 0; F < Out.size(); F++)
             {
-                const DirectX::Image* I = Img.GetImage(0, F, 0);
+                const DirectX::Image* I = Img.GetImage((std::min)((size_t)Mip, Meta.mipLevels - 1), F, 0);
                 if (!I) return false;
                 ScratchImage Raw, Linear;
                 const DirectX::Image* From = I;
@@ -136,6 +137,95 @@ namespace Maps
             const float Q = 1 + std::fabs(0.919831f * Z + 0.080169f);
             F.Sample(X * 0.5f / Q + 0.5f, Y * 0.5f / Q + 0.5f, Out);
         }
+
+        // A panorama's texel toward D (a unit vector), across its seam too
+        void LatLong(const Face& F, const float* D, float* Out)
+        {
+            const float U = 0.5f - (std::atan2(D[1], D[0]) / (2 * Pi)), V = std::acos(std::clamp(D[2], -1.0f, 1.0f)) / Pi;
+            const float Half = 0.5f / F.W;
+            if (U >= Half && U <= 1 - Half) return F.Sample(U, V, Out);
+            float First[3], Last[3];
+            F.Sample(Half, V, First), F.Sample(1 - Half, V, Last);
+            const float T = 0.5f + ((U < 0.5f ? U : U - 1) * F.W);   // from the last texel's centre to the first's
+            for (int K = 0; K < 3; K++) Out[K] = (Last[K] * (1 - T)) + (First[K] * T);
+        }
+
+        // The panorama of the faces, W x W / 2 RGBA floats, as Look turns and flips them
+        std::vector<float> PanoramaOf(const std::vector<Face>& F, const SkyLook& Look, uint32_t W)
+        {
+            const uint32_t H = W / 2;
+            std::vector<float> Pixels((size_t)W * H * 4);
+            const float Cos = std::cos(Look.Turn * Pi / 180), Sin = std::sin(Look.Turn * Pi / 180);
+            for (uint32_t J = 0; J < H; J++)
+            {
+                // Blender's environment texture: u = 0.5 - azimuth / 2pi (azimuth from +X toward +Y),
+                // v = 0.5 + elevation / pi (the file's first row is v = 1, straight up)
+                const float Elevation = (0.5f - (J + 0.5f) / H) * Pi;
+                for (uint32_t I = 0; I < W; I++)
+                {
+                    const float Azimuth = (0.5f - (I + 0.5f) / W) * 2 * Pi;
+                    const float G[3] = { std::cos(Elevation) * std::cos(Azimuth), std::cos(Elevation) * std::sin(Azimuth), std::sin(Elevation) };
+                    // the sky turned by Turn: what is seen toward G is the image's toward G turned back
+                    const float Back[3] = { Cos * G[0] + Sin * G[1], -Sin * G[0] + Cos * G[1], Look.Flip ? -G[2] : G[2] };
+                    float* P = &Pixels[((size_t)J * W + I) * 4];
+                    if (F.size() == 6) Lookup(F, Back, P);
+                    else if (Look.Mapping == SkyMapping::LatLong) LatLong(F[0], Back, P);
+                    else Dome(F[0], Back, P);
+                    P[3] = 1;
+                }
+            }
+            return Pixels;
+        }
+    }
+
+    bool RgbPng(const std::vector<uint8_t>& Rgb, uint32_t W, uint32_t H, std::vector<uint8_t>& Png)
+    {
+        Png.clear();
+        if (W == 0 || H == 0 || Rgb.size() != (size_t)W * H * 3) return false;
+        const auto Append = [](void* Context, void* Data, int Bytes) {
+            auto* V = static_cast<std::vector<uint8_t>*>(Context);
+            V->insert(V->end(), static_cast<uint8_t*>(Data), static_cast<uint8_t*>(Data) + Bytes);
+        };
+        return stbi_write_png_to_func(Append, &Png, (int)W, (int)H, 3, Rgb.data(), (int)W * 3) != 0 && !Png.empty();
+    }
+
+    bool StoredTexels(const void* Dds, size_t Size, uint32_t& W, uint32_t& H, std::vector<float>& Rgba)
+    {
+        SkyLook Look;
+        Look.Mapping = SkyMapping::Dome, Look.Texels = SkyTexels::Stored;   // a 2D image
+        SkyPanorama R;
+        std::vector<Face> F;
+        if (Dds == nullptr || Size == 0 || !Faces(Dds, Size, Look, F, R)) return false;
+        W = F[0].W, H = F[0].H, Rgba = std::move(F[0].Rgba);
+        return !Rgba.empty();
+    }
+
+    bool CubePanoramaPng(const void* Dds, size_t Size, uint32_t Mip, std::vector<uint8_t>& Png, float* Most, float* Up)
+    {
+        Png.clear();
+        SkyLook Look;
+        Look.Texels = Most ? SkyTexels::OverAlpha : SkyTexels::Stored;
+        SkyPanorama R;
+        std::vector<Face> F;
+        if (Dds == nullptr || Size == 0 || !Faces(Dds, Size, Look, F, R, Mip) || F.size() != 6) return false;
+        if (Up)
+        {
+            const float Above[3] = { 0, 0, 1 };
+            Lookup(F, Above, Up);
+        }
+        const uint32_t W = std::clamp(F[0].W * 4, 64u, 1024u), H = W / 2;
+        std::vector<float> Pixels = PanoramaOf(F, Look, W);
+        if (Most)
+        {
+            *Most = 1e-3f;
+            for (size_t K = 0; K < Pixels.size(); K++)
+                if (K % 4 != 3) *Most = (std::max)(*Most, (std::min)(Pixels[K], 64.0f));
+            for (float& V : Pixels) V = std::sqrt((std::max)(0.0f, V) / *Most);
+        }
+        std::vector<uint8_t> Rgb((size_t)W * H * 3);
+        for (size_t K = 0; K < (size_t)W * H; K++)
+            for (int C = 0; C < 3; C++) Rgb[K * 3 + C] = (uint8_t)std::lround(std::clamp(Pixels[K * 4 + C], 0.0f, 1.0f) * 255);
+        return RgbPng(Rgb, W, H, Png);
     }
 
     WorldspawnSky SkyOfWorldspawn(const MapScene& Scene)
@@ -226,28 +316,10 @@ namespace Maps
         R.Seen = Dds != nullptr && Size > 0;
         if (!R.Seen || !Faces(Dds, Size, Look, F, R)) return R;
         // a cube: four faces around the horizon (the width four faces'); a dome: its rim (about
-        // three widths), two kept; at most 4096, the height half
-        R.Width = std::clamp(R.Size * (F.size() == 6 ? 4 : 2), 64u, 4096u);
+        // three widths), two kept; a panorama: its own; at most 4096, the height half
+        R.Width = std::clamp(R.Size * (F.size() == 6 ? 4 : Look.Mapping == SkyMapping::LatLong ? 1 : 2), 64u, 4096u);
         const uint32_t W = R.Width, H = W / 2;
-        std::vector<float> Pixels((size_t)W * H * 4);
-        const float Cos = std::cos(Look.Turn * Pi / 180), Sin = std::sin(Look.Turn * Pi / 180);
-        for (uint32_t J = 0; J < H; J++)
-        {
-            // Blender's environment texture: u = 0.5 - azimuth / 2pi (azimuth from +X toward +Y),
-            // v = 0.5 + elevation / pi (the file's first row is v = 1, straight up)
-            const float Elevation = (0.5f - (J + 0.5f) / H) * Pi;
-            for (uint32_t I = 0; I < W; I++)
-            {
-                const float Azimuth = (0.5f - (I + 0.5f) / W) * 2 * Pi;
-                const float G[3] = { std::cos(Elevation) * std::cos(Azimuth), std::cos(Elevation) * std::sin(Azimuth), std::sin(Elevation) };
-                // the sky turned by Turn: what is seen toward G is the image's toward G turned back
-                const float Back[3] = { Cos * G[0] + Sin * G[1], -Sin * G[0] + Cos * G[1], Look.Flip ? -G[2] : G[2] };
-                float* P = &Pixels[((size_t)J * W + I) * 4];
-                if (F.size() == 6) Lookup(F, Back, P);
-                else Dome(F[0], Back, P);
-                P[3] = 1;
-            }
-        }
+        const std::vector<float> Pixels = PanoramaOf(F, Look, W);
         // the brightest region above the horizon (a sky mirrored below it has the sun there too):
         // the mean direction of the texels within 10% of the brightest
         const auto Lum = [&](size_t K) { return Pixels[K * 4] * 0.2126f + Pixels[K * 4 + 1] * 0.7152f + Pixels[K * 4 + 2] * 0.0722f; };
@@ -273,6 +345,15 @@ namespace Maps
         return R;
     }
 
+    SkyPanorama SkyFromCube(const void* Dds, size_t Size, const std::string& Out, const SkyLook& Look)
+    {
+        if (SkyPanorama Done = SkyResult(Out); Done.Seen) return Done;
+        const SkyPanorama R = WriteSkyPanorama(Dds, Size, Out, Look);
+        std::lock_guard<std::mutex> G(ResultLock);
+        Results()[ExportNaming::Lower(Out)] = R;
+        return R;
+    }
+
     void WatchSky(const std::string& ImageFile, const std::string& Out, const SkyLook& Look)
     {
         ExportWriters::WatchImage(ImageFile, [Out, Look](const XImageDDS& Dds) {
@@ -295,9 +376,6 @@ namespace Maps
         if (ExportNaming::Lower(std::filesystem::path(ImageFile).extension().string()) != ".dds") return SkyPanorama();
         std::ifstream In(std::filesystem::path(ImageFile), std::ios::binary);
         const std::vector<char> Bytes((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
-        const SkyPanorama R = WriteSkyPanorama(Bytes.data(), Bytes.size(), Out, Look);
-        std::lock_guard<std::mutex> G(ResultLock);
-        Results()[ExportNaming::Lower(Out)] = R;
-        return R;
+        return SkyFromCube(Bytes.data(), Bytes.size(), Out, Look);
     }
 }

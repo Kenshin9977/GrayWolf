@@ -260,18 +260,20 @@ namespace Iw3Family
         return Dds;
     }
 
+    std::unique_ptr<uint8_t[]> IwdZone::PackedImage(const std::string& ImageName, uint32_t& Size)
+    {
+        if (Install.empty()) return nullptr;
+        if (!Iwd) Iwd = IwdPackagesOf(Install, Mod);
+        return Iwd->ExtractPackageObject(Iwd->HashPackageID(ImageName), Size);
+    }
+
     std::unique_ptr<XImageDDS> IwdZone::Pixels(const std::string& ImageName, int64_t Pos)
     {
-        if (!Install.empty())
+        uint32_t Size = 0;
+        if (auto Data = PackedImage(ImageName, Size))
         {
-            if (!Iwd) Iwd = IwdPackagesOf(Install, Mod);
-            uint32_t Size = 0;
-            auto Data = Iwd->ExtractPackageObject(Iwd->HashPackageID(ImageName), Size);
-            if (Data)
-            {
-                Counter("images_iwd")++;
-                return CoDIWITranslator::TranslateIWI(Data, Size);
-            }
+            Counter("images_iwd")++;
+            return CoDIWITranslator::TranslateIWI(Data, Size);
         }
         auto Inline = LoadDef(Pos);
         if (Inline) Counter("images_in_zone")++;

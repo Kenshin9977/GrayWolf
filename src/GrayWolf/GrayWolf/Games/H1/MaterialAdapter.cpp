@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "MaterialDescription.h"
+#include "Games/IW/BlendedLayer.h"
 
 // Modern Warfare Remastered materials (MaterialDescription.h): the semantics the live
 // reader names (GameModernWarfareRM::ReadXMaterial): colour, normal (BC5, x,y), the specular map,
@@ -23,8 +24,21 @@ namespace
     public:
         RemasteredMaterials() : SemanticAdapter("mwr", Table()) {}
     protected:
-        void Refine(const Materials::Source&, Materials::Description& D, bool) const override
+        void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
+            // its technique set's letter, as the older games' (the state bits of mp_shipment's material books:
+            // 5 995 r0 without an alpha test, 171 t0 with one, no exception)
+            Materials::AlphaFromTechset(M.Techset, D);
+            // what its state says (GameModernWarfareRM::StateOf), not its name
+            if (M.LiesOnOthers) D.Decal = true;
+            // (its stains, wc_unlit_multiply_lin_ndw_cltrans: the shader writes a (1 - (c v)^2), v and a the
+            // vertices' colour and alpha, and the target keeps 1 - that)
+            if (M.MultipliesTarget) D.Multiply = D.MultiplyFades = D.Decal = true;
+            if (M.AddsTarget) D.Additive = true;
+            if (M.BlendsTarget || M.AddsTarget) D.Alpha = Materials::AlphaMode::Blend;
+            if (M.BlendsTarget && !D.Additive && !D.Multiply && IwBlended::FadesByVertex(M.Techset)) D.VertexAlpha = true;
+            // a cloud card (wc_unlit_blend_lin): no light nor shadow on it
+            if (M.BlendsTarget && M.Techset.find("unlit") != std::string::npos) D.Unlit = true;
             if (!D.Roughness.Empty() && D.Roughness.Invert) D.GlossRange[0] = 0.0f, D.GlossRange[1] = 16.0f;
         }
     };

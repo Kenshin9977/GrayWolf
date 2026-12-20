@@ -9,14 +9,18 @@
 #include "DiskGame.h"
 #include "CoDAssets.h"
 #include "ExportWriters.h"
+#include "MapSky.h"
 #include "GameModernWarfare.h"
 #include "Games/IwClassic/IwClassicAnimOwners.h"
 #include "Games/IW3/IwdZone.h"
+#include "Games/IW3/Water.h"
 #include "Games/Treyarch/TreyarchEffects.h"
 #include "Games/OAT/OatWeapons.h"
 #include "SettingsManager.h"
 #include "Strings.h"
 
+#include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <format>
 
@@ -115,6 +119,78 @@ namespace
             return M;
         }
         XMaterial_t Material(uint64_t Address) const override { return GameModernWarfare::ReadXMaterial(Address); }
+
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw && IwdZone::MaterialDrawn(M); }
+
+        std::vector<std::string> MapModelZones() const override { return IwClassicAnimOwners::SharedZones(FastFilePath()); }
+
+        // What each water material reflects, as one more texture of it (Iw3Water::Environment): the
+        // reflection probe most of its triangles name (GfxSurface +0x15; GfxWorld +0xe4 the count, +0xe8
+        // the probes, 0x10 each: an origin, the image at 0xc). Probe 0 is a plain red: none was baked
+        void CompleteMapMaterials(Maps::MapScene& Scene) override
+        {
+            const int64_t World = Root("gfx_map");
+            if (World < 0) return;
+            const auto& Z = Image();
+            const MapLayout M = Map();
+            const int64_t Surfaces = Off(PointerAt(World + M.Surfaces)), Probes = Off(PointerAt(World + 0xe8));
+            const uint32_t ProbeCount = At<uint32_t>(Z, World + 0xe4);
+            if (Surfaces < 0 || Probes < 0) return;
+            std::map<std::string, std::map<uint8_t, size_t>> Used;   // triangles by probe, by material
+            for (uint32_t S = 0; S < At<uint32_t>(Z, World + M.SurfaceCount); S++)
+            {
+                const int64_t Sf = Surfaces + (int64_t)S * M.SurfaceSize, Mat = Off(PointerAt(Sf + M.SurfaceMaterial));
+                if (Mat < 0) continue;
+                std::string Name = AssetName(Kind::Material, Mat);
+                Name.erase(0, Name.find_last_of('/') + 1);
+                Used[Name][At<uint8_t>(Z, Sf + 0x15)] += At<uint16_t>(Z, Sf + 0xa);
+            }
+            for (auto& [Name, Mat] : Scene.Materials)
+            {
+                const auto It = Used.find(Name);
+                if (!Iw3Water::Reflects(Mat.Techset) || It == Used.end()) continue;
+                const uint8_t Probe = std::max_element(It->second.begin(), It->second.end(), [](const auto& A, const auto& B) { return A.second < B.second; })->first;
+                const int64_t Img = Probe == 0 || Probe >= ProbeCount ? -1 : Off(PointerAt(Probes + (int64_t)Probe * 0x10 + 0xc));
+                const std::vector<uint8_t> Dds = Img < 0 ? std::vector<uint8_t>() : ProbeDds(Img);
+                const std::string Panorama = "reflection_probe" + std::to_string(Probe) + "_panorama";
+                if (auto& Png = Scene.Images[Panorama].Png; Dds.empty() || (Png.empty() && !Maps::CubePanoramaPng(Dds.data(), Dds.size(), 0, Png)))
+                {
+                    Scene.Images.erase(Panorama);
+                    Counter("map_water_reflections_unread")++;
+                    continue;
+                }
+                Mat.Textures.push_back({ Iw3Water::Environment, Panorama });
+                Counter("map_water_reflections")++;
+            }
+        }
+
+        // A reflection probe (its loadDef: the size u16 at 2, D3DFMT_A8R8G8B8 at 8, the bytes from 0x10,
+        // every mip of a face then the next face's) as a one-mip cube DDS of what its shaders make of it,
+        // saturate(4 rgb a)
+        std::vector<uint8_t> ProbeDds(int64_t Img) const
+        {
+            const auto& Z = Image();
+            const int64_t Def = Off(PointerAt(Img + 4));
+            if (Def < 0) return {};
+            const uint32_t W = At<uint16_t>(Z, Def + 2), Bytes = At<uint32_t>(Z, Def + 0xc), Face = Bytes / 6;
+            const uint64_t Top = (uint64_t)W * W * 4;
+            if (W == 0 || W != At<uint16_t>(Z, Def + 4) || At<uint32_t>(Z, Def + 8) != 21 || Top > Face || Def + 0x10 + (int64_t)Bytes > (int64_t)Z.size()) return {};
+            // the magic, then DDS_HEADER: size, flags, height, width, pitch, depth, mips, 11 reserved, the pixel
+            // format (size, RGB + alpha, fourcc, bits, masks), caps, caps2 (a cube's six faces)
+            uint32_t H[32] = { 0x20534444, 124, 0x100f, W, W, W * 4, 0, 1 };
+            H[19] = 32, H[20] = 0x41, H[22] = 32, H[23] = 0xff0000, H[24] = 0xff00, H[25] = 0xff, H[26] = 0xff000000, H[27] = 0x1008, H[28] = 0xfe00;
+            std::vector<uint8_t> Out(sizeof(H) + (size_t)Top * 6);
+            std::memcpy(Out.data(), H, sizeof(H));
+            for (uint32_t F = 0; F < 6; F++)
+                for (uint32_t K = 0; K < Top; K += 4)
+                {
+                    const uint8_t* In = Z.data() + Def + 0x10 + (size_t)F * Face + K;
+                    uint8_t* To = Out.data() + sizeof(H) + (size_t)F * Top + K;
+                    for (int C = 0; C < 3; C++) To[C] = (uint8_t)(std::min)((4u * In[C] * In[3] + 127) / 255, 255u);
+                    To[3] = 255;
+                }
+            return Out;
+        }
         // clipMap_t (OAT's IW3 struct, the iw3 tables' col_map): World at War's records (dmaterial_t
         // 0x48, cbrush_t 0x50, cbrushside_t 0xc, cmodel_t 0x48), its fields from 0x58 on 8 bytes
         // nearer (no brush vertices): brushes u16 0x8c / 0x90, brush models 0x84 / 0x88

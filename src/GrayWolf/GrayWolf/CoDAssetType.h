@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "LayerPaint.h"
 #include "WraithAnim.h"
 
 #include "DBGameAssets.h"
@@ -253,6 +254,9 @@ struct XMaterial_t
     XMaterial_t(uint32_t ImageCount);
 
     std::string MaterialName;
+    // Its whole name ("wc/t7_x") when its reader keeps it: one MaterialName may stand for several
+    // materials, a version for the world, for models, for decals, each with its own technique set
+    std::string AssetName;
     std::string TechsetName;
     std::string SurfaceTypeName;
 
@@ -266,6 +270,8 @@ struct XMaterial_t
     // Constants[0] holds the IW engine's MaterialConstantDefs (0x20 each: name hash, name char[12],
     // float4; GameReaders::AddIwMaterialConstants), not bare floats
     bool IwNamedConstants = false;
+    // Its layers' paints, by layer, when its reader knows them (LayerPaint.h)
+    std::vector<LayerPaint> Paints;
 
     // The game's sort key for the material when its reader knows it (the draw order class the
     // adapter reads the alpha mode from), else -1.
@@ -277,6 +283,15 @@ struct XMaterial_t
     // Its blend multiplies the target (a portal that brightens or darkens what is behind it), when
     // its reader knows.
     bool MultipliesTarget = false;
+    // Its colour pass tests alpha at one half, when its reader reads the state bits (Iw4Readers.cpp):
+    // what a technique set's name does not always say (MW3's vista cards, wc_unlit_replace_lin).
+    bool AlphaTested = false;
+    // Its blend adds to the target (god rays, dust, glows), when its reader knows.
+    bool AddsTarget = false;
+    // Its blend mixes with the target by its alpha (glass, stains, clouds), when its reader knows.
+    bool BlendsTarget = false;
+    // It is laid on other surfaces (a decal's camera region), when its reader knows.
+    bool LiesOnOthers = false;
 };
 
 struct XModelLod_t

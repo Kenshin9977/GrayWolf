@@ -8,6 +8,7 @@
 
 #include "DirectXTex.h"
 #include <directxtk/DDSTextureLoader.h>
+#include <objbase.h>
 
 #include <algorithm>
 #include <cmath>
@@ -120,7 +121,14 @@ namespace
         HRESULT Hr = E_FAIL;
         if (Ext == ".dds") Hr = LoadFromDDSMemory(Bytes.data(), Bytes.size(), DDS_FLAGS_NONE, nullptr, Img);
         else if (Ext == ".tga") Hr = LoadFromTGAMemory(Bytes.data(), Bytes.size(), nullptr, Img);
-        else Hr = LoadFromWICMemory(Bytes.data(), Bytes.size(), WIC_FLAGS_IGNORE_SRGB, nullptr, Img);
+        else
+        {
+            // WIC needs COM on the calling thread, and an export's threads never asked for it: every PNG
+            // failed there. Never CoUninitialize (ExportWriters.cpp, WorkerPool).
+            static thread_local const bool Com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+            (void)Com;
+            Hr = LoadFromWICMemory(Bytes.data(), Bytes.size(), WIC_FLAGS_IGNORE_SRGB, nullptr, Img);
+        }
         return SUCCEEDED(Hr);
     }
 

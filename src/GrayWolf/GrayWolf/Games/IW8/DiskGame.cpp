@@ -320,7 +320,7 @@ namespace
             // mesh in global_stream_mp): those zones are loaded beside first
             if (const auto* Models = ExporterOf(Kind::Model))
                 Exports(Kind::Model, [this, Read = *Models](const Context& C, Totals& T) {
-                    LoadMeshesBeside(C);
+                    LoadMeshesBeside(ModelLods(), [&](int64_t Pos) { return C.Wants(DiskGame::Kind::Model, AssetName(DiskGame::Kind::Model, Pos)); }, Transients.End());
                     Read(C, T);
                 });
         }
@@ -491,9 +491,7 @@ namespace
         // its xmodelsurfs with surfaces, by the FNV-1a of their lower-case name
         void Parts(std::vector<std::pair<std::string, uint64_t>>& Out) const override
         {
-            for (const auto& I : Walk().Instances)
-                if (OwnerIs(I, "xmodelsurfs") && Off(PointerAt(I.Pos + ModelLods().ModelSurfsSurfs)) >= 0)
-                    if (const std::string N = StringAt(PointerAt(I.Pos)); !N.empty() && N[0] != ',') Out.emplace_back("xmodelsurfs", SurfsKey(N));
+            SurfsParts(ModelLods(), Out);
         }
         void Served(bool On) override
         {
@@ -503,7 +501,7 @@ namespace
                 ImagesServed.emplace(GameModernWarfare4::ImagesElsewhere, [this](const std::string& Name, IWMaterialBooks::ImageList& Out) {
                     return Books.Find(Name, Out);
                 });
-                Beside.Serve();
+                MeshZones.Serve();
                 Transients.Serve();
             }
         }
@@ -623,105 +621,15 @@ namespace
             L.FailWhy = [this](int64_t Pos) {
                 return std::string(Off(PointerAt(Pos + ImagePixelsAt)) >= 0 ? "in zone" : "streamed");
             };
+            L.Absent = [this](int64_t Pos) { return std::string(LacksPackages() && Off(PointerAt(Pos + ImagePixelsAt)) < 0 ? StreamedNoInstall : ""); };
             L.OnePerName = true;
             L.NamesChecked = true;
             ExportImageList(C, T, L);
         }
 
-        // an xmodelsurfs' key in the install index's parts: the FNV-1a of its lower-case name
-        static uint64_t SurfsKey(const std::string& Name) { return ExportNaming::Fnv1a(ExportNaming::Lower(Name)); }
-
-        // The LODs of the models the run wants whose xmodelsurfs is a name-only header here
-        // (",name": the game finds the surfaces by name in the zone defining them, common_mp's
-        // viewhands_base_iw8 in global_stream_mp). The zones the install index's parts say hold them
-        // are loaded beside (Games/IW/IwBesideZones.h, the zone giving the most first), and each such
-        // LOD pointed at the xmodelsurfs there and its surfaces, as the game's load-time fixup would
-        // (lod.surfs = modelSurfs->surfs). Once per zone, before the models are read.
-        using LodList = std::vector<std::pair<int64_t, uint64_t>>;   // a LOD's offset, its xmodelsurfs' key
-        // the LODs of the models Wanted says whose xmodelsurfs is a name-only header here
-        LodList LodsElsewhere(const std::function<bool(int64_t)>& Wanted)
-        {
-            const IWZone::LodLayout L = ModelLods();
-            LodList Lods;
-            for (const auto& I : Walk().Instances)
-            {
-                if (!OwnerIs(I, L.Owner) || !Wanted(I.Pos)) continue;
-                const int64_t N = std::min<int64_t>(At<uint8_t>(Image(), I.Pos + L.LodCount), L.MaxLods);
-                for (int64_t Lod = 0; Lod < N; Lod++)
-                {
-                    const int64_t Base = I.Pos + L.Lods + Lod * L.LodSize;
-                    const uint64_t ModelSurfs = PointerAt(Base + L.LodModelSurfs);
-                    if (!Live().Contains(ModelSurfs) || Live().Contains(PointerAt(Base + L.LodSurfs))) continue;
-                    if (const std::string Name = StringAt(PointerAt(Off(ModelSurfs))); Name.size() > 1 && Name[0] == ',')
-                        Lods.emplace_back(Base, SurfsKey(Name.substr(1)));
-                }
-            }
-            return Lods;
-        }
-        // Points each LOD whose xmodelsurfs one of From's zones holds at it and its surfaces; returns
-        // how many
-        size_t LinkLods(const IwBeside::Set& From, const LodList& Lods)
-        {
-            const IWZone::LodLayout L = ModelLods();
-            // each xmodelsurfs with surfaces in the zones loaded beside, by key: its served address and its surfaces'
-            const auto Text = [&From](uint64_t Address) {
-                std::string S;
-                for (const uint8_t* P; S.size() < 1024 && (P = From.Locate(Address + S.size(), 1)) != nullptr && *P != 0;) S.push_back((char)*P);
-                return S;
-            };
-            std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> Meshes;
-            for (const auto& Z : From.All())
-                for (const auto& I : Z->R.Instances)
-                    if (I.Owner < Z->R.OwnerNames.size() && Z->R.OwnerNames[I.Owner] == "xmodelsurfs" &&
-                        (uint64_t)I.Pos + L.ModelSurfsSurfs + 8 <= Z->Bytes.size())
-                        if (const uint64_t Surfs = ExportNaming::At<uint64_t>(Z->Bytes, I.Pos + L.ModelSurfsSurfs); From.Locate(Surfs, 1) != nullptr)
-                            if (const std::string Name = Text(ExportNaming::At<uint64_t>(Z->Bytes, I.Pos)); !Name.empty() && Name[0] != ',')
-                                Meshes.try_emplace(SurfsKey(Name), Z->Base + (uint64_t)I.Pos, Surfs);
-            size_t Linked = 0;
-            for (const auto& [Base, Key] : Lods)
-            {
-                const auto It = Meshes.find(Key);
-                if (It == Meshes.end()) continue;
-                Live().Poke((uint64_t)(Base + L.LodModelSurfs), It->second.first);
-                Live().Poke((uint64_t)(Base + L.LodSurfs), It->second.second);
-                Linked++;
-            }
-            return Linked;
-        }
-        void LoadMeshesBeside(const DiskGame::Context& C)
-        {
-            if (BesideTried) return;
-            BesideTried = true;
-            const LodList Lods = LodsElsewhere([&](int64_t Pos) { return C.Wants(DiskGame::Kind::Model, AssetName(DiskGame::Kind::Model, Pos)); });
-            Counter("model_lods_elsewhere") += Lods.size();
-            if (Lods.empty()) return;
-            std::set<uint64_t> Wanted;
-            for (const auto& Lod : Lods) Wanted.insert(Lod.second);
-            const std::vector<uint64_t> Keys(Wanted.begin(), Wanted.end());
-            std::vector<std::string> Paths;
-            size_t NotIndexed = 0;
-            if (!ZonesHolding(Keys.size(), [&](const DiskGame::ZoneIndex& Index, size_t K) { return Index.PartIn("xmodelsurfs", Keys[K]); }, false, Paths,
-                              NotIndexed))
-            {
-                Counter("model_lods_no_index")++;
-                return;
-            }
-            Counter("model_meshes_not_indexed") += NotIndexed;
-            std::string ProfileError;
-            const auto* Loaded = ExportWriters::ZoneProfile(Profile(), ProfileError);
-            if (Loaded == nullptr || Paths.empty()) return;
-            std::map<std::string, size_t> Counts;
-            Beside.Load(Paths, *Loaded, std::max<uint64_t>(Live().Origin() + Image().size(), Transients.End()), Counts);
-            for (const auto& [K, N] : Counts) Counter(K) += N;
-            Counter("model_lods_beside") += LinkLods(Beside, Lods);
-            Beside.Serve();
-        }
-
         IWMaterialBooks::Lookup Books;
         std::shared_ptr<CoDPackageCache> CamoPackages;   // where Camos() pulls the camo table's zones from
         bool CamoTableCounted = false;
-        IwBeside::Set Beside;   // the zones holding the xmodelsurfs this one names only (LoadMeshesBeside)
-        bool BesideTried = false;
         IwBeside::Set Transients;   // a level's transient zones, for its world (LoadTransients)
 
         // A level's transient zones (*_tr.ff beside it; a campaign level keeps most of its world
@@ -983,9 +891,9 @@ namespace
         {
             if (Transients.Empty())
             {
-                LoadTransients(std::max<uint64_t>(Live().Origin() + Img.size(), Beside.End()));
+                LoadTransients(std::max<uint64_t>(Live().Origin() + Img.size(), MeshZones.End()));
                 // the placed models whose meshes are the transient zones' (most of a level's props)
-                Counter("map_model_lods_transient") += LinkLods(Transients, LodsElsewhere([](int64_t) { return true; }));
+                Counter("map_model_lods_transient") += LinkLods(ModelLods(), Transients, LodsElsewhere(ModelLods(), [](int64_t) { return true; }));
                 Transients.Serve();
             }
             for (const auto& S : Transients.All())

@@ -518,6 +518,8 @@ namespace
         S->Particles.resize(Bytes.size() / 2);
         std::memcpy(S->Particles.data(), Bytes.data(), S->Particles.size() * 2);
         const size_t Count = S->Particles.size() / 16;
+        if (const Json& Cells = Get(D, "particleCells"); Cells.is_string()) S->Cells = Strings::FromBase64String(Cells.get<std::string>());
+        if (S->Cells.size() < Count * 2) S->Cells.clear();
         if (const Json& Fs = Get(D, "frames"); Fs.is_array())
             for (const auto& F : Fs)
             {

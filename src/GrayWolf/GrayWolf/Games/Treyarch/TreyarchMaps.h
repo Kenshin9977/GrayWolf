@@ -14,6 +14,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace Treyarch
@@ -24,10 +25,18 @@ namespace Treyarch
     // (20 bytes) in the other.
     Maps::WorldBuilder::Fetch WorldVertices(ByteView Image, int64_t Positions, int64_t Data, uint32_t Count);
 
+    // The world surfaces whose material Drawn (by its address) says the game never draws: shadow casters, caulk
+    // (IDiskZone's MaterialDrawn, as the placed models' surfaces). For Maps::WorldLayout::Skip.
+    std::unordered_set<uint32_t> UndrawnSurfaces(const Maps::WorldLayout& L, const std::function<bool(uint64_t)>& Drawn);
+
     // Dynamic entities (Stride bytes each) as placements; ModelAt names a model's address.
     void DynamicEntities(ByteView Image, int64_t List, uint32_t Count, int64_t Stride, const std::string& Prefix,
                          const std::function<std::string(uint64_t)>& ModelAt, Maps::MapScene& Scene,
                          std::map<std::string, uint64_t>& Models);
+
+    // The sun a map's lamps are weighed against (Maps::Sky::SunBrightness) where its own is not read: 2^13, what
+    // Black Ops 4's mp_frenetic holds. A choice: every Cold War map (its sun is not found yet), a map without a sun
+    constexpr float UsualSun = 8192.0f;
 
     // Where a game keeps the rest of a primary light (its origin at 72 in BO4, 104 in Cold War)
     struct LightFields
@@ -40,8 +49,22 @@ namespace Treyarch
         // the u32 shadow quality (Black Ops III 132: 1 casts no shadow, the Radiant PRIMARY_NOSHADOWMAP 1;
         // 3 a shadow map; another value is left unknown); -1: not read
         int64_t ShadowQuality = -1;
+        // how the colour's brightness is an intensity (MapScene::LampUnit; 0: not established), and the
+        // distance in inches it is given at (Black Ops III: 12, a foot, unless its maker chose another); -1: 1 inch
+        float Unit = 0;
+        int64_t GivenAt = -1;
+        // Radiant's four floats cut_on, radius (inches), near_edge, far_edge (0..1 of the way from cut_on to
+        // radius: where the fade in ends, where the fade out starts), read with GivenAt: Maps::Light::Falloff
+        int64_t Falloff = -1;
+        // Radiant's superellipse: a spot's inner and outer width, inner and outer height, 0..1 of its outer cone
+        int64_t Superellipse = -1;
     };
     void Lights(ByteView Image, int64_t List, uint32_t Count, const LightFields& F, Maps::MapScene& Scene);
+
+    // The brush models (water, glass, script pieces), kept around their own origin, moved to their entity of the
+    // scene's MapEnts (Maps::PlaceBrushModels): how many have none. A volume_weathergrime's box, which the game
+    // projects grime from and never draws, is left out
+    size_t PlaceBrushModels(Maps::MapScene& Scene);
 
     // The sky's sun (Sky.Sun, Sky.SunColor) from the scene's first sun primary light, when the sky
     // has none: Black Ops II's GfxLight dir points toward the light (its sun 37 degrees above the

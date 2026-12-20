@@ -7,6 +7,7 @@
 // in the .ff header, and the level's records they have in common.
 
 #include "Games/IW/IWMaterialBooks.h"
+#include "Games/IW/IwBesideZones.h"
 #include "ZonekitZone.h"
 
 #include <array>
@@ -18,8 +19,13 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+namespace Maps
+{
+    struct WorldLayout;
+}
 namespace IwWeaponDefs
 {
     struct Layout;
@@ -85,6 +91,8 @@ public:
         // canUseShadowMap's byte (-1: not read). cosHalfFovInner follows cosHalfFovOuter in every
         // title's record (OAT's IW3-IW5 structs, C2M's later ComPrimaryLights)
         int64_t Shadow = -1;
+        int64_t Intensity = -1;              // a float beside a colour that is only a hue (-1: none)
+        float Unit = 0;   // MapScene::LampUnit (0: not established for the title)
     };
 
     // A dynamic entity's pose (a quaternion, the origin) and its model in its record
@@ -136,6 +144,7 @@ public:
         DynPoseLayout DynPose;
         LightLayout Lights;
         int64_t ImageNameAt = 0;   // GfxImage's name, for the sky
+        int64_t SortedSurfaces = -1;   // GfxWorldDpvsStatic's sortedSurfIndex (u32), for the skies' surfaces (-1: not read)
         // clipMap_t's brushes (MapCollision.h; none when BrushSize is 0) in the asset of type Clip
         // (col_map_sp when unset), and the MapTriggers in MapEnts (-1: not read) with its records' shapes
         Maps::ClipLayout ClipBrushes;
@@ -156,6 +165,17 @@ public:
     void Measures(DiskGame::Totals& T) const override;
 
 protected:
+    // GfxWorld's skies: their count and array, a GfxSky's size and its skyStartSurfs (u32, their count
+    // first in it), and the table those number, GfxWorldDpvsStatic's sortedSurfIndex (u16 or u32)
+    struct SkyList
+    {
+        int64_t Count = 0, Skies = 0, Size = 0x20, Surfaces = 8, Sorted = -1;
+        int SortedBytes = 4;
+    };
+    // The surfaces of the world at World (its surfaces as L has them) drawn with its skies' images: the
+    // boxes left out of an export whose sky is that image, which the import script draws in the world's
+    // background (WorldLayout::Skip). Counted: map_sky_triangles_skipped.
+    std::unordered_set<uint32_t> SkySurfaces(int64_t World, const SkyList& S, const Maps::WorldLayout& L);
     const DiskGame::IDiskGame* Owner = nullptr;
     DiskGame::ExportOptions Options;
     std::string Install;
@@ -167,6 +187,26 @@ protected:
     // there is no install or no index.
     bool ZonesHolding(size_t Count, const std::function<std::vector<size_t>(const DiskGame::ZoneIndex& Index, size_t K)>& Find, bool First,
                       std::vector<std::string>& Paths, size_t& NotIndexed);
+    // The LODs whose xmodelsurfs is a name-only header here (",name": the game finds the surfaces by
+    // name in the zone defining them, Modern Warfare 2019's viewhands_base_iw8 of common_mp in
+    // global_stream_mp): a LOD's offset, its xmodelsurfs' key
+    using LodList = std::vector<std::pair<int64_t, uint64_t>>;
+    // an xmodelsurfs' key in the install index's parts: the FNV-1a of its lower-case name
+    static uint64_t SurfsKey(const std::string& Name);
+    // what other zones' LODs name only and this one holds (IDiskZone::Parts): its xmodelsurfs with
+    // surfaces, by that key
+    void SurfsParts(const LodLayout& L, std::vector<std::pair<std::string, uint64_t>>& Out) const;
+    // those LODs of the models (by their offset) Wanted says
+    LodList LodsElsewhere(const LodLayout& L, const std::function<bool(int64_t Model)>& Wanted);
+    // Points each LOD whose xmodelsurfs one of From's zones holds at it and its surfaces, as the
+    // game's load-time fixup would (lod.surfs = modelSurfs->surfs); returns how many
+    size_t LinkLods(const LodLayout& L, const IwBeside::Set& From, const LodList& Lods);
+    // The zones the install index's parts say hold them loaded beside (Games/IW/IwBesideZones.h, the
+    // zone giving the most first), placed from Above up when it is past this zone's end, and the
+    // LODs linked. Once per zone, before the models are read; the title serves MeshZones (Served)
+    void LoadMeshesBeside(const LodLayout& L, const std::function<bool(int64_t Model)>& Wanted, uint64_t Above = 0);
+    IwBeside::Set MeshZones;
+    bool MeshZonesTried = false;
     // The material books (Games/IW/IWMaterialBooks.h) of those zones, kept under --cache (or the
     // temporary folder) by profile
     std::unique_ptr<IWMaterialBooks::Lookup> MaterialBooks(const IWMaterialBooks::Layout& L, std::vector<std::string> Paths) const;

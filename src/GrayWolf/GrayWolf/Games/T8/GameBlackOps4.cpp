@@ -22,7 +22,7 @@
 #include <format>
 
 WraithNameIndex GameBlackOps4::AssetNameCache = WraithNameIndex();
-thread_local std::function<bool(uint64_t, GameBlackOps4::MaterialElsewhere&)> GameBlackOps4::ImagesElsewhere;
+thread_local std::function<bool(uint64_t, Treyarch::MaterialElsewhere&)> GameBlackOps4::ImagesElsewhere;
 
 uint32_t DecryptionTable[4082]
 {
@@ -614,6 +614,8 @@ const XMaterial_t GameBlackOps4::ReadXMaterial(uint64_t MaterialPointer)
         Slots.push_back({ ImageInfo.ImagePtr, ImageInfo.SemanticHash,
                           CoDAssets::GameInstance->Read<uint64_t>(ImageInfo.ImagePtr + 0x20) & 0xFFFFFFFFFFFFFFF });
     }
+    // gameFlags (0x1c): shadow casters, nodraw_decal, global_invisible, the materials whose draw region (0x134) is 0x1d
+    Result.NoDraw = GameReaders::NoDrawGameFlags(CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + GameFlags));
     // the technique set's name hash (+0x30 -> its header) and the constant blob (+0x90: size at
     // +0x90, bytes at +0x98), which the adapter reads through shading.txt
     uint64_t Techset = CoDAssets::GameInstance->Read<uint64_t>(MaterialPointer + 0x30);
@@ -625,10 +627,11 @@ const XMaterial_t GameBlackOps4::ReadXMaterial(uint64_t MaterialPointer)
         std::vector<uint8_t> Blob(static_cast<size_t>(ConstSize));
         if (CoDAssets::GameInstance->Read(Blob.data(), ConstPtr, ConstSize) == ConstSize) Result.Constants.push_back(std::move(Blob));
     }
-    MaterialElsewhere Elsewhere;
+    Treyarch::MaterialElsewhere Elsewhere;
     if (MaterialData.ImageCount == 0 && ImagesElsewhere && ImagesElsewhere(MaterialData.NamePtr, Elsewhere))
     {
         for (const auto& [Hash, Semantic] : Elsewhere.Images) Slots.push_back({ ExportWriters::ImageElsewhere, Semantic, Hash });
+        Result.NoDraw = Elsewhere.NoDraw;
         if (Elsewhere.Techset != 0) Result.TechsetName = std::format("{:x}", Elsewhere.Techset);
         if (!Elsewhere.Constants.empty())
         {
@@ -700,7 +703,7 @@ struct Bo4BlendShapeInfo
 void GameBlackOps4::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel)
 {
     bool ExportColors = (SettingsManager::GetSetting("exportvtxcolor", "true") == "true");
-    // a LOD whose mesh is a name-only header no common zone defined (Bo4Meshes.h): no LOD the game
+    // a LOD whose mesh is a name-only header no common zone defined (TreyarchMeshes.h): no LOD the game
     // ships whole is without surfaces (53 732 meshes over 33 zones)
     if (ModelLOD.Submeshes.empty()) throw std::runtime_error("its mesh is in another zone, not found");
     auto MeshInfo = CoDAssets::GameInstance->Read<BO4XModelMeshInfoEx>(ModelLOD.LODStreamInfoPtr);
@@ -721,33 +724,43 @@ void GameBlackOps4::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_pt
 
     if (MeshInfo.BlendShapeCount != 0 && MeshInfo.BlendShapeCount <= 256)
     {
+        // an index or an offset outside the mesh fails the model
+        const auto Check = [](bool Inside) {
+            if (!Inside) throw std::out_of_range("blend shapes outside the mesh buffer");
+        };
         Vertices.resize(MeshInfo.VertexCount);
         uint32_t Indexes[256];
+        std::fill(std::begin(Indexes), std::end(Indexes), UINT32_MAX);
         for (uint32_t i = 0; i < MeshInfo.BlendShapeCount; i++)
         {
             auto TargetInfo = CoDAssets::GameInstance->Read<Bo4BlendShapeInfo>(MeshInfo.BlendShapeIndexes + i * sizeof(Bo4BlendShapeInfo));
             ResultModel->BlendShapes.push_back(CoDAssets::GameStringHandler(TargetInfo.Name));
+            Check(TargetInfo.Index < std::size(Indexes));
             Indexes[TargetInfo.Index] = i;
         }
 
+        Check((uint64_t)MeshInfo.BlendShapesOffset + sizeof(uint32_t) <= MeshData.Size);
         MeshReader.SetPosition(MeshInfo.BlendShapesOffset);
         auto TargetCount = MeshReader.Read<uint32_t>();
+        Check(TargetCount <= (MeshData.Size - MeshReader.GetPosition()) / sizeof(uint32_t));
         auto Offsets = std::make_unique<uint32_t[]>(TargetCount);
         MeshReader.Read(TargetCount * sizeof(uint32_t), (int8_t*)Offsets.get());
 
         for (uint32_t i = 0; i < TargetCount; i++)
         {
-            MeshReader.SetPosition((uint64_t)MeshInfo.BlendShapesOffset + Offsets[i]);
+            const uint64_t TargetAt = (uint64_t)MeshInfo.BlendShapesOffset + Offsets[i];
+            Check(TargetAt + 2 * sizeof(uint32_t) <= MeshData.Size);
+            MeshReader.SetPosition(TargetAt);
             auto VertexIndex = MeshReader.Read<uint32_t>();
             auto ShapeCount = MeshReader.Read<uint32_t>();
-            // as many as the buffer can hold
-            Vertices[VertexIndex].reserve(Vertices[VertexIndex].size() +
-                                          std::min<size_t>(ShapeCount, (MeshReader.GetLength() - MeshReader.GetPosition()) / sizeof(Bo4GfxBlendShapeVert)));
+            Check(VertexIndex < Vertices.size() && ShapeCount <= (MeshData.Size - MeshReader.GetPosition()) / sizeof(Bo4GfxBlendShapeVert));
+            Vertices[VertexIndex].reserve(Vertices[VertexIndex].size() + ShapeCount);
 
             for (uint32_t j = 0; j < ShapeCount; j++)
             {
                 auto ShapeValue = MeshReader.Read<Bo4GfxBlendShapeVert>();
                 auto ShapeIndex = ShapeValue.FlagsAndShapeIndex >> 8;
+                Check(Indexes[ShapeIndex] != UINT32_MAX);
 
                 Vertices[VertexIndex].push_back(std::make_pair(
                     (uint32_t)Indexes[ShapeIndex],

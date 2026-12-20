@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ByteView.h"
+#include "Games/Treyarch/TreyarchMaterialBooks.h"
 
 #include <cstdint>
 #include <memory>
@@ -24,18 +25,11 @@ public:
 
     static std::unique_ptr<XAnim_t> ReadXAnim(const CoDAnim_t* Animation);
     static std::unique_ptr<XModel_t> ReadXModel(const CoDModel_t* Model);
+    static constexpr int64_t GameFlags = 0x1c;   // the material's, GameReaders::NoDrawGameFlags
     static const XMaterial_t ReadXMaterial(uint64_t MaterialPointer);
-    // What another zone gives a material header without images: its images (name hash, semantic
-    // hash), its technique set's name hash and its constant blob.
-    struct MaterialElsewhere
-    {
-        std::vector<std::pair<uint64_t, uint32_t>> Images;
-        uint64_t Techset = 0;
-        std::vector<uint8_t> Constants;
-    };
     // A disk export's: a material header without images (another zone defines the material) ->
     // that zone's material; false when unknown. Unset outside a disk export.
-    static thread_local std::function<bool(uint64_t MaterialHash, MaterialElsewhere& Out)> ImagesElsewhere;
+    static thread_local std::function<bool(uint64_t MaterialHash, Treyarch::MaterialElsewhere& Out)> ImagesElsewhere;
     static void LoadXModel(const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel);
 
     static std::string DecryptString(uint8_t* InputBuffer, uint8_t InputLength, uint8_t EncryptionID, uint64_t StringHash);

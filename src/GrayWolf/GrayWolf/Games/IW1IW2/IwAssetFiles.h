@@ -115,7 +115,9 @@ namespace IW12
     {
         std::string Name, Techset;
         uint8_t AtlasRows = 1, AtlasCols = 1;
+        uint8_t Blend = 0;   // 0x2c: the frame's factor, the colour's (0x12 opaque, 0x65 by the alpha)
         std::vector<std::pair<std::string, std::string>> Textures;   // sampler, image name
+        std::vector<std::pair<std::string, std::array<float, 4>>> Constants;
     };
 
     // Each returns false with Error ("<what> at <offset>") when the file does not read to its end.

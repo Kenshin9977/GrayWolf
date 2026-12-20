@@ -30,6 +30,9 @@ namespace TreyarchPackages
                       const std::string& CacheDir, std::vector<std::string>& Out, std::string& Error,
                       const char* PatchExtension = ".fd");
 
+    // A common zone's fast file: beside Zone, else pulled from Packages into CacheDir; "" when neither has it
+    std::string CommonZoneFile(const std::string& Zone, const std::string& Name, CoDPackageCache* Packages, const std::string& CacheDir);
+
     using Factory = std::unique_ptr<CoDPackageCache> (*)();
 
     // nullptr if the install cannot be opened (a title's folder of a Call of Duty HQ install, cod26,

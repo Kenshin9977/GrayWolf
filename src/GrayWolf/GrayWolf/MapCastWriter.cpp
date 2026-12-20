@@ -133,7 +133,7 @@ bool WriteCastScene(const MapScene& Scene, const std::string& CastPath, const Ma
     std::set<std::string> Placed;
     for (const auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances, &Scene.SplinedInstances })
         for (const Instance& I : *List)
-            if (!Scene.Hidden(I.Group)) Placed.insert(I.Model);
+            if (!Scene.LeftOut(I.Group)) Placed.insert(I.Model);
     if (!Scene.Sky.Model.empty()) Placed.insert(Scene.Sky.Model);
     for (const std::string& Name : Placed)
     {
@@ -183,7 +183,7 @@ bool WriteCastScene(const MapScene& Scene, const std::string& CastPath, const Ma
         for (const Instance& I : *List)
         {
             // a scriptable's hidden states (another level of an upgradable building) would overlap the one shown
-            if (Scene.Hidden(I.Group))
+            if (Scene.LeftOut(I.Group))
             {
                 Stats.HiddenStates++;
                 continue;

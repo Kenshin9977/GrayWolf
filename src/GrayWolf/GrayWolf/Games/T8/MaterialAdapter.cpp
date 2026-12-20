@@ -7,8 +7,10 @@
 #include <string>
 
 // Black Ops 4 materials: Treyarch's semantics (Games/Treyarch/TreyarchMaterials.h).
-// Hair: the tint gradient (1C3FEDDD), and a colour mixed in by a mask, as the technique set's
-// shader reads them: the bo4 profile's shading.txt and the constant blob.
+// Hair: the tint gradient (1C3FEDDD); a colour mixed in by a mask (a white colour map's whole
+// colour), two or three colour maps laid over one another, the emission's colour, as the technique
+// set's shader reads them: the bo4 profile's shading.txt and the constant blob. How it blends: the
+// same file, off the technique set's render state.
 // The gloss map's range and the specular mask's tint (the "surface" recipe), as Black Ops III's:
 // the gbuffer shader spans the gloss map over a range of the material's constants on the 0..17
 // scale and lerps F0 from 0.04 to a constant colour by the specular map (a mask).
@@ -16,22 +18,19 @@ namespace
 {
     constexpr uint32_t TintGradient = 0x1C3FEDDD;
 
-    int ChannelOf(const std::string& C) { const size_t I = std::string("rgba").find(C.empty() ? 'r' : C[0]); return I == std::string::npos ? 0 : (int)I; }
+    using TreyarchMaterials::ChannelOf;
 
     void DescribeTint(const Materials::Source& M, Materials::Description& D)
     {
         if (M.Techset.empty() || M.Constants.empty()) return;
         const Materials::Recipe* R = Materials::ShadingRecipe("bo4", "0x" + M.Techset);
-        if (R == nullptr) return;
+        if (R == nullptr || !R->count("slots")) return;   // a blending alone
         const std::vector<uint8_t>& Blob = M.Constants[0];
         const auto Field = [&](const char* K) { const auto It = R->find(K); return It == R->end() ? std::string() : It->second; };
         // a colour mixed in by a mask (color), then the gradient (tint)
-        const std::string MaskSemantic = Field("tint_mask");
-        if (const Materials::Source::Image* Mask = MaskSemantic.empty() ? nullptr : M.BySemantic((uint32_t)std::stoul(MaskSemantic, nullptr, 16)))
-        {
-            D.Color.Mask = { Mask->Path, ChannelOf(Field("tint_mask_channel")), false };
-            for (int c = 0; c < 3; c++) D.Color.Color[c] = Materials::RecipeFloat(*R, "tint_color", Blob, c, 1.0f);
-        }
+        TreyarchMaterials::DescribeLayers(*R, Blob, M, D);
+        if (D.Layers.empty()) TreyarchMaterials::DescribeColorTint(*R, Blob, M, D, true);   // the layers carry their own tints
+        TreyarchMaterials::DescribeEmission(*R, Blob, M, D);
         const Materials::Source::Image* Gradient = M.BySemantic(TintGradient);
         if (Gradient == nullptr || Field("scale").empty()) return;
         auto& T = D.Tint;
@@ -83,8 +82,15 @@ namespace
     protected:
         void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
+            const Materials::Recipe* R = M.Techset.empty() ? nullptr : Materials::ShadingRecipe("bo4", "0x" + M.Techset);
+            if (R != nullptr && !M.Constants.empty() && R->count("water_reach") && TreyarchMaterials::DescribeWater(*R, M.Constants[0], M, D)) return;
             DescribeTint(M, D);
             DescribeSurface(M, D);
+            if (R != nullptr)
+            {
+                TreyarchMaterials::DescribeState(*R, D);
+                if (!M.Constants.empty()) TreyarchMaterials::DescribeDarkening(*R, M.Constants[0], M, D);
+            }
         }
     };
     const T8Materials Adapter;

@@ -74,7 +74,7 @@ namespace
 }
 
 thread_local GameReaders::ImagesElsewhereFn GameModernWarfare2RM::ImagesElsewhere;
-thread_local std::function<bool(const std::string&, std::string&, int&)> GameModernWarfare2RM::DetailsElsewhere;
+thread_local std::function<bool(const std::string&, std::string&, int&, uint8_t&)> GameModernWarfare2RM::DetailsElsewhere;
 
 std::unique_ptr<XAnim_t> GameModernWarfare2RM::ReadXAnim(const CoDAnim_t* Animation)
 {
@@ -116,7 +116,8 @@ XMaterial_t GameModernWarfare2RM::ReadXMaterial(uint64_t MaterialPointer)
         // a header's own sort key and techset are not the material's
         Result.SortKey = -1;
         Result.TechsetName.clear();
-        if (DetailsElsewhere) DetailsElsewhere(!RawName.empty() && RawName[0] == ',' ? RawName.substr(1) : RawName, Result.TechsetName, Result.SortKey);
+        uint8_t State = 0;   // not read in this title
+        if (DetailsElsewhere) DetailsElsewhere(!RawName.empty() && RawName[0] == ',' ? RawName.substr(1) : RawName, Result.TechsetName, Result.SortKey, State);
     }
 
     return Result;

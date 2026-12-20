@@ -2,6 +2,7 @@
 
 #include "GameBlackOps2.h"
 #include "Games/T5/GameBlackOps.h"
+#include "Games/Treyarch/CompositeLayers.h"
 
 #include "CoDAssets.h"
 #include "GameReaders.h"
@@ -51,6 +52,8 @@ const XMaterial_t GameBlackOps2::ReadXMaterial(uint64_t MaterialPointer)
 
     XMaterial_t Result(MaterialData.ImageCount);
     Result.MaterialName = FileSystems::GetFileNameWithoutExtension(CoDAssets::GameInstance->ReadNullTerminatedString(MaterialData.NamePtr));
+    // gameFlags bit 0: the surface flags' nodraw, as Black Ops' (shadow casters, gobos, clips)
+    Result.NoDraw = GameReaders::NoDrawGameFlags(CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + 4));
     // MaterialTechniqueSet: its name first ("mc_lit_sm_r0c0n0s0_<hash>"; ",<name>" in a header)
     if (MaterialData.TechniqueSetPtr)
     {
@@ -64,6 +67,10 @@ const XMaterial_t GameBlackOps2::ReadXMaterial(uint64_t MaterialPointer)
         {
         case 0xF039EC2D: return ImageUsageType::DiffuseMap;
         case 0x942CBFF0: return ImageUsageType::NormalMap;
+        case 0x9434AE8E:   // normalMapA, normalMapB and Macro_NormalMap (Games/T6/Blends.cpp)
+        case 0x9434AE8D:
+        case 0x13A78442:
+        case 0x8B49FEDA: return ImageUsageType::NormalMap;   // WaterNormalMap
         case 0x8C297E80: return ImageUsageType::SpecularMap;
         default: return GameReaders::SemanticUsage(Semantic);
         }
@@ -73,9 +80,27 @@ const XMaterial_t GameBlackOps2::ReadXMaterial(uint64_t MaterialPointer)
                                                       [](uint64_t Image) { return GameReaders::ImageNameAt<uint32_t>(Image, sizeof(BO2GfxImage) - 8); }, UsageOf);
 
     GameBlackOps::AddBlendMode(Result, MaterialData.StateBitsTablePtr, MaterialData.StateBitsCount);
+    if (MaterialData.StateBitsTablePtr && MaterialData.StateBitsCount)
+    {
+        // the colour pass' state, the table's first: D3DBLEND source and destination (ONE 2, SRCALPHA
+        // 5, INVSRCALPHA 6), the alpha test on at 0x1000 (0x800: off)
+        const uint32_t Bits = CoDAssets::GameInstance->Read<uint32_t>(MaterialData.StateBitsTablePtr);
+        Result.AddsTarget = (Bits & 0xff) == 0x22, Result.BlendsTarget = (Bits & 0xff) == 0x65;
+        Result.AlphaTested = (Bits & 0x1800) == 0x1000;
+    }
     // a sky box's constants (skyBoxRotation, skyColorParm: how its cube is turned and decoded, for a
-    // map's sky panorama, MapSky.h); the other materials' are not read
-    if (Result.TechsetName.find("skycubemap") != std::string::npos)
+    // map's sky panorama, MapSky.h), a water's (its colours and waves, Games/T6/Water.h), a
+    // composite's reveals (Games/Treyarch/CompositeLayers.h) and an unlit one's (its brightness, its
+    // layers: Games/T6/Unlit.cpp), a blend's (Games/T6/Blends.cpp); the other materials' are not read
+    if (Result.TechsetName.find("skycubemap") != std::string::npos || Result.TechsetName.find("cod7water") != std::string::npos ||
+        Result.TechsetName.find("unlit") != std::string::npos || Result.TechsetName.find("neon_sign") != std::string::npos ||
+        Result.TechsetName.find("tile_blend") != std::string::npos || Result.TechsetName.find("wetblend") != std::string::npos ||
+        Result.TechsetName.find("burning_embers") != std::string::npos || Result.TechsetName.find("vehicle_paint") != std::string::npos ||
+        Result.TechsetName.find("water_wall") != std::string::npos || Result.TechsetName.find("water_on_surface") != std::string::npos ||
+        Result.TechsetName.find("scrolling_zfeather") != std::string::npos ||
+        Result.TechsetName.find("smoke_pillar") != std::string::npos || Result.TechsetName.find("phong_emissive") != std::string::npos ||
+        Result.TechsetName.find("bar_lights") != std::string::npos || Result.TechsetName.find("cod7debrisflow") != std::string::npos || Result.TechsetName.find("cod7emissiveflow") != std::string::npos ||
+        Result.TechsetName.find("phong_rawnormal") != std::string::npos || Result.TechsetName.find("tile_with_ao2") != std::string::npos || Result.TechsetName.find("advertisement") != std::string::npos || Composites::Reveals(Result.TechsetName))
         GameReaders::AddIwMaterialConstants(Result, MaterialData.ConstantTablePtr, MaterialData.ConstantCount);
     return Result;
 }

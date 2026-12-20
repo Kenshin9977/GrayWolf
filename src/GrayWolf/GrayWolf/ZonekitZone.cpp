@@ -1276,6 +1276,66 @@ void ZonekitZone::AddVehicleModels(const Maps::MapScene& Scene, std::map<std::st
     Counter("map_vehicle_models_elsewhere") += Named.size();
 }
 
+void ZonekitZone::AddDestructibles(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
+{
+    std::vector<Maps::Entity> Ents;
+    if (Scene.MapEnts.empty() || !Maps::ParseEntities(Scene.MapEnts, Ents)) return;
+    const auto Is = [](const Maps::Entity& E) {
+        const auto Class = E.find("classname"), M = E.find("model");
+        return E.count("destructibledef") && Class != E.end() && Class->second == "script_model" && M != E.end() && !M->second.empty() && M->second[0] != '*';
+    };
+    if (std::none_of(Ents.begin(), Ents.end(), Is)) return;
+    std::map<std::string, uint64_t> Held;
+    std::map<std::string, std::string> Whole;   // a definition's model
+    const uint64_t Zone = Live().Origin();
+    // A whole destructible shows each of its pieces' first stage alone (DestructiblePiece, 0x138 bytes,
+    // five stages of 0x30, each naming its bone first; 0x124 the mask of the bones they name): its
+    // model's other stages' bones, not those under them (nuketown's car 2 keeps bodywork there)
+    const auto Broken = [&](int64_t Def, uint64_t Model) {
+        std::set<uint16_t> First, Every;
+        const uint32_t Pieces = At<uint32_t>(Image(), Def + 0xc);
+        const int64_t List = (int64_t)(PointerAt(Def + 0x10) - Zone), Names = (int64_t)(PointerAt((int64_t)(Model - Zone) + 8) - Zone);
+        if (!Live().Contains(PointerAt(Def + 0x10)) || !Live().Contains(Zone + (uint64_t)Names)) return;
+        for (uint32_t P = 0; P < Pieces && P < 256; P++)
+            for (int K = 0; K < 5; K++)
+            {
+                const uint16_t Bone = At<uint16_t>(Image(), List + (int64_t)P * 0x138 + (int64_t)K * 0x30);
+                if (K == 0) First.insert(Bone);
+                if (Bone != 0) Every.insert(Bone);
+            }
+        auto& Hidden = Scene.HiddenBones[ModelAt(Model)];
+        for (uint32_t B = 0; B < Image()[(size_t)(Model - Zone) + 4]; B++)
+            if (const uint16_t Name = At<uint16_t>(Image(), Names + (int64_t)B * 2); Every.count(Name) && !First.count(Name)) Hidden.insert(B);
+    };
+    std::map<std::string, int64_t> Defs;
+    for (const auto& I : Walk().Instances)
+    {
+        if (I.Parent >= 0) continue;
+        if (OwnerIs(I, ModelType())) Held.emplace(ModelAt(Live().Origin() + I.Pos), Live().Origin() + I.Pos);
+        else if (OwnerIs(I, "destructibledef")) Whole.emplace(StringAt(PointerAt(I.Pos)), ModelAt(PointerAt(I.Pos + 4))), Defs.emplace(StringAt(PointerAt(I.Pos)), I.Pos);
+    }
+    for (size_t K = 0; K < Ents.size(); K++)
+    {
+        const Maps::Entity& E = Ents[K];
+        if (!Is(E)) continue;
+        const auto Def = Whole.find(E.at("destructibledef"));
+        auto Model = Def == Whole.end() ? Held.end() : Held.find(Def->second);
+        if (Model == Held.end()) Model = Held.find(E.at("model"));
+        else Broken(Defs.at(Def->first), Model->second);
+        Counter(Model == Held.end() ? "map_destructibles_elsewhere" : "map_destructibles")++;
+        if (Model == Held.end()) continue;
+        Maps::Instance In;
+        In.Name = "destructible_" + std::to_string(K);
+        In.Model = Model->first;
+        float Angles[3] = { 0, 0, 0 };
+        Maps::EntityFloats(E, "origin", In.Origin, 3);
+        if (Maps::EntityFloats(E, "angles", Angles, 3)) Maps::AnglesToAxis(Angles, In.Axis);
+        Maps::EntityFloats(E, "modelscale", &In.Scale, 1);
+        Scene.DynamicInstances.push_back(In);
+        Models.insert(*Model);
+    }
+}
+
 void ZonekitZone::AddMapEnts(Maps::MapScene& Scene, const char* Type)
 {
     // zone-level, else inside another asset (CoD4, World at War: the clipMap_t's)
@@ -1358,6 +1418,41 @@ bool ZonekitZone::AddCollision(Maps::MapScene& Scene, const std::vector<const ch
     return Read;
 }
 
+// The models of the map that this zone only names, read in the zones that define them, this one parked
+void ZonekitZone::AddModelsElsewhere(Maps::MapScene& Scene, std::set<std::string> Names)
+{
+    const std::vector<std::string> Paths = Names.empty() ? std::vector<std::string>() : MapModelZones();
+    if (Paths.empty() || !Park()) return;
+    size_t Added = 0;
+    for (const auto& Path : Paths)
+    {
+        if (Names.empty()) break;
+        const auto Other = OtherZone(Path);
+        auto* Z = dynamic_cast<ZonekitZone*>(Other.get());
+        if (Z == nullptr) continue;
+        std::map<std::string, std::string> ByKey;
+        for (const auto& N : Names) ByKey.emplace(ExportNaming::Lower(N), N);
+        for (const auto& I : Z->Walk().Instances)
+        {
+            if (!Z->OwnerIs(I, Z->ModelType())) continue;
+            const std::string Name = Z->AssetName(DiskGame::Kind::Model, I.Pos);
+            const auto It = ByKey.find(ExportNaming::Lower(Name));
+            if (It == ByKey.end() || !Names.count(It->second) || Z->IsReference(DiskGame::Kind::Model, Name, I.Pos)) continue;
+            CoDModel_t Model;
+            Model.AssetName = ExportNaming::SafeFileName(It->second);
+            Model.AssetPointer = Z->Live().Addr((uint64_t)I.Pos);
+            ExportWriters::LiveModel Read;
+            std::string Crash;
+            if (ExportWriters::ReadModel(Model, Read, Crash) != 0) continue;
+            if (!Maps::AddModel(Scene, It->second, Read, [Z](const XMaterial_t& M) { return Z->MaterialDrawn(M); })) continue;
+            Names.erase(It->second);
+            Added++;
+        }
+    }
+    Resume();
+    if (Added) Counter("map_models_from_elsewhere") += Added;
+}
+
 // The level as one .glb (MapGlbWriter): what the game's ReadMap reads, the placed models through
 // the live model reader, their textures through the image kind (the zone's own, the rest needed
 // from the zones that define them) and, after the run's dependencies, copied as PNG for glTF.
@@ -1376,6 +1471,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
 
     // each placed model once; one this zone only names is exported from the zone defining it
     size_t N = 0;
+    std::set<std::string> Elsewhere;
     for (const auto& [Name, Address] : Models)
     {
         if (!C.Advance(N++, Models.size(), Name)) return;
@@ -1384,6 +1480,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
         {
             C.Needs(Kind::Model, Name);
             Counter("map_models_elsewhere")++;
+            Elsewhere.insert(Name);
             continue;
         }
         CoDModel_t Model;
@@ -1393,12 +1490,15 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
         std::string Crash;
         const int Code = ExportWriters::ReadModel(Model, Read, Crash);
         size_t Hidden = 0;
+        if (const auto Bones = Scene.HiddenBones.find(Name); Code == 0 && Bones != Scene.HiddenBones.end())
+            if (const size_t Broken = Maps::HideBones(Read, Bones->second)) Counter("map_destructible_faces_hidden") += Broken;
         const bool Added = Code == 0 && Maps::AddModel(Scene, Name, Read, [this](const XMaterial_t& M) { return MaterialDrawn(M); }, &Hidden);
         if (Hidden) Counter("map_model_faces_not_drawn") += Hidden;
         if (Added) continue;
         Counter("map_models_unread")++;
         if (Code < 0) T.Fail(ZoneName, Kind::Map, Name, "model " + Crash);
     }
+    AddModelsElsewhere(Scene, std::move(Elsewhere));
     C.Advance(Models.size(), Models.size());
 
     // map_textures none: the geometry alone, no image read, filled or written (WriteMapFiles
@@ -1416,20 +1516,26 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
         if (const auto Fill = HeaderFiller(C))
         {
             std::vector<XMaterial_t> Filled;
+            std::set<std::string> Undrawn;
             for (const auto& [MatName, Mat] : Scene.Materials)
             {
                 if (!Mat.Textures.empty()) continue;
                 XMaterial_t X(0);
-                X.MaterialName = MatName, X.TechsetName = Mat.Techset, X.Constants = Mat.Constants, X.SortKey = Mat.SortKey;
+                X.MaterialName = MatName, X.AssetName = Mat.AssetName, X.TechsetName = Mat.Techset, X.Constants = Mat.Constants, X.SortKey = Mat.SortKey, X.Paints = Mat.Paints;
                 Fill(X);
-                if (!X.Images.empty()) Filled.push_back(std::move(X));
+                if (!MaterialDrawn(X)) Undrawn.insert(MatName);
+                else if (!X.Images.empty()) Filled.push_back(std::move(X));
             }
             for (const auto& X : Filled)
             {
                 Scene.Materials.erase(X.MaterialName);
                 Maps::AddMaterial(Scene, X);
             }
+            // one that the zone defining it says is never drawn: its surfaces are left out, as this zone's own
+            if (const size_t Faces = Maps::DropMaterials(Scene, Undrawn)) Counter("map_model_faces_not_drawn") += Faces;
         }
+
+    CompleteMapMaterials(Scene);
 
     // a sky model drawing a cube toward the view (Black Ops II): the cube is the sky's image too
     if (Scene.Sky.Image.empty()) Scene.Sky.Image = Maps::SkyCubeOfModel(Scene, Scene.Sky.Look);

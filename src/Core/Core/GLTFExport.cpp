@@ -232,6 +232,12 @@ void GLTF::ExportGLTF(const WraithModel& Model, const std::string& FileName, boo
 			GltfMaterial.pbrMetallicRoughness.baseColorFactor[0] = ((std::rand() % 100) / 100.0);
 			GltfMaterial.pbrMetallicRoughness.baseColorFactor[1] = ((std::rand() % 100) / 100.0);
 			GltfMaterial.pbrMetallicRoughness.baseColorFactor[2] = ((std::rand() % 100) / 100.0);
+			for (int c = 0; c < 3 && Material.FlatColor; c++) GltfMaterial.pbrMetallicRoughness.baseColorFactor[c] = Material.ColorFactor[c];
+		}
+		if (Material.Invisible)		// cut out whole
+		{
+			GltfMaterial.alphaMode = "MASK";
+			GltfMaterial.pbrMetallicRoughness.baseColorFactor[3] = 0.0;
 		}
 		if (Material.NormalMapName.size() > 0)
 		{

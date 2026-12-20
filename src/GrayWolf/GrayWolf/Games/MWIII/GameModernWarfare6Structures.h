@@ -1,20 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-#pragma pack(push, 1)
-struct MW6XModelLod
-{
-    uint64_t MeshPtr;
-    uint64_t SurfsPtr;
-
-    float LodDistance[3];
-
-    uint16_t NumSurfs;
-    uint16_t SurfacesIndex;
-
-    uint8_t Padding[40];
-};
-#pragma pack(pop)
+#include "Games/MWIII/MWIIIFamilyStructures.h"
 
 #pragma pack(push, 1)
 struct MW6XModel
@@ -104,45 +91,24 @@ static_assert(sizeof(MW6XModelPackedData) == 0x80, "MW6XModelPackedData is 0x80 
 struct MW6XMaterialMP
 {
     uint64_t Hash;
-    uint8_t Padding[16];
-    uint8_t ImageCount;
-    uint8_t Unk19;
+    uint8_t Padding[4];
+    uint32_t SurfaceFlags;          // 0xc (GameReaders::NoDrawFlags)
+    uint8_t Padding1[8];
+    uint8_t ImageCount;             // 0x18
+    uint8_t ConstantSlotCount;
     uint8_t Unk1A;
     uint8_t ImageTableCount;
-    uint8_t Padding2[4];
+    uint8_t ConstantCount;
+    uint8_t Padding2[3];
     uint64_t TechsetPtr;            // 0x20
     uint64_t ImageSlotsPtr;         // 0x28
     uint64_t ImageTablePtr;         // 0x30
-    uint64_t UnknownPtr;            // 0x38
-    uint64_t ConstantsPtr;          // 0x40
+    uint64_t ConstantSlotsPtr;      // 0x38: {u8 semantic, u8 row}
+    uint64_t ConstantsPtr;          // 0x40: rows of 16 bytes
     uint8_t Padding3[0x30];
 };
 #pragma pack(pop)
 static_assert(sizeof(MW6XMaterialMP) == 0x78, "MW6XMaterialMP is 0x78 bytes");
-
-#pragma pack(push, 1)
-struct MW6XModelMesh
-{
-    uint64_t Hash;
-    uint64_t SurfsPtr;
-    uint64_t LODStreamKey;
-    uint8_t Padding[0x8];
-
-    uint64_t MeshBufferPointer;
-    uint16_t NumSurfs;
-    uint8_t Padding2[38];
-
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
-struct MW6XModelMeshBufferInfo
-{
-    uint64_t BufferPtr; // 0 if the model is not loaded, otherwise a pointer, even if streamed
-    uint32_t BufferSize;
-    uint32_t Streamed;
-};
-#pragma pack(pop)
 
 #pragma pack(push, 1)
 struct MW6XModelSurface
@@ -197,72 +163,6 @@ struct MW6GfxImage
 };
 
 #pragma pack(push, 1)
-struct MW6GfxMip
-{
-    uint64_t HashID;
-    uint64_t Padding;
-    uint64_t PackedInfo;
-};
-#pragma pack(pop)
-
-template <size_t Size>
-struct MW6GfxMipArray
-{
-    MW6GfxMip MipMaps[Size];
-
-    size_t GetImageSize(size_t i)
-    {
-        if (i == 0)
-            return ((MipMaps[i].PackedInfo >> 30) & 0x1FFFFFFF);
-        else
-            return ((MipMaps[i].PackedInfo >> 30) & 0x1FFFFFFF) - ((MipMaps[i - 1].PackedInfo >> 30) & 0x1FFFFFFF);
-    }
-
-    size_t GetMipCount()
-    {
-        return Size;
-    }
-};
-
-
-#pragma pack(push, 1)
-struct MW6XAnimStreamInfo
-{
-    uint64_t StreamKey;
-    uint32_t Size;
-    uint32_t Padding;
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
-struct MW6XAnimNotetrack
-{
-    uint32_t Name;
-    float Time;
-    uint8_t Padding[24];
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
-struct MW6XAnimDataInfo
-{
-    int32_t DataByteOffset;
-    int32_t DataShortOffset;
-    int32_t DataIntOffset;
-    int32_t Padding4;
-    uint64_t OffsetPtr;
-    uint64_t OffsetPtr2;
-    uint32_t StreamIndex;
-    uint32_t OffsetCount;
-    uint64_t PackedInfoPtr;
-    uint32_t PackedInfoCount;
-    uint32_t PackedInfoCount2;
-    uint64_t Flags;
-    uint64_t StreamInfoPtr;
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
 struct MW6XAnim
 {
     uint64_t Hash;
@@ -302,16 +202,7 @@ struct MW6XAnim
 
     uint8_t Padding3[20];
 
-    MW6XAnimDataInfo DataInfo;
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
-struct MW6XAnimDeltaParts
-{
-    uint64_t DeltaTranslationsPtr;
-    uint64_t Delta2DRotationsPtr;
-    uint64_t Delta3DRotationsPtr;
+    MWIIIFamily::XAnimDataInfo DataInfo;
 };
 #pragma pack(pop)
 
@@ -328,45 +219,10 @@ struct MW6XMaterialSP
 };
 #pragma pack(pop)
 
-#pragma pack(push, 1)
-struct MW6XMaterialImage
-{
-    uint32_t Type;
-    uint8_t Padding[4];
-    uint64_t ImagePtr;
-};
-#pragma pack(pop)
-
-extern uint32_t MW6DXGIFormats[52];
-
-#pragma pack(push, 1)
-struct MW6SndAsset
-{
-    uint64_t Name;
-    uint64_t Unk;
-    uint64_t StreamKeyEx;
-    uint64_t StreamKey;
-    uint32_t Size;
-    uint32_t Unk3;
-    uint64_t Unk4;
-    uint64_t Unk5;
-    uint32_t SeekTableSize;
-    uint32_t LoadedSize;
-    uint32_t FrameCount;
-    uint32_t FrameRate;
-    uint32_t Unk9;
-    uint8_t Unk10;
-    // 5 Opus (seek table + packets). 4 (global's 65): reverb impulse responses kept as their
-    // partitioned convolution's spectra (ImpulseResponse.h); 2 (ingame's 2): "ADM3", a Crankcase
-    // REV engine model, IMA ADPCM recordings and their tables (Adm3.h)
-    uint8_t Format;
-    uint8_t Unk12;
-    uint8_t ChannelCount;
-    uint64_t Unk13;
-};
+// a sound's format: 5 Opus (seek table + packets). 4 (global's 65): reverb impulse responses kept as
+// their partitioned convolution's spectra (ImpulseResponse.h); 2 (ingame's 2): "ADM3", a Crankcase
+// REV engine model, IMA ADPCM recordings and their tables (Adm3.h)
 constexpr uint8_t MW6SoundOpus = 5;
-#pragma pack(pop)
-static_assert(sizeof(MW6XModelLod) == 0x48, "MW6XModelLod is 0x48 bytes");
-static_assert(sizeof(MW6XModelMesh) == 0x50, "MW6XModelMesh (xmodelsurfs) is 0x50 bytes");
+
 static_assert(sizeof(MW6XModelSurface) == 0xe0, "MW6XModelSurface is 0xe0 bytes");
 static_assert(sizeof(MW6GfxImage) == 0x40, "MW6GfxImage is 0x40 bytes");

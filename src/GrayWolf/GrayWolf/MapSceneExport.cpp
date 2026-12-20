@@ -25,6 +25,42 @@ namespace Maps
 {
 namespace
 {
+    // A placed model's own light at its vertices (Instance::VertexLight) as its ambient cube: each side
+    // the mean of the vertices facing it, by the square of their normal's cosine; the mean of all for a side none
+    // faces, or when the vertices are not M's. The black vertices are left out, a choice: they are
+    // the buried ones (40% of mp_castaway's rocks'), and halved the light of the sides in view
+    void CubeOfVertexLight(Instance& In, const Mesh* M)
+    {
+        double Sum[7][3] = {}, Weight[7] = {};   // the six sides, all
+        size_t Vertices = 0, At = 0;
+        for (size_t S = 0; M && S < M->Surfaces.size(); S++) Vertices += M->Surfaces[S].Vertices.size();
+        const size_t Count = In.VertexLight.size() / 3;
+        const auto Add = [&](int Side, double W, const float* Rgb) {
+            constexpr float Black = 0.02f;   // a choice: the lit vertices' median is 1 to 2.2
+            if ((std::max)({ Rgb[0], Rgb[1], Rgb[2] }) < Black) return;
+            Weight[Side] += W;
+            for (int K = 0; K < 3; K++) Sum[Side][K] += W * Rgb[K];
+        };
+        for (size_t V = 0; V < Count; V++) Add(6, 1, &In.VertexLight[V * 3]);
+        for (size_t S = 0; Vertices == Count && S < M->Surfaces.size(); S++)
+            for (const Vertex& X : M->Surfaces[S].Vertices)
+            {
+                const float* Rgb = &In.VertexLight[At++ * 3];
+                for (int A = 0; A < 3; A++)
+                {
+                    double N = 0;
+                    for (int K = 0; K < 3; K++) N += (double)X.Normal[K] * In.Axis[K * 3 + A];
+                    if (N != 0) Add(A * 2 + (N < 0), N * N, Rgb);
+                }
+            }
+        In.LightCube.resize(18);
+        for (int F = 0; F < 6; F++)
+        {
+            const int From = Weight[F] > 1e-3 ? F : 6;
+            for (int K = 0; K < 3; K++) In.LightCube[F * 3 + K] = Weight[From] > 0 ? (float)(Sum[From][K] / Weight[From]) : 0.0f;
+        }
+    }
+
     // map_lighting: the level's baked light (MapScene::Lighting) at each world vertex (its position
     // and normal) and, for each placed model, as an ambient cube at its bounds' centre, with the
     // probes' exposure there when the game has one; raw: the game's data also written under
@@ -64,25 +100,38 @@ namespace
         });
         for (const Surface* Sf : Surfaces) Counters["map_light_vertices"] += Sf->Vertices.size();
 
-        // a model's centre (its bounds', in its own space), once each
-        std::map<std::string, std::array<float, 3>> Centres;
+        // a model's centre and half size (its bounds', in its own space), once each
+        std::map<std::string, std::array<float, 6>> Bounds;
         for (const auto& [Name, M] : Scene.Models)
         {
             float Lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, Hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
             for (const Surface& Sf : M.Surfaces)
                 for (const Vertex& X : Sf.Vertices)
                     for (int A = 0; A < 3; A++) Lo[A] = (std::min)(Lo[A], X.Pos[A]), Hi[A] = (std::max)(Hi[A], X.Pos[A]);
-            if (Lo[0] <= Hi[0]) Centres[Name] = { (Lo[0] + Hi[0]) / 2, (Lo[1] + Hi[1]) / 2, (Lo[2] + Hi[2]) / 2 };
+            if (Lo[0] <= Hi[0]) Bounds[Name] = { (Lo[0] + Hi[0]) / 2, (Lo[1] + Hi[1]) / 2, (Lo[2] + Hi[2]) / 2,
+                                                   (Hi[0] - Lo[0]) / 2, (Hi[1] - Lo[1]) / 2, (Hi[2] - Lo[2]) / 2 };
         }
         std::vector<Instance*> Placed;
         for (auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances, &Scene.SplinedInstances })
             for (Instance& In : *List) Placed.push_back(&In);
         std::for_each(std::execution::par, Placed.begin(), Placed.end(), [&](Instance* In) {
-            float P[3] = { In->Origin[0], In->Origin[1], In->Origin[2] };
-            if (const auto It = Centres.find(In->Model); It != Centres.end())
+            if (!In->VertexLight.empty())
+            {
+                const auto Model = Scene.Models.find(In->Model);
+                CubeOfVertexLight(*In, Model == Scene.Models.end() ? nullptr : &Model->second);
+                return;
+            }
+            float P[3] = { In->Origin[0], In->Origin[1], In->Origin[2] }, Half[3] = { 0, 0, 0 };
+            if (const auto It = Bounds.find(In->Model); It != Bounds.end())
                 for (int A = 0; A < 3; A++)
-                    for (int K = 0; K < 3; K++) P[A] += It->second[K] * In->Scale * In->Axis[K * 3 + A];
+                    for (int K = 0; K < 3; K++)
+                    {
+                        P[A] += It->second[K] * In->Scale * In->Axis[K * 3 + A];
+                        Half[A] += It->second[3 + K] * std::abs(In->Scale * In->Axis[K * 3 + A]);
+                    }
+            if (In->LightAt.size() == 3) std::copy(In->LightAt.begin(), In->LightAt.end(), P);
             In->LightCube.resize(18);
+            if (L.InstanceCube(*In, P, Half, In->LightCube.data())) return;
             for (int F = 0; F < 6; F++)
             {
                 float N[3] = { 0, 0, 0 };
@@ -182,13 +231,32 @@ namespace
                     if (ExportWriters::WritePixels(Hdr.data(), L.Width, L.Height, true, File.string())) L.Files[Name] = File.string();
                     else Counters["map_lightmap_pages_failed"]++;
                 }
-                if (L.Slope.size() == Texels * 2)   // the slope's bytes in r and g
+                if (L.Slope.size() == Texels * 2)   // the slope's (or octahedral direction's) bytes in r and g
                 {
                     std::vector<uint8_t> Px(Texels * 4, 0);
                     for (size_t K = 0; K < Texels; K++) Px[K * 4] = L.Slope[K * 2], Px[K * 4 + 1] = L.Slope[K * 2 + 1], Px[K * 4 + 3] = 255;
                     const std::filesystem::path File = Dir / (Base + "direction.png");
                     if (ExportWriters::WritePixels(Px.data(), L.Width, L.Height, false, File.string(), "PNG")) L.Files["direction"] = File.string();
                     else Counters["map_lightmap_pages_failed"]++;
+                }
+                const auto Png = [&](const char* Name, const std::vector<uint8_t>& Px, uint32_t W, uint32_t H) {
+                    const std::filesystem::path File = Dir / (Base + Name + ".png");
+                    if (ExportWriters::WritePixels(Px.data(), W, H, false, File.string(), "PNG")) L.Files[Name] = File.string();
+                    else Counters["map_lightmap_pages_failed"]++;
+                };
+                for (size_t C = 0; C < 3; C++)
+                    if (L.Basis[C].size() == Texels * 4)
+                    {
+                        static constexpr const char* Names[3] = { "basis_r", "basis_g", "basis_b" };
+                        Png(Names[C], L.Basis[C], L.Width, L.Height);
+                        L.Basis[C] = std::vector<uint8_t>();
+                    }
+                if (const size_t N = (size_t)L.SunWidth * L.SunHeight; N && L.SunVisibility.size() == N)
+                {
+                    std::vector<uint8_t> Px(N * 4, 255);
+                    for (size_t K = 0; K < N; K++) Px[K * 4] = Px[K * 4 + 1] = Px[K * 4 + 2] = L.SunVisibility[K];
+                    Png("sun_visibility", Px, L.SunWidth, L.SunHeight);
+                    L.SunVisibility = std::vector<uint8_t>();
                 }
                 Counters["map_lightmap_pages"] += L.Files.size();
                 L.Ambient = std::vector<float>(), L.Highlight = std::vector<float>(), L.Primary = std::vector<float>();
@@ -211,8 +279,7 @@ namespace
                 else Counters["map_lightmap_pages_failed"]++;
             }
             std::vector<uint8_t> Direction(L.Rgba.begin() + (std::ptrdiff_t)(Texels * 8), L.Rgba.end());
-            for (size_t K = 0; K < Texels; K++) Direction[K * 4 + 3] = 255;
-            const std::filesystem::path File = Dir / (Base + "direction.png");
+            const std::filesystem::path File = Dir / (Base + "direction.png");   // its alpha: the sun's visibility
             if (ExportWriters::WritePixels(Direction.data(), L.Width, L.Height, false, File.string(), "PNG")) L.Files["direction"] = File.string();
             else Counters["map_lightmap_pages_failed"]++;
             Counters["map_lightmap_pages"] += L.Files.size();

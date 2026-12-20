@@ -184,10 +184,13 @@ namespace
         // a particle sim held whole by the zone (Layout::ParticleSimSize; Infinite Warfare's 0x78,
         // the iw7 tables): name, material 8, the header of Ghosts' to WWII's at 0x10 (playbackRate,
         // duration, frameCount, min, boundsDelta, maxWidth, maxHeight, colorTableSize,
-        // particleDataCount 0x40, evalVisStatePerParticle 0x44, sortParticlesAtRuntime 0x45),
-        // particles 0x50 (0x20 each, their u16s), frames 0x68, colours 0x70; its own arrays at 0x58
-        // (8 bytes a particle, under u8 0x4a) and 0x60 (2, under 0x4b) not read. The game decodes
-        // them as Ghosts' to WWII's (iw7 0x140a95550). Null when not whole here
+        // particleDataCount 0x40; then a u32 of its own, evalVisStatePerParticle 0x48 and
+        // sortParticlesAtRuntime 0x49), particles 0x50 (0x20 each, their u16s), frames 0x68, colours
+        // 0x70. Its own arrays, read by the draws (sprites 0x140a931a0, models 0x140a91420): 0x58
+        // (8 bytes a particle, under u8 0x4a), an oriented sprite's or a model's angles about x and y
+        // beside the particle's own about z {u16, u16 of 2 pi, s16, s16 the change to the next frame,
+        // of pi}; 0x60 (2, under 0x4b), its atlas cell or model in this frame and the next. The game
+        // decodes the rest as Ghosts' to WWII's (0x140a95550). Null when not whole here
         Json ParticleSimDef(int64_t O) const
         {
             if (!Holds(O, L.ParticleSimSize) || Z.String(Ptr(O)).starts_with(",")) return nullptr;
@@ -198,8 +201,8 @@ namespace
             const auto Vec3 = [&](int64_t At_) { return Json::array({ Num(Get<float>(At_)), Num(Get<float>(At_ + 4)), Num(Get<float>(At_ + 8)) }); };
             Json J{ { "playbackRate", Num(Get<float>(O + 0x10)) }, { "duration", Num(Get<float>(O + 0x14)) }, { "frameCount", Frames },
                     { "min", Vec3(O + 0x1c) }, { "boundsDelta", Vec3(O + 0x28) }, { "maxWidth", Num(Get<float>(O + 0x34)) },
-                    { "maxHeight", Num(Get<float>(O + 0x38)) }, { "evalVisStatePerParticle", Get<uint8_t>(O + 0x44) != 0 },
-                    { "sortParticlesAtRuntime", Get<uint8_t>(O + 0x45) != 0 } };
+                    { "maxHeight", Num(Get<float>(O + 0x38)) }, { "evalVisStatePerParticle", Get<uint8_t>(O + 0x48) != 0 },
+                    { "sortParticlesAtRuntime", Get<uint8_t>(O + 0x49) != 0 } };
             Json Fs = Json::array();
             for (uint32_t I = 0; I < Frames; I++) Fs.push_back(Json::array({ Get<uint32_t>(F + 8 * I), Get<uint32_t>(F + 8 * I + 4) }));
             J["frames"] = std::move(Fs);
@@ -209,6 +212,12 @@ namespace
             J["colors"] = std::move(Cs);
             J["particleCount"] = Count;
             J["particleData"] = Base64(Image().data() + P, 0x20 * (size_t)Count);
+            const auto Own = [&](const char* Key, int64_t Flag, int64_t Field, int64_t Each) {
+                const int64_t A = Get<uint8_t>(O + Flag) ? Z.Off(Ptr(O + Field)) : -1;
+                if (Holds(A, Each * Count)) J[Key] = Base64(Image().data() + A, (size_t)(Each * Count));
+            };
+            Own("particleAnglesXY", 0x4a, 0x58, 8);
+            Own("particleCells", 0x4b, 0x60, 2);
             return J;
         }
 
@@ -257,12 +266,14 @@ namespace
                 const std::string N = Asset(A);
                 if (N.empty()) return V;
                 V["material"] = N;
-                // a name-only header (",name"): defined in another zone, its atlas and techset there
+                // a name-only header (",name"; a hashed title's: its atlas 0 x 0): defined in another
+                // zone, its atlas and techset there
                 const int64_t O = Z.Off(A);
                 const std::string Raw = O >= 0 ? Z.String(Ptr(O)) : std::string();
                 const bool Reference = !Raw.empty() && Raw[0] == ',';
                 if (!Reference && O >= 0 && L.MaterialAtlasRows >= 0 && L.MaterialAtlasCols >= 0)
-                    V["atlas"] = Json::array({ Get<uint8_t>(O + L.MaterialAtlasRows), Get<uint8_t>(O + L.MaterialAtlasCols) });
+                    if (const uint8_t Rows = Get<uint8_t>(O + L.MaterialAtlasRows), Cols = Get<uint8_t>(O + L.MaterialAtlasCols); Rows > 0 && Cols > 0)
+                        V["atlas"] = Json::array({ Rows, Cols });
                 // defined in another zone (a name-only header here): pulled from there
                 Treyarch::EffectZone::MaterialInfo M;
                 if (Z.AddMaterial(V, N, A, Reference, &M))
@@ -356,6 +367,8 @@ namespace
                     else C.AssetsUnnamed++;
                 J["assets"] = std::move(A);
             }
+            else if (T->AssetAt >= 0 && Ptr(D + T->AssetAt) != 0)
+                J["assets"] = Json::array({ Linked(T->Assets, D + T->AssetAt) });
             return J;
         }
 

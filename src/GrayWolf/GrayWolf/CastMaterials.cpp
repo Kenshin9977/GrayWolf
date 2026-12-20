@@ -104,6 +104,7 @@ namespace
             AddExtra(L.Normal.Path);
             AddExtra(L.Roughness.Path);
             AddExtra(L.Mask.Path);
+            AddExtra(L.Color.Mask.Path);
         }
         AddExtra(D.Transmission.Image.Path);   // Cast has no transmission or opacity slot
         AddExtra(D.AlphaMap.Image.Path);

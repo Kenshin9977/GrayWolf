@@ -6,6 +6,7 @@
 // and their proof: graywolf-tools docs/games/T5/maps-and-bo3-port.md, "Primary lights".
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace T5PrimaryLights
@@ -60,6 +61,11 @@ namespace T5PrimaryLights
     // diffuse x Reach x the visibility (Vis: VisW x VisH RGBA floats, green, averaged over the
     // texel); the sun's
     // where Shadow (may be null) blocks it: 0; uncovered texels take their covered neighbours' mean (two rings). Lit: texels lit.
+    // A light's colour at a place P of normal N, before the visibility: false for none
+    using Shade = std::function<bool(uint32_t Light, const float P[3], const float N[3], float Out[3])>;
+    // The same page of any lights (Shade; Vis's green the visibility)
+    std::vector<float> BakeWith(const Shade& Of, const std::vector<Triangle>& Tris, uint32_t Width, uint32_t Height,
+                                const std::vector<float>& Vis, uint32_t VisW, uint32_t VisH, size_t& Lit);
     std::vector<float> Bake(const std::vector<Light>& Lights, const std::vector<Triangle>& Tris, uint32_t Width, uint32_t Height,
                             const std::vector<float>& Vis, uint32_t VisW, uint32_t VisH, const SunShadow* Shadow, size_t& Lit);
 }

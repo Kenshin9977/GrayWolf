@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # .githooks/pre-commit - fast, staged-files-only static analysis, blocking on real errors only.
 #
+# The embedded Blender import scripts are checked against tools/mapimport when one is staged
+# (blocking, under a second).
+#
 # Scope is deliberately narrow so this stays commit-speed, not a substitute for the full opt-in
 # sweeps (tools/run_cppcheck.sh, tools/run_analyze.sh, tools/run_clang_tidy.py):
 #   - Only the C/C++ files actually staged in THIS commit are scanned (not the whole tree).
@@ -29,6 +32,20 @@ set -uo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
+
+# ---- the Blender import scripts: blocking when a generated .cpp does not match tools/mapimport ----
+# Only when one of them is staged, and on the staged contents, not the work tree's.
+if ! git diff --cached --quiet -- tools/mapimport \
+    src/GrayWolf/GrayWolf/MapImportScript.cpp src/GrayWolf/GrayWolf/ModelImportScript.cpp; then
+    if command -v python >/dev/null 2>&1; then
+        if ! python tools/mapimport/embed.py --check --staged; then
+            echo "pre-commit: blocked, the embedded import scripts are stale (above)."
+            exit 1
+        fi
+    else
+        echo "pre-commit: python not found - the embedded import scripts are not checked."
+    fi
+fi
 
 # Staged, non-deleted files under the two real source trees.
 mapfile -t STAGED < <(git diff --cached --name-only --diff-filter=ACMR -- \

@@ -13,8 +13,19 @@
 
 namespace TreyarchLook
 {
+    // a script's text without its /* */ and // comments
+    std::string Uncommented(const std::string& Text);
+    // RawFile (0xc: name -1, len 4, buffer -1 at 8) streamed with the name after it, then len bytes of
+    // text, in a whole zone's bytes ("" when absent; a compressed one is given as it is)
+    std::string StreamedRawfile(const uint8_t* Zone, size_t Size, const std::string& Want);
     // the fog and the vision set's name an art script sets ("" when it names none)
     bool ParseArtScript(const std::string& Text, Maps::Fog& Fog, std::string& VisionName);
+    // the vision set that stands once a zombies client script (clientscripts/<map>.csc) has run: of those
+    // it applies (zombie_vision_set_apply(name, priority)) and never removes, the one of the highest
+    // priority, in lower case; "" when it applies none
+    std::string StandingVision(const std::string& ClientScript);
+    // the fog a client script sets outside any condition (an if's else counts: zombie_coast's blizzard over)
+    bool StandingFog(const std::string& ClientScript, Maps::Fog& Fog);
     // the renderer dvars an art script's main() sets that the level's light reads
     struct Tweaks
     {

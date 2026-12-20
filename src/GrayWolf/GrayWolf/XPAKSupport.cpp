@@ -260,7 +260,7 @@ std::unique_ptr<XImageDDS> XPAKSupport::ReadImageFile(const CoDImage_t* Image)
 
     uint32_t ResultSize = 0;
     // AssetPointer = image key
-    auto ImageData = CoDAssets::GamePackageCache->ExtractPackageObject(Image->AssetPointer, Image->AssetSize, ResultSize);
+    auto ImageData = CoDAssets::ReadPackages(Image->AssetPointer, ResultSize, (int32_t)Image->AssetSize);
 
     if (ImageData != nullptr)
     {

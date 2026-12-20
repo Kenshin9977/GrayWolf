@@ -31,24 +31,77 @@ namespace
         return ExportNaming::Lower(fs::path(Zone).stem().string());
     }
 
-    // A line per material: its name, then (usage, hash in hex, image) triples, tab separated
-    bool ReadBook(const fs::path& File, MaterialBook& Out)
+    using ConstantBlock = std::vector<uint8_t>;
+
+    // A book's constant blocks, each written once: most materials share theirs
+    struct WrittenBlocks
+    {
+        std::map<ConstantBlock, size_t> At;
+
+        // a material's blocks on one field, a block per technique, ',' after each: in hex, or "=K" for the book's Kth written one
+        std::string Text(const std::vector<ConstantBlock>& Blocks)
+        {
+            std::string Out;
+            for (const ConstantBlock& B : Blocks)
+            {
+                if (!B.empty())
+                {
+                    const auto [It, New] = At.try_emplace(B, At.size());
+                    if (!New) Out += "=" + std::to_string(It->second);
+                    else
+                        for (const uint8_t V : B) Out += std::format("{:02x}", V);
+                }
+                Out += ',';
+            }
+            return Out;
+        }
+    };
+
+    // The same field read back; Read: the book's blocks written so far
+    std::vector<ConstantBlock> ConstantsOf(const std::string& Text, std::vector<ConstantBlock>& Read)
+    {
+        std::vector<ConstantBlock> Out;
+        std::istringstream Blocks(Text);
+        for (std::string B; std::getline(Blocks, B, ',');)
+        {
+            ConstantBlock Block;
+            if (!B.empty() && B[0] == '=')
+            {
+                if (const size_t Same = std::stoul(B.substr(1)); Same < Read.size()) Block = Read[Same];
+            }
+            else if (!B.empty())
+            {
+                for (size_t K = 0; K + 1 < B.size(); K += 2) Block.push_back((uint8_t)std::stoul(B.substr(K, 2), nullptr, 16));
+                Read.push_back(Block);
+            }
+            Out.push_back(std::move(Block));
+        }
+        return Out;
+    }
+
+    // A line per material: its name, 1 when it is never drawn (else 0), with Shading its technique set and constants, then
+    // (usage, hash in hex, image) triples, tab separated
+    bool ReadBook(const fs::path& File, bool Shading, MaterialBook& Out)
     {
         std::ifstream In(File);
         if (!In) return false;
+        std::vector<ConstantBlock> Blocks;
         for (std::string Line; std::getline(In, Line);)
         {
             std::istringstream Fields(Line);
             std::string Name, Usage, Hash, Image;
             if (!std::getline(Fields, Name, '\t') || Name.empty()) continue;
-            auto& Images = Out[Name];
+            BookedMaterial& M = Out[Name];
+            std::string Flag, Constants;
+            M.NoDraw = std::getline(Fields, Flag, '\t') && Flag == "1";
+            if (Shading && std::getline(Fields, M.Techset, '\t') && std::getline(Fields, Constants, '\t')) M.Constants = ConstantsOf(Constants, Blocks);
             while (std::getline(Fields, Usage, '\t') && std::getline(Fields, Hash, '\t') && std::getline(Fields, Image, '\t'))
-                Images.push_back({ (uint8_t)std::stoul(Usage), (uint32_t)std::stoul(Hash, nullptr, 16), Image });
+                M.Images.push_back({ (uint8_t)std::stoul(Usage), (uint32_t)std::stoul(Hash, nullptr, 16), Image });
         }
         return true;
     }
 
-    void WriteBook(const fs::path& File, const MaterialBook& Book)
+    void WriteBook(const fs::path& File, bool Shading, const MaterialBook& Book)
     {
         std::error_code Ec;
         fs::create_directories(File.parent_path(), Ec);
@@ -57,10 +110,12 @@ namespace
         {
             std::ofstream O(Aside, std::ios::binary);
             if (!O) return;
-            for (const auto& [Name, Images] : Book)
+            WrittenBlocks Blocks;
+            for (const auto& [Name, M] : Book)
             {
-                O << Name;
-                for (const auto& I : Images) O << '\t' << (unsigned)I.Usage << '\t' << std::format("{:x}", I.Hash) << '\t' << I.Image;
+                O << Name << '\t' << (M.NoDraw ? 1 : 0);
+                if (Shading) O << '\t' << M.Techset << '\t' << Blocks.Text(M.Constants);
+                for (const auto& I : M.Images) O << '\t' << (unsigned)I.Usage << '\t' << std::format("{:x}", I.Hash) << '\t' << I.Image;
                 O << '\n';
             }
         }
@@ -79,6 +134,7 @@ struct MaterialLookup::State
     std::function<void(size_t, size_t)> Indexing;
     std::mutex Lock;
     bool IndexTried = false;
+    bool Shading = false;   // the game's books hold the materials' shading (IDiskZone::BooksShading)
     std::unique_ptr<ZoneIndex> Index;
     std::map<size_t, MaterialBook> Books;   // by the index's zone number, read or tried once
     State(const IDiskGame& G, const ExportOptions& O, std::string I, const std::string& K, Totals& T, std::function<void(size_t, size_t)> P)
@@ -88,7 +144,7 @@ struct MaterialLookup::State
     {
         std::error_code Ec;
         const auto Time = fs::last_write_time(Index->File, Ec).time_since_epoch().count();
-        const uint64_t Key = ExportNaming::Fnv1a(std::format("{}|{}|{}|{}|{}", Index->File, (long long)Time, ReaderKey, Index->Zones()[Z],
+        const uint64_t Key = ExportNaming::Fnv1a(std::format("{}|{}|{}|{}|{}|{}", Shading ? 4 : 2, Index->File, (long long)Time, ReaderKey, Index->Zones()[Z],
                                                              (unsigned long long)Index->Footprint(Z)));
         const fs::path Root = !Options.Cache.empty() ? fs::path(Options.Cache) / "material_books" : fs::temp_directory_path() / "greyhound_material_books";
         return Root / Game.Id() / std::format("{}_{:016x}.tsv", ExportNaming::SafeFileName(Stem(Index->Zones()[Z])), Key);
@@ -100,7 +156,7 @@ struct MaterialLookup::State
         if (const auto It = Books.find(Z); It != Books.end()) return It->second;
         MaterialBook& Out = Books[Z];
         const fs::path File = BookFile(Z);
-        if (ReadBook(File, Out))
+        if (ReadBook(File, Shading, Out))
         {
             T.Counters["material_books_read"]++;
             return Out;
@@ -119,7 +175,7 @@ struct MaterialLookup::State
         if (!Zone || !Zone->MaterialImages(Out)) return Out;
         Zone.reset();
         T.Counters["material_books_made"]++;
-        WriteBook(File, Out);
+        WriteBook(File, Shading, Out);
         return Out;
     }
 };
@@ -135,6 +191,7 @@ void MaterialLookup::operator()(IDiskZone& Asking, const std::set<std::string>& 
     State& St = *S;
     std::lock_guard<std::mutex> Guard(St.Lock);
     if (Names.empty() || St.Install.empty()) return;
+    St.Shading = Asking.BooksShading();
     // the asking zone set aside while the index or another zone opens: one session at a time
     bool Parked = false;
     const auto Park = [&] {
@@ -178,7 +235,7 @@ void MaterialLookup::operator()(IDiskZone& Asking, const std::set<std::string>& 
                     ++It;
                     continue;
                 }
-                if (const auto B = Book.find(It->first); B != Book.end() && !B->second.empty())
+                if (const auto B = Book.find(It->first); B != Book.end() && (B->second.NoDraw || !B->second.Images.empty()))
                 {
                     Out[It->first] = B->second;
                     It = Candidates.erase(It);

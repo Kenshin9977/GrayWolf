@@ -114,8 +114,13 @@ thread_local GameReaders::ImagesElsewhereFn GameAdvancedWarfare::ImagesElsewhere
 const XMaterial_t GameAdvancedWarfare::ReadXMaterial(uint64_t MaterialPointer)
 {
     // Image name pointer: end of image - 8
-    return GameReaders::ReadNamedMaterial<AWXMaterial, AWXMaterialImage>(MaterialPointer, sizeof(AWGfxImage) - 8, ImagesElsewhere,
-                                                                         GameReaders::SemanticUsage);
+    XMaterial_t Result = GameReaders::ReadNamedMaterial<AWXMaterial, AWXMaterialImage>(MaterialPointer, sizeof(AWGfxImage) - 8, ImagesElsewhere,
+                                                                                       GameReaders::SemanticUsage);
+    // its technique set's name (",<name>": another zone defines the set)
+    if (const auto Techset = CoDAssets::GameInstance->Read<AWXMaterial>(MaterialPointer).TechsetPtr)
+        Result.TechsetName = CoDAssets::GameInstance->ReadNullTerminatedString(CoDAssets::GameInstance->Read<uint64_t>(Techset));
+    if (!Result.TechsetName.empty() && Result.TechsetName[0] == ',') Result.TechsetName.erase(0, 1);
+    return Result;
 }
 
 std::unique_ptr<XImageDDS> GameAdvancedWarfare::TranslateImage(std::unique_ptr<uint8_t[]> Data, uint32_t Size, uint8_t Format, uint8_t MapType,

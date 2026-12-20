@@ -34,18 +34,41 @@ RemasteredZone::RemasteredZone(const Title& Game, const std::string& Path, std::
     using namespace DiskGame;
     Exports(Kind::Image, [this](const Context& C, Totals& T) { ExportImages(C, T); });
     Exports(Kind::Sound, [this](const Context& C, Totals& T) { ExportSounds(C, T); });
-    Exports(Kind::Map, [this](const Context& C, Totals& T) { ExportMap(C, T); });
+    Exports(Kind::Map, [this](const Context& C, Totals& T) {
+        LoadMeshes([](int64_t) { return true; });
+        ExportMap(C, T);
+    });
     ExportsScriptFiles(G.ScriptVm);
     ExportsIwRawfiles();
     ExportsIwStringTables();
     ExportsIwWeapons(*G.Weapons);
     ExportsIwEffects(*G.Effects, G.ReadMaterial, G.TechsetAt);
-    if (G.CompositeCount >= 0)
-        if (const Exporter* Models = ExporterOf(Kind::Model))
-            Exports(Kind::Model, [this, Base = *Models](const Context& C, Totals& T) {
-                Base(C, T);
-                ExportComposites(C, T);
+    if (const Exporter* Models = ExporterOf(Kind::Model))
+        Exports(Kind::Model, [this, Base = *Models](const Context& C, Totals& T) {
+            // (asked as ExportLive asks, in its order: --limit counts the names)
+            LoadMeshes([&](int64_t Pos) {
+                const std::string Model = AssetName(Kind::Model, Pos);
+                const bool Named = Unwritable(Kind::Model, Pos) == nullptr && IsReference(Kind::Model, Model, Pos);
+                return C.Wants(Kind::Model, Named ? Referenced(Kind::Model, Model) : Model);
             });
+            Base(C, T);
+            if (G.CompositeCount >= 0) ExportComposites(C, T);
+        });
+}
+
+void RemasteredZone::LoadMeshes(const std::function<bool(int64_t Model)>& Wanted)
+{
+    if (!G.MeshesElsewhere) return;
+    std::unordered_set<int64_t> Models;
+    for (const auto& I : Walk().Instances)
+    {
+        if (!OwnerIs(I, "xmodel") || !Wanted(I.Pos)) continue;
+        Models.insert(I.Pos);
+        if (!IsComposite(I.Pos)) continue;
+        const int64_t List = Off(PointerAt(I.Pos + G.CompositeList));
+        for (int64_t N = 0; List >= 0 && N < At<uint8_t>(Zone(), I.Pos + G.CompositeCount); N++) Models.insert(Off(PointerAt(List + N * 8)));
+    }
+    LoadMeshesBeside(G.Lods, [&](int64_t Pos) { return Models.count(Pos) != 0; });
 }
 
 void RemasteredZone::ExportComposites(const DiskGame::Context& C, DiskGame::Totals& T)
@@ -201,14 +224,15 @@ void RemasteredZone::Served(bool On)
     DetailsServed.reset();
     ImagesServed.reset();
     if (!On) return;
+    MeshZones.Serve();
     ImagesServed.emplace(G.ImagesElsewhere(), [this](const std::string& Header, std::vector<std::pair<uint32_t, std::string>>& Out) {
         return Books.Find(!Header.empty() && Header[0] == ',' ? Header.substr(1) : Header, Out);
     });
     if (G.DetailsElsewhere)
-        DetailsServed.emplace(G.DetailsElsewhere(), [this](const std::string& Name, std::string& Techset, int& SortKey) {
+        DetailsServed.emplace(G.DetailsElsewhere(), [this](const std::string& Name, std::string& Techset, int& SortKey, uint8_t& State) {
             IWMaterialBooks::Extra E;
             if (!Books.Details(Name, E)) return false;
-            Techset = E.Techset, SortKey = E.SortKey;
+            Techset = E.Techset, SortKey = E.SortKey, State = E.State;
             return true;
         });
 }
@@ -270,8 +294,5 @@ void RemasteredZone::ExportSounds(const DiskGame::Context& C, DiskGame::Totals& 
 
 bool RemasteredZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
 {
-    if (!ReadLevel(Scene, Models, G.Level, G.ReadMaterial)) return false;
-    // the sun primary light: the import script's sun lamp
-    Maps::SunFromLights(Scene);
-    return true;
+    return ReadLevel(Scene, Models, G.Level, G.ReadMaterial);
 }

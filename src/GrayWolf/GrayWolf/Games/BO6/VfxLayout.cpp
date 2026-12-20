@@ -29,6 +29,7 @@ namespace
         std::vector<Field> Fields;
         AssetKind Assets = AssetKind::None;
         int64_t AssetList = -1;
+        int64_t AssetAt = -1; // one asset in the data itself
     };
 
     // every module of Black Ops 6 and 7 by name (Black Ops 6's sizes)
@@ -71,11 +72,16 @@ namespace
             { "InitLightOmni", { 0x70, { { "lightFlags", 4, T::Hex32 }, { "lightSettings", 0x18, T::F32, 18 } }, AssetKind::LightDef, 8 } },
             { "InitLightSpot", { 0x80, { { "lightFlags", 4, T::Hex32 }, { "fovOuter", 0x18, T::F32 }, { "fovInner", 0x1c, T::F32 },
                                          { "lightSettings", 0x20, T::F32, 20 } }, AssetKind::LightDef, 8 } },
-            // Black Ops 7's one light: a pointer at 0x28 to a 64-byte block (the tables) the zone image does
-            // not hold, its settings from 0x3c (0.7071, 0.8526 at 0x50, 0x54 on 23 of 24: cosines, pi/4's
-            // the others' default outer angle), flags at 0x5c (0x800), 0xffffffff at 0x74 on all 24, flag words from 0xa4
-            { "InitVfxLight", { 0xb0, { { "lightSettings", 0x3c, T::F32, 8 }, { "lightFlags", 0x5c, T::Hex32 }, { "lightSettings2", 0x60, T::F32, 5 },
-                                       { "lightWord", 0x74, T::Hex32 }, { "lightSettings3", 0x78, T::F32, 11 }, { "lightWords", 0xa4, T::Hex32, 3 } } } },
+            // Black Ops 7's one light: a light record at 0x10 (table f38a8480), the references of the map
+            // light's (f3855870) first: 0x10, a 64-byte block 0x18 and a material 0x20 (null on 256 of 256), the
+            // light definition 0x28, its name's hash (252 of 256; the lightdef asset's own reader f3854fb0). The
+            // cosines of the cone's half angles, outer 0x50 and inner 0x54 (the inner the greater on all 256,
+            // 0.7071 and 0.8526 on 241); flags at 0x5c (0x800), 0xffffffff at 0x74, flag words from 0xa4. The
+            // other settings not named
+            { "InitVfxLight", { 0xb0, { { "lightSettings", 0x3c, T::F32, 5 }, { "cosHalfFovOuter", 0x50, T::F32 }, { "cosHalfFovInner", 0x54, T::F32 },
+                                       { "lightSetting58", 0x58, T::F32 }, { "lightFlags", 0x5c, T::Hex32 }, { "lightSettings2", 0x60, T::F32, 5 },
+                                       { "lightWord", 0x74, T::Hex32 }, { "lightSettings3", 0x78, T::F32, 11 }, { "lightWords", 0xa4, T::Hex32, 3 } },
+                                AssetKind::LightDef, -1, 0x28 } },
             { "InitMaterial", { 0x110, {}, AssetKind::Material, 0x10 } },
             { "InitMayhem", { 0x30, { Curves(8, 2) } } },
             // IW7's two modes (0 none, 1 standard, 2 random), MWIII's offsets (1 552 modules on mp_t10_sm_eclipse: 0..2 each)
@@ -209,6 +215,7 @@ Vfx::Layout BlackOpsVfxLayout(const char* Game, const std::vector<const char*>& 
         M.Fields = It->second.Fields;
         M.Assets = It->second.Assets;
         M.AssetList = It->second.AssetList;
+        M.AssetAt = It->second.AssetAt;
         L.Modules.push_back(std::move(M));
     }
     return L;

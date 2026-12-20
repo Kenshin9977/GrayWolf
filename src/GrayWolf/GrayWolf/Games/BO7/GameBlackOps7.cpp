@@ -283,6 +283,7 @@ const XMaterial_t GameBlackOps7::ReadXMaterial(uint64_t MaterialPointer, const B
     XMaterial_t Result(ImageIndexCount);
     Result.MaterialName = HashName("xmaterial", Read<uint64_t>(M));
     Result.SortKey = Read<uint8_t>(M + L.SortKey);   // Games/IW/IwMaterialAlpha.h
+    if (L.SurfaceFlags >= 0) Result.NoDraw = GameReaders::NoDrawFlags(Read<uint32_t>(M + L.SurfaceFlags));
     if (TechsetPtr != 0 && Mapped(TechsetPtr))
         Result.TechsetName = HashName("xtechset", Read<uint64_t>(TechsetPtr));
     for (uint32_t K = 0; K < ImageIndexCount && ImageIndexPtr != 0 && ImageTablePtr != 0; K++)

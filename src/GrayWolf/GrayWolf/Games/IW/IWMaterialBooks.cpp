@@ -65,6 +65,17 @@ namespace IWMaterialBooks
                     const uint8_t Count = ExportNaming::At<uint8_t>(Z, I.Pos + L.ImageCount);
                     const uint8_t Pointers = Indexed ? ExportNaming::At<uint8_t>(Z, I.Pos + L.TableCount) : 0;
                     std::string Name = Hex(I.Pos);
+                    // one without images (a decal drawn by its volume) is kept for its atlas alone; a
+                    // name-only header has none
+                    if (Count == 0 && L.WithAtlas() && !Out.count(Name))
+                        if (const uint8_t Rows = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasRows), Cols = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasCols); Rows > 0 && Cols > 0)
+                        {
+                            Extra E;
+                            E.Rows = Rows, E.Cols = Cols;
+                            More.emplace(Name, std::move(E));
+                            Out.emplace(std::move(Name), ImageList());
+                            continue;
+                        }
                     if (Count == 0 || (Indexed && Slots < 0) || Table < 0 || Out.count(Name)) continue;
                     ImageList Images;
                     for (int64_t K = 0; K < Count; K++)
@@ -94,7 +105,8 @@ namespace IWMaterialBooks
                     {
                         Extra E;
                         if (const int64_t T = L.Techset >= 0 ? Ptr(I.Pos + L.Techset) : -1; T >= 0) E.Techset = Hex(T);
-                        E.SortKey = ExportNaming::At<uint8_t>(Z, I.Pos + L.SortKey);
+                        if (L.SortKey >= 0) E.SortKey = ExportNaming::At<uint8_t>(Z, I.Pos + L.SortKey);
+                        if (L.WithAtlas()) E.Rows = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasRows), E.Cols = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasCols);
                         More.emplace(Name, std::move(E));
                     }
                     Out.emplace(std::move(Name), std::move(Images));
@@ -125,6 +137,9 @@ namespace IWMaterialBooks
                     E.Rows = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasRows), E.Cols = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasCols);
                     if (const int64_t T = L.Techset >= 0 ? Ptr(I.Pos + L.Techset) : -1; T >= 0) E.Techset = Unprefixed(Str(T));
                     if (L.SortKey >= 0) E.SortKey = ExportNaming::At<uint8_t>(Z, I.Pos + L.SortKey);
+                    if (const int64_t T = L.State ? Ptr(I.Pos + L.States) : -1; T >= 0)
+                        E.State = L.State(ExportNaming::At<std::array<uint8_t, 0x148>>(Z, I.Pos),
+                                          [&](int K) { return ExportNaming::At<uint32_t>(Z, T + K * L.StateSize + L.StateWord); });
                     More.emplace(Name, std::move(E));
                 }
                 Out.emplace(std::move(Name), std::move(Images));
@@ -215,7 +230,8 @@ namespace IWMaterialBooks
                 {
                     Put(&E->second.Rows, 1);
                     Put(&E->second.Cols, 1);
-                    const int32_t SortKey = E->second.SortKey;
+                    // a sort key is a byte: the state, when there is one, is kept above it
+                    const int32_t SortKey = E->second.SortKey < 0 ? -1 : E->second.SortKey | E->second.State << 8;
                     Put(&SortKey, 4);
                     Text(E->second.Techset);
                 }
@@ -286,7 +302,7 @@ namespace IWMaterialBooks
             Extra E;
             int32_t SortKey = -1;
             if (!R.Take(E.Rows) || !R.Take(E.Cols) || !R.Take(SortKey) || !R.Text(&E.Techset)) return false;
-            E.SortKey = SortKey;
+            if (SortKey >= 0) E.SortKey = SortKey & 0xff, E.State = (uint8_t)(SortKey >> 8);
             Out = std::move(E);
             return true;
         }
@@ -365,7 +381,7 @@ namespace IWMaterialBooks
         const auto Time = fs::last_write_time(Ff, Ec).time_since_epoch().count();
         const std::string Stem = std::format("{}_{:x}_{:x}_{}{}", Ff.stem().string().c_str(), (unsigned long long)Size, (unsigned long long)Time,
                                              ProfileKey(*Loaded).c_str(),
-                                             L.Hashed ? (L.WithExtras() ? "_h3" : "_h2") : !L.WithExtras() ? "" : L.SortKey >= 0 ? "_x2" : "_x1");
+                                             L.Hashed ? (L.WithAtlas() ? "_h5" : L.WithExtras() ? "_h3" : "_h2") : !L.WithExtras() ? "" : L.State ? "_x3" : L.SortKey >= 0 ? "_x2" : "_x1");
         const fs::path File = fs::path(CacheDir) / (Stem + ".gwb");
         if (const auto It = Read.find(File.string()); It != Read.end()) return It->second;
         if (auto B = Book::Open(File)) return Read[File.string()] = B;
@@ -422,7 +438,8 @@ namespace IWMaterialBooks
     {
         Open();
         for (const auto& B : Books)
-            if (B->Images(Name, Out))
+            // (a hashed title's kept for its atlas alone: no images to give)
+            if (B->Images(Name, Out) && !(L.Hashed && L.WithAtlas() && Out.empty()))
             {
                 Booked.insert(Name);
                 return true;
@@ -437,7 +454,7 @@ namespace IWMaterialBooks
         if (!NotBooked.empty()) T.Counters[Unfilled] += NotBooked.size();
     }
 
-    void AddEffectDetails(std::string& Json, Lookup& Books)
+    void AddEffectDetails(std::string& Json, Lookup& Books, const std::function<std::string(const std::string&)>& KeyOf)
     {
         auto J = nlohmann::ordered_json::parse(Json, nullptr, false);
         if (J.is_discarded()) return;
@@ -447,10 +464,13 @@ namespace IWMaterialBooks
                 for (auto& E : V) Visit(E);
             if (!V.is_object()) return;
             Extra X;
-            if (const auto M = V.find("material"); M != V.end() && M->is_string() && Books.Details(M->get<std::string>(), X))
+            const auto M = V.find("material");
+            const std::string Name = M != V.end() && M->is_string() ? M->get<std::string>() : std::string();
+            const std::string Key = Name.empty() || !KeyOf ? Name : KeyOf(Name);
+            if (!Key.empty() && Books.Details(Key, X))
             {
                 if (!V.contains("atlas") && X.Rows > 0 && X.Cols > 0) V["atlas"] = { X.Rows, X.Cols };
-                if (V.value("techset", std::string()).empty() && !X.Techset.empty()) V["techset"] = X.Techset;
+                if (!KeyOf && V.value("techset", std::string()).empty() && !X.Techset.empty()) V["techset"] = X.Techset;
                 Changed = true;
             }
             for (auto& [K, E] : V.items()) Visit(E);

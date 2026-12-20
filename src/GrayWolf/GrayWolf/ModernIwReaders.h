@@ -50,9 +50,9 @@ namespace ModernIwReaders
         size_t HighestIndex = MipCount;
         for (size_t i = MipCount; i-- > 0 && ImageData == nullptr;)
         {
-            if (!CoDAssets::GamePackageCache->Exists(Mips.MipMaps[i].HashID)) continue;
+            if (!CoDAssets::InPackages(Mips.MipMaps[i].HashID)) continue;
             uint32_t PackageSize = 0;
-            ImageData = CoDAssets::GamePackageCache->ExtractPackageObject(Mips.MipMaps[i].HashID, Mips.GetImageSize(i), PackageSize);
+            ImageData = CoDAssets::ReadPackages(Mips.MipMaps[i].HashID, PackageSize, (int32_t)Mips.GetImageSize(i));
             ImageSize = PackageSize;
             HighestIndex = i;
         }

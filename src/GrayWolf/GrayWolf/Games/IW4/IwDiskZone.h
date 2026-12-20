@@ -76,6 +76,8 @@ namespace Iw64
         std::string IndexKey() const override { return ZonekitZone::IndexKey() + "|iw64 images 1+sounds2"; }
         // the level of a map zone (Games/IW4/IwMap.cpp): world, placements, entity models, lights, sky
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
+        // not the shadow casters (Iw4Family::ReadXMaterial: camera region none)
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
 
     private:
         static std::unique_ptr<XImageDDS> DiskImage(const XImage_t& Image);
@@ -126,6 +128,9 @@ namespace Iw64
                    std::string& Error) const override;
         bool ListZones(const std::string& Install, const DiskGame::ExportOptions& Options, std::vector<std::string>& Names,
                        std::string& Error) const override;
+        // zone/dlc/<zone>.ff (MW3's Face Off and DLC maps): the zone folder above, whose language
+        // folder holds the shared zones (common_mp, code_post_gfx_mp) with what a map names only
+        std::string InstallOfZone(const std::string& Zone) const override;
         std::unique_ptr<DiskGame::IDiskZone> Open(const std::string& Path, const DiskGame::ExportOptions& Options,
                                                   std::string& Error) const override;
         // its zones open on the index's workers: before its session a zone only decompresses its fast

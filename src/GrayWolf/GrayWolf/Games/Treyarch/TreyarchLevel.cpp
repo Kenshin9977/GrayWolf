@@ -3,6 +3,7 @@
 #include "Games/Treyarch/TreyarchLevel.h"
 
 #include "ExportNaming.h"
+#include "GameReaders.h"
 #include "HuskyMath.h"
 #include "MapLive.h"
 
@@ -95,7 +96,10 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
         const int64_t V = Vertices + (Packed ? (int64_t)Key : (int64_t)Key * Stride);
         if (V + Stride > (int64_t)Img.size()) return false;
         for (int K = 0; K < 3; K++) Out.Pos[K] = At<float>(Img, V + K * 4);
-        for (int K = 0; K < 4; K++) Out.Color[K] = Img[(size_t)(V + 16 + K)];
+        // Black Ops' is a D3DCOLOR (its exe's stream table), so a layered material's third layer, weighed by
+        // the shaders' v0.z, is the first byte; Black Ops II's is an R8G8B8A8 (its exe's: DXGI format 28)
+        if (Packed) std::memcpy(Out.Color, &Img[(size_t)(V + 16)], 4);
+        else Out.SetD3dColor(At<uint32_t>(Img, V + 16));
         if (!Packed)
         {
             Out.Uv[0] = At<float>(Img, V + 20), Out.Uv[1] = At<float>(Img, V + 24);
@@ -172,9 +176,9 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
             return N;
         };
     // the surfaces whose material the renderer never draws in the scene (no technique of the drawn
-    // types: Level32Layout::MaterialTechniques)
+    // types: Level32Layout::MaterialTechniques, or the nodraw flag: MaterialGameFlags)
     std::unordered_set<uint32_t> Undrawn;
-    if (L.MaterialTechniques >= 0 && W.Surfaces >= 0)
+    if ((L.MaterialTechniques >= 0 || L.MaterialGameFlags >= 0) && W.Surfaces >= 0)
     {
         std::map<uint32_t, bool> Drawn;
         for (uint32_t S = 0; S < W.SurfaceCount; S++)
@@ -184,9 +188,10 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
             if (It == Drawn.end())
             {
                 const int64_t M = Off(Address);
-                bool Any = M < 0;   // a material not in the zone: kept
+                bool Any = M < 0 || L.MaterialTechniques < 0;   // a material not in the zone: kept
                 for (int T = L.DrawnTechniqueFirst; !Any && T < L.DrawnTechniqueEnd; T++)
                     Any = M + L.MaterialTechniques + T < (int64_t)Img.size() && Img[(size_t)(M + L.MaterialTechniques + T)] != 0xff;
+                if (M >= 0 && L.MaterialGameFlags >= 0 && GameReaders::NoDrawGameFlags(At<uint32_t>(Img, M + L.MaterialGameFlags))) Any = false;
                 It = Drawn.emplace(Address, Any).first;
             }
             if (!It->second) Undrawn.insert(S);
@@ -287,10 +292,16 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
         }
     }
     AddMapEnts(Scene);
+    if (std::vector<Maps::Entity> Ents; L.PlaceBrushModels && !Scene.MapEnts.empty())
+    {
+        if (!Maps::ParseEntities(Scene.MapEnts, Ents)) Counter("map_ents_unparsed")++;
+        if (const auto Unplaced = Maps::PlaceBrushModels(Scene, Ents); !Unplaced.empty()) Counter("map_brushmodels_unplaced") += Unplaced.size();
+    }
     if (L.Clip.BrushSize) AddCollision(Scene, { "col_map_mp", "col_map_sp" }, L.Clip);
 
     // ---- the vehicles the entity string places (BO2's zm_transit bus): their models
     AddVehicleModels(Scene, Models);
+    if (L.PlaceDestructibles) AddDestructibles(Scene, Models);
 
     // ---- the sky: a model the world names (skyBoxModel) when the zone holds it, else its image
     const std::string SkyModel = L.SkyModel >= 0 ? StringAt(PointerAt(World + L.SkyModel)) : std::string();
@@ -313,4 +324,32 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
             }
         }
     return true;
+}
+
+std::map<std::string, uint32_t> TreyarchLevelZone::MaterialProbes(const Level32Layout& L) const
+{
+    std::map<std::string, uint32_t> Out;
+    const int64_t World = Root("gfx_map");
+    if (World < 0) return Out;
+    const auto& Z = Image();
+    const int64_t Surfaces = Off(PointerAt(World + L.Surfaces));
+    const uint32_t SurfaceCount = At<uint32_t>(Z, World + L.SurfaceCount);
+    std::map<std::string, std::map<uint8_t, size_t>> Used;   // triangles by probe, by material
+    std::map<int64_t, std::string> Names;
+    for (uint32_t S = 0; Surfaces >= 0 && S < SurfaceCount; S++)
+    {
+        const int64_t Sf = Surfaces + (int64_t)S * L.SurfaceSize, M = Off(PointerAt(Sf + L.SurfaceMaterial));
+        if (M < 0) continue;
+        auto It = Names.find(M);
+        if (It == Names.end())
+        {
+            std::string Name = AssetName(DiskGame::Kind::Material, M);
+            Name.erase(0, Name.find_last_of('/') + 1);
+            It = Names.emplace(M, std::move(Name)).first;
+        }
+        Used[It->second][At<uint8_t>(Z, Sf + 0x35)] += At<uint16_t>(Z, Sf + L.SurfaceTris);
+    }
+    for (const auto& [Name, Probes] : Used)
+        Out[Name] = std::max_element(Probes.begin(), Probes.end(), [](const auto& A, const auto& B) { return A.second < B.second; })->first;
+    return Out;
 }

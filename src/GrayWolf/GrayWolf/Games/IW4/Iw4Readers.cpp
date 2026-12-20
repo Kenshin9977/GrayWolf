@@ -1,5 +1,6 @@
 #include "stdafx.h"
 
+#include "Games/IW/StateBits.h"
 #include "Games/IW4/Iw4Readers.h"
 
 #include "CoDAssets.h"
@@ -122,6 +123,29 @@ namespace Iw4Family
         return Anim;
     }
 
+    namespace
+    {
+        // What a material's camera region and the state of its colour pass say. The region (u8): 0 lit
+        // opaque, 1 lit transparent, 2 emissive, 3 depth hack, 4 none: a material with no lit and no
+        // emissive technique, which only casts shadows or draws the 2D screen (shadowcaster,
+        // mtl_tree_shadow_caster, caulk_shadow; region 4 and no such technique go together in every
+        // one of ~2 700 materials of five zones, MW2 and MW3, both builds). The colour pass: the lit
+        // techniques from 9, else the emissive ones from 5 (IwState::Apply)
+        void ReadState(XMaterial_t& Material, uint64_t Pointer, uint64_t States, const Layout& L)
+        {
+            constexpr int64_t CameraRegion = 4, RegionNone = 4, Emissive = 5, Lit = 9;
+            const uint64_t Count = Pointer + L.MaterialTextureCount;
+            Material.NoDraw = Get<uint8_t>(Count + CameraRegion) == RegionNone;
+            const uint8_t StateCount = Get<uint8_t>(Count + 2);
+            const auto Entry = [&](int64_t Technique) { return Get<uint8_t>(Count - L.MaterialTechniques + Technique); };
+            uint8_t State = 0xff;
+            for (int64_t T = Lit; State == 0xff && T < L.MaterialTechniques; T++) State = Entry(T);
+            for (int64_t T = Emissive; State == 0xff && T < Lit; T++) State = Entry(T);
+            if (Material.NoDraw || States == 0 || State >= StateCount) return;
+            IwState::Apply(Material, Get<uint32_t>(States + State * 8ull));
+        }
+    }
+
     XMaterial_t ReadXMaterial(uint64_t MaterialPointer, const Layout& L)
     {
         const uint8_t Count = Get<uint8_t>(MaterialPointer + L.MaterialTextureCount);
@@ -163,6 +187,7 @@ namespace Iw4Family
         }
         // its constants (envMapParms...): the table after the texture table, the count after theirs
         if (Table) GameReaders::AddIwMaterialConstants(Result, Ptr(MaterialPointer + L.MaterialTextureTable + L.PointerSize, L), Get<uint8_t>(MaterialPointer + L.MaterialTextureCount + 1));
+        if (L.MaterialTechniques && !Header) ReadState(Result, MaterialPointer, Ptr(MaterialPointer + L.MaterialTextureTable + 2 * L.PointerSize, L), L);
         // a material another zone defines: its images by name, that zone's
         std::vector<std::pair<uint32_t, std::string>> Elsewhere;
         if (Header && L.MaterialImagesByName && L.MaterialImagesByName(RawName.substr(1), Elsewhere))

@@ -124,6 +124,29 @@ void IWZone::DefineStreamed(std::vector<std::pair<DiskGame::AssetId, int64_t>>& 
     for (const int64_t Pos : Also) Add(Pos);
 }
 
+std::unordered_set<uint32_t> IWZone::SkySurfaces(int64_t World, const SkyList& S, const Maps::WorldLayout& L)
+{
+    std::unordered_set<uint32_t> Out;
+    const auto& Img = Image();
+    const int64_t Skies = Off(PointerAt(World + S.Skies)), Sorted = Off(PointerAt(World + S.Sorted));
+    if (Skies < 0 || Sorted < 0 || L.Surfaces < 0) return Out;
+    for (int32_t K = 0, Count = At<int32_t>(Img, World + S.Count); K < Count; K++)
+    {
+        const int64_t Sky = Skies + K * S.Size, List = Off(PointerAt(Sky + S.Surfaces));
+        for (int32_t J = 0, N = At<int32_t>(Img, Sky); List >= 0 && J < N; J++)
+        {
+            // a place in the surfaces as the game sorts them by material, not a surface
+            const uint32_t Place = At<uint32_t>(Img, List + (int64_t)J * 4);
+            if (Place >= L.SurfaceCount) continue;
+            const int64_t Entry = Sorted + (int64_t)Place * S.SortedBytes;
+            const uint32_t Surface = S.SortedBytes == 2 ? At<uint16_t>(Img, Entry) : At<uint32_t>(Img, Entry);
+            if (Surface < L.SurfaceCount && Out.insert(Surface).second)
+                Counter("map_sky_triangles_skipped") += At<uint16_t>(Img, L.Surfaces + Surface * L.SurfaceSize + L.TriCount);
+        }
+    }
+    return Out;
+}
+
 bool IWZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models, const MapLayout& M,
                        const std::function<XMaterial_t(uint64_t)>& Material)
 {
@@ -241,14 +264,7 @@ bool IWZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, uint64_t>& M
             return 0xF0000000u;   // no zone: its vertices are not read
         };
     const auto MaterialOf = [&](uint64_t Address) { return Off(Address) < 0 ? std::string() : Maps::AddMaterial(Scene, Material(Address)); };
-    if (const size_t Bad = Maps::AddWorld(Scene, L, Fetch, MaterialOf)) Counter("map_triangles_unread") += Bad;
-
-    AddStaticModels(Scene, Models, Off(At<uint64_t>(Img, World + M.SModels)), At<uint32_t>(Img, World + M.SModelCount), M.SModelSize, M.SModelModel,
-                    M.SModelPlacement);
-    AddDynamicEntities(Scene, Models, M.Clip, M.DynCounts, M.DynLists, M.DynSize, M.DynDestroyed, M.DynPose);
-    AddPrimaryLights(Scene, M.Lights, M.Com);
-
-    // ---- the sky: the first sky's image, for the import script
+    // ---- the sky: the first sky's image, for the import script; the skies' surfaces are left out then
     if (At<int32_t>(Img, World + WorldSkyCount) > 0)
         if (const int64_t Sky = Off(At<uint64_t>(Img, World + WorldSkies)); Sky >= 0)
             if (const int64_t SkyImg = Off(At<uint64_t>(Img, Sky + SkyImage)); SkyImg >= 0)
@@ -256,6 +272,31 @@ bool IWZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, uint64_t>& M
                 Scene.Sky.Image = AssetName(DiskGame::Kind::Image, SkyImg + M.ImageNameAt);
                 Scene.Images[Scene.Sky.Image];
             }
+    std::unordered_set<uint32_t> Skip;
+    if (M.SortedSurfaces >= 0 && !Scene.Sky.Image.empty())
+    {
+        SkyList S;
+        S.Count = WorldSkyCount, S.Skies = WorldSkies, S.Sorted = M.SortedSurfaces;
+        Skip = SkySurfaces(World, S, L);
+    }
+    // and the surfaces of a material the game draws into shadow maps only (MaterialDrawn)
+    std::unordered_map<uint64_t, bool> Drawn;
+    for (uint32_t K = 0; Surfaces >= 0 && K < SurfaceCount; K++)
+    {
+        const uint64_t Address = At<uint64_t>(Img, Surfaces + (int64_t)K * L.SurfaceSize + L.Material);
+        const auto [It, New] = Drawn.try_emplace(Address, true);
+        if (New && Off(Address) >= 0) It->second = MaterialDrawn(Material(Address));
+        if (!It->second && Skip.insert(K).second)
+            Counter("map_shadow_triangles_skipped") += At<uint16_t>(Img, Surfaces + (int64_t)K * L.SurfaceSize + L.TriCount);
+    }
+    L.Skip = &Skip;
+    if (const size_t Bad = Maps::AddWorld(Scene, L, Fetch, MaterialOf)) Counter("map_triangles_unread") += Bad;
+
+    AddStaticModels(Scene, Models, Off(At<uint64_t>(Img, World + M.SModels)), At<uint32_t>(Img, World + M.SModelCount), M.SModelSize, M.SModelModel,
+                    M.SModelPlacement);
+    AddDynamicEntities(Scene, Models, M.Clip, M.DynCounts, M.DynLists, M.DynSize, M.DynDestroyed, M.DynPose);
+    AddPrimaryLights(Scene, M.Lights, M.Com);
+    Maps::SunFromLights(Scene);   // the sun primary light: the import script's sun lamp
 
     AddMapEnts(Scene);
     AddVehicleModels(Scene, Models);   // a vehicle kept as a script_model of its model
@@ -337,6 +378,7 @@ void IWZone::AddPrimaryLights(Maps::MapScene& Scene, const LightLayout& L, const
     if (Com < 0) return;
     const auto& Img = Image();
     FILE* Dbg = Maps::DebugFile();
+    Scene.LampUnit = L.Unit;
     const uint32_t Count = At<uint32_t>(Img, Com + L.Count);
     const int64_t Lights = Off(PointerAt(Com + L.Array));
     for (uint32_t K = 0; Lights >= 0 && K < Count; K++)
@@ -355,6 +397,7 @@ void IWZone::AddPrimaryLights(Maps::MapScene& Scene, const LightLayout& L, const
         Out.Radius = At<float>(Img, P + L.Radius);
         Out.CosHalfFovOuter = At<float>(Img, P + L.CosHalfFov);
         Out.CosHalfFovInner = At<float>(Img, P + L.CosHalfFov + 4);
+        if (L.Intensity >= 0) Out.Intensity = At<float>(Img, P + L.Intensity);
         if (L.Shadow >= 0) Out.Shadows = At<uint8_t>(Img, P + L.Shadow) != 0;
         if (L.Def >= 0) Out.Def = StringAt(PointerAt(P + L.Def));
         if (Dbg)

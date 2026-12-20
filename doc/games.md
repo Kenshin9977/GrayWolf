@@ -201,9 +201,9 @@ output folder, or "Open export log") is welcome.
 - **FX**: each effect's elements, timings and what they draw, as JSON. Cold War's give their timings, spawn
   shape, angles, rotation, gravity, collision box, atlas, velocity graph, sounds and their colour, size,
   rotation and scale over life (read from the graphs the game samples, written as Black Ops III's visual
-  samples: the preview plays them, and the velocity graphs the element turns on); the colour's channel
-  order and the light graphs' meaning (intensity, radius, fov) are assumed from Black Ops III, four
-  graphs are written by number. Cold War's effect names are hashes. Black Ops 4's effects are named
+  samples: the preview plays them, and the velocity graphs the element turns on), their emitted
+  effects' scale, wind, drag, attractor and angle samples (written, not played); two light graphs' meaning
+  (radius, fov) is assumed from Black Ops III, one unused graph is written by number. Cold War's effect names are hashes. Black Ops 4's effects are named
   where Black Ops III has an effect of the same name (its folders kept, `fire/fx_fire_...`), their
   sounds where the string index knows the alias; the others stay hashes (`fx_<hash>`, `sound_<hash>`),
   as do a few materials and models.
@@ -235,8 +235,8 @@ output folder, or "Open export log") is welcome.
   (graphs as curves). The preview plays attractors, ground collisions (bounce, impact kill),
   position graphs and spawning on a mesh (its model exported with `--type fx,image,model`). Its
   particle sims and vector fields are in its zones (90 sims in 37 zones, 3 fields) and are written
-  with their data (`particleSimDef`, `vectorFieldDef`) when the zone holds them, played as the older
-  games' (the sim's scale factor at its mean; holdLastFrame not applied); a field held elsewhere
+  with their data (`particleSimDef`, `vectorFieldDef`) when the zone holds them, played as this
+  game's code does (a sim's angles about x and y are written, not played); a field held elsewhere
   plays from its name. A vfx sprite's size is a half size, as in the older games (the same effects keep the same
   numbers).
   The Assets tab plays them in 3D (FX), textured when the images are exported with them

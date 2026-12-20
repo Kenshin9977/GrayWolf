@@ -52,8 +52,10 @@ size_t Bo3ExportZoneImages(const std::string& FastFilePath, const std::string& X
 // packages carry, the inline pixels after the name, or (ZoneStem given: the zone's file stem)
 // the object its own packages' index names. False when it is not one. The scan above
 // and the zonekit t7 walk (Games/T7/DiskGame.cpp, which knows where every image is) share it.
+// SharedName: its name when the record points back to a string read earlier (no name follows it).
 bool Bo3DescribeZoneImage(ByteView Zone, size_t Start, XPAKCache& Cache,
-                          Bo3ZoneImage& Image, const std::string& ZoneStem = std::string());
+                          Bo3ZoneImage& Image, const std::string& ZoneStem = std::string(),
+                          const std::string& SharedName = std::string());
 
 // The images one loaded package's index names, with their data in it (XPAKCache::NamedObjects):
 // a 2D interface image may be in no zone (Lua and string tables name it, its record is only the

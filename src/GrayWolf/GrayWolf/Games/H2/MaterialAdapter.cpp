@@ -44,6 +44,9 @@ namespace
     protected:
         void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
+            // its technique set's letter, as the older games' (the state bits of estate's material books:
+            // 1 797 r0 without an alpha test, 184 t0 with one, 589 b0 blended, no exception)
+            Materials::AlphaFromTechset(M.Techset, D);
             if (!D.Specular.Empty() && M.Techset.find("os0") != std::string::npos)
             {
                 const std::string Packed = D.Specular.Path;

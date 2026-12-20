@@ -22,11 +22,23 @@ namespace IW12
         float FrameRate = 0;
         Blend Mode = Blend::Opaque;
         bool NoDraw = false, Sky = false, TwoSided = false;
+        bool VertexAlpha = false;   // alphaGen vertex: the colour stage's opacity is the vertex's times the map's
+        bool VertexLit = false;     // a world surface without a lightmap, its colour stage times its vertices' colour (rgbGen vertex, nolightmap or no $lightmap stage)
+        bool OnOthers = false;      // polygonOffset: it lies on another surface
+        // a water (a stage with a waterMap): the cubes of its colour and of what it reflects (six images, as
+        // SkyBox's), drawn as lerp(colour, reflection, the reflection's alpha); WaterBlends: by the vertices' alpha
+        std::vector<std::string> WaterCubes;
+        bool WaterBlends = false;
+        std::string SkyBox;       // skyParms <box>: the sky's six images, <box>_rt, _lf, _bk, _ft, _up, _dn ("": none)
         // the technique-set word CoD2's materials use for the same blending ("replace", "alphatest",
-        // "blend", "add", "multiply"): one vocabulary for the adapter
+        // "blend", "add", "multiply"): one vocabulary for the adapter; "blend_vertex": VertexAlpha too
         const char* BlendWord() const;
     };
 
+    // Without a shader of its own, an image named "<type>@<name>" draws as shadertypes/world/<type>.stype
+    // (a level's) or shadertypes/model/<type>.stype (a skin's) says: a shader without a name, its
+    // $texturename the image (ColorMap keeps that word).
+    //
     // Every shader the scripts define, by lower-case name; the first definition wins, as in the
     // game. Scripts that do not parse are counted in Failed, their shaders up to the error kept.
     struct ShaderScripts

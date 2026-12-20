@@ -381,9 +381,11 @@ namespace
         M.VertexCount = 0x130, M.Vertices = 0x138, M.IndexCount = 0x160, M.Indices = 0x168;
         M.BrushCount = 0x5b0, M.Brushes = 0x5b8, M.BrushSize = 96, M.BrushFirstSurface = 84, M.BrushSurfaceCount = 88;
         M.SModelCount = 0x710, M.Surfaces = 0x710 + 0x290, M.SModels = 0x710 + 0x2a0, M.SModelSize = 0x50;
+        M.SortedSurfaces = 0x710 + 0x280;
         M.SurfaceTris = 14, M.SurfaceBaseIndex = 16;
         M.Clip = "col_map_mp", M.DynSize = 0x88;
         M.Lights.Size = 0x90, M.Lights.Color = 8, M.Lights.Dir = 20, M.Lights.Origin = 44, M.Lights.Radius = 80, M.Lights.CosHalfFov = 84, M.Lights.Shadow = 1;
+        M.Lights.Unit = Maps::CandelaAtOneInch;
         M.ImageNameAt = ImageNameAt;
         M.EntityKeys = S1Keys::EntityKeys;
         M.ClipBrushes = IWZone::AwClipBrushes(), M.Triggers = 0x18;   // MapEnts' MapTriggers at 0x18

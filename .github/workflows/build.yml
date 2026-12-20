@@ -157,6 +157,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # MapImportScript.cpp and ModelImportScript.cpp are generated: the same check as the pre-commit hook
+      - name: The embedded import scripts match tools/mapimport
+        run: python3 tools/mapimport/embed.py --check
+
       - name: Install cppcheck
         run: sudo apt-get update -q && sudo apt-get install -y -q cppcheck
 

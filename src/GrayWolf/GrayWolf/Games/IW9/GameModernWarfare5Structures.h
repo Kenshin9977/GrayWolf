@@ -1,23 +1,10 @@
 #pragma once
 #include <stdint.h>
 
+#include "Games/MWIII/MWIIIFamilyStructures.h"
+
 // Modern Warfare II (2022)'s layouts (cod22-cod.exe, the Steam build of 2026: the zonekit profile iw9's
 // tables give the same offsets and sizes). Restored from the live reader removed in 56f36e6e.
-
-#pragma pack(push, 1)
-struct MW5XModelLod
-{
-    uint64_t MeshPtr;
-    uint64_t SurfsPtr;
-
-    float LodDistance[3];
-
-    uint16_t NumSurfs;
-    uint16_t SurfacesIndex;
-
-    uint8_t Padding[40];
-};
-#pragma pack(pop)
 
 #pragma pack(push, 1)
 struct MW5XModel
@@ -84,30 +71,6 @@ struct MW5XModelSP
 #pragma pack(pop)
 
 #pragma pack(push, 1)
-struct MW5XModelMesh
-{
-    uint64_t Hash;
-    uint64_t SurfsPtr;
-    uint64_t LODStreamKey;
-    uint8_t Padding[0x8];
-
-    uint64_t MeshBufferPointer;
-    uint16_t NumSurfs;
-    uint8_t Padding2[38];
-
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
-struct MW5XModelMeshBufferInfo
-{
-    uint64_t BufferPtr; // 0 if the model is not loaded, otherwise a pointer, even if streamed
-    uint32_t BufferSize;
-    uint32_t Streamed;
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
 struct MW5XModelSurface
 {
     uint16_t StatusFlag;
@@ -159,71 +122,6 @@ struct MW5GfxImage
 };
 
 #pragma pack(push, 1)
-struct MW5GfxMip
-{
-    uint64_t HashID;
-    uint64_t Padding;
-    uint64_t PackedInfo;
-};
-#pragma pack(pop)
-
-template <size_t Size>
-struct MW5GfxMipArray
-{
-    MW5GfxMip MipMaps[Size];
-
-    size_t GetImageSize(size_t i)
-    {
-        if (i == 0)
-            return ((MipMaps[i].PackedInfo >> 30) & 0x1FFFFFFF);
-        else
-            return ((MipMaps[i].PackedInfo >> 30) & 0x1FFFFFFF) - ((MipMaps[i - 1].PackedInfo >> 30) & 0x1FFFFFFF);
-    }
-
-    size_t GetMipCount()
-    {
-        return Size;
-    }
-};
-
-#pragma pack(push, 1)
-struct MW5XAnimStreamInfo
-{
-    uint64_t StreamKey;
-    uint32_t Size;
-    uint32_t Padding;
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
-struct MW5XAnimNotetrack
-{
-    uint32_t Name;
-    float Time;
-    uint8_t Padding[24];
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
-struct MW5XAnimDataInfo
-{
-    int32_t DataByteOffset;
-    int32_t DataShortOffset;
-    int32_t DataIntOffset;
-    int32_t Padding4;
-    uint64_t OffsetPtr;
-    uint64_t OffsetPtr2;
-    uint32_t StreamIndex;
-    uint32_t OffsetCount;
-    uint64_t PackedInfoPtr;
-    uint32_t PackedInfoCount;
-    uint32_t PackedInfoCount2;
-    uint64_t Flags;
-    uint64_t StreamInfoPtr;
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
 struct MW5XAnim
 {
     uint64_t Hash;
@@ -264,16 +162,7 @@ struct MW5XAnim
 
     uint8_t Padding3[20];
 
-    MW5XAnimDataInfo DataInfo;
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
-struct MW5XAnimDeltaParts
-{
-    uint64_t DeltaTranslationsPtr;
-    uint64_t Delta2DRotationsPtr;
-    uint64_t Delta3DRotationsPtr;
+    MWIIIFamily::XAnimDataInfo DataInfo;
 };
 #pragma pack(pop)
 
@@ -281,12 +170,21 @@ struct MW5XAnimDeltaParts
 struct MW5XMaterial
 {
     uint64_t Hash;
-    uint8_t Padding[16];
-    uint8_t ImageCount;
-    uint8_t Padding2[15];
-    uint64_t TechsetPtr;
+    uint8_t Padding[4];
+    uint32_t SurfaceFlags;          // 0xc (GameReaders::NoDrawFlags)
+    uint8_t Padding1[8];
+    uint8_t ImageCount;             // 0x18
+    uint8_t ConstantCount;
+    uint8_t Padding2[14];
+    uint64_t TechsetPtr;            // 0x28
     uint64_t ImageTablePtr;
-    uint8_t Padding3[40];
+    uint64_t ConstantsPtr;          // 0x38: MW5XMaterialConstant records
+    uint8_t Padding3[32];
+};
+struct MW5XMaterialConstant
+{
+    uint32_t Semantic;
+    uint32_t Value[4];
 };
 #pragma pack(pop)
 
@@ -304,62 +202,11 @@ struct MW5XMaterialSP
 };
 #pragma pack(pop)
 
-#pragma pack(push, 1)
-struct MW5XMaterialImage
-{
-    uint32_t Type;
-    uint8_t Padding[4];
-    uint64_t ImagePtr;
-};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
-struct MW5SoundBank
-{
-    uint64_t Hash;
-    uint64_t NamePtr;
-    uint8_t Padding0[336];
-    uint64_t StreamKey;
-    uint8_t Padding1[12];
-    uint32_t SoundBankSize;
-    uint8_t Padding2[24];
-
-};
-#pragma pack(pop)
-
-extern uint32_t MW5DXGIFormats[52];
-
-#pragma pack(push, 1)
-struct MW5SndAsset
-{
-    uint64_t Name;
-    uint64_t Unk;
-    uint64_t StreamKeyEx;
-    uint64_t StreamKey;
-    uint32_t Size;
-    uint32_t Unk3;
-    uint64_t Unk4;
-    uint64_t Unk5;
-    uint32_t SeekTableSize;
-    uint32_t LoadedSize;
-    uint32_t FrameCount;
-    uint32_t FrameRate;
-    uint32_t Unk9;
-    uint8_t Unk10;
-    // 15 Opus (a 32-byte header, the seek table, the packets; Modern Warfare III numbers it 5)
-    uint8_t Format;
-    uint8_t Unk12;
-    uint8_t ChannelCount;
-    uint64_t Unk13;
-};
+// a sound's format: 15 Opus (a 32-byte header, the seek table, the packets; Modern Warfare III numbers it 5)
 constexpr uint8_t MW5SoundOpus = 15;
-#pragma pack(pop)
 
-static_assert(sizeof(MW5XModelLod) == 0x48, "MW5XModelLod is 0x48 bytes");
 static_assert(sizeof(MW5XModel) == 0x178, "MW5XModel reads 0x178 of the 0x180 bytes");
-static_assert(sizeof(MW5XModelMesh) == 0x50, "MW5XModelMesh (xmodelsurfs) is 0x50 bytes");
 static_assert(sizeof(MW5XModelSurface) == 0xd0, "MW5XModelSurface is 0xd0 bytes");
 static_assert(sizeof(MW5GfxImage) == 0x48, "MW5GfxImage is 0x48 bytes");
 static_assert(sizeof(MW5XAnim) == 0xd8, "MW5XAnim is 0xd8 bytes");
 static_assert(sizeof(MW5XMaterial) == 0x60, "MW5XMaterial is 0x60 bytes");
-static_assert(sizeof(MW5SndAsset) == 0x58, "MW5SndAsset is 0x58 bytes");

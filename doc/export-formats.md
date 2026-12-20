@@ -7,6 +7,10 @@
   its releases), or SEModel, glTF/GLB, OBJ, Maya `.ma`, XNALara, SMD, xmodel_export/xmodel_bin
   (`--model-format`). Each model gets a `<model>.materials.json` sidecar (textures per slot,
   shading settings); Cast files carry the same materials.
+- **Transparency and layers of Black Ops 4 and Cold War models** are read from the game's own shaders: the
+  sidecar says which materials are opaque, blended, added (glows) or darken what they lie on; a decal that
+  only changes the relief under it is drawn as nothing, or as the darkening it makes. Cold War's layered materials keep their layers, and
+  an animated screen shows its first picture.
 - **Models in Blender**: for the game's own shading, use the `<model>_import.py` written beside each
   Cast or glTF model (GrayWolf's *Open in Blender*, or Blender's Text Editor > Open > Run Script).
   It reads the `.materials.json`, where each value's channel and the game's curves are. Cast's own
@@ -40,14 +44,18 @@
   game stores it, DirectX); off, or in DDS (the game's own blocks, never patched), as stored, the
   sidecar giving the slopes' channels, scale and bias,
   which the preview, the Blender scripts and `--split-maps` decode the same way.
+- **Foliage of Call of Duty** (the first): its `skins/foliage_masked@*` and `skins/foliage_detail@*`
+  images show the plant where their alpha is low. Their alpha is written inverted, in every format,
+  DDS included, so that the plant is the opaque part, as in every other image.
   A gloss becomes a roughness through the game's own curve where it is known (Black Ops,
   BO2, BO3, BO4, Advanced Warfare, MWR, WWII, Infinite Warfare, MW2019 and the older IW games, read
-  off their shaders: CoD4 to CoD Online light a Phong lobe of power 2^(9.3775 g) + 7, read as a
+  off their shaders: CoD4 to CoD Online and Ghosts light a Phong lobe of power 2^(9.3775 g) + 7, read as a
   Blinn power four times it; Black Ops' specular alpha is a roughness, its gloss 1 − alpha);
-  MWIII and later store `1 - roughness` (their shaders: roughness = 1 - gloss). The specular map
+  MWIII and later store `1 - roughness` (their shaders: roughness = 1 - gloss); Cold War's `_g`
+  maps are the roughness itself. The specular map
   of MW2, MW3, CoD Online, Black Ops, BO2 and Ghosts is gamma 2.0 (their shaders square it); Black
   Ops' and BO2's is the reflectance itself (F0 = map²), the other pre-PBR games' a reflection
-  colour scaled to 0.2 (MW2, MW3 and CoD Online: by the material's envMapParms.x instead, up to 1,
+  colour scaled to 0.2 (MW2, MW3, CoD Online and Ghosts: by the material's envMapParms.x instead, up to 1,
   where the material holds one). MW2 Campaign Remastered's colour and specular maps are gamma 2.0
   too (F0 = specular²); its materials whose technique set holds `os0` pack the specular map, red
   the reflectance (F0 = red², grey), green the gloss, blue the occlusion: the sidecar names the

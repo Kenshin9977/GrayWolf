@@ -30,6 +30,7 @@ namespace GameReaders
 
     std::unique_ptr<XImageDDS> LoadIwdImage(const XImage_t& Image)
     {
+        if (CoDAssets::GamePackageCache == nullptr) return nullptr;
         uint32_t ResultSize = 0;
         auto ImageData = CoDAssets::GamePackageCache->ExtractPackageObject(CoDAssets::GamePackageCache->HashPackageID(Image.ImageName), ResultSize);
         if (ImageData == nullptr) return nullptr;

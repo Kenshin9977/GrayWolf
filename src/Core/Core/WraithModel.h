@@ -109,6 +109,10 @@ public:
     std::string SpecularMapName;
     // Linear rgb the diffuse map is multiplied by (a material colour constant; glTF's baseColorFactor)
     float ColorFactor[3] = { 1.0f, 1.0f, 1.0f };
+    // ColorFactor is the material's flat colour, without a diffuse map
+    bool FlatColor = false;
+    // drawn as nothing (a decal that only changes the normals under it)
+    bool Invisible = false;
 
     static const WraithMaterial DefaultMaterial;
 };
