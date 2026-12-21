@@ -71,8 +71,9 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   peak), writes a frame (`--frame-hdr10`: an HDR film's frame as the HDR10 MP4 gets it, `<base>.yuv` in
   yuv420p10le, and the decoder's planes, `<base>.src`), decodes it whole; `--play <s>` and
   `--seek-to <s,s,...>` run the preview's player and time it (frames shown, dropped, how late; each
-  seek). In the interface, **Load Game** lists a game's films under its **Films** tab, wherever the
-  game keeps them, and a click plays one from there, nothing extracted; a folder's loose videos are
+  seek). In the interface, **Load Game** lists a game's film files under **By asset** (kind video),
+  wherever the game keeps them, even before the install is indexed; a double-click plays one from
+  there, nothing extracted, and Export writes the ones picked as `video-export` does; a folder's loose videos are
   under Videos in the Library. Both play with their sound; Save original and Save MP4 write them (an
   HDR film's MP4: SDR or HDR10, a choice beside the button).
   Modern Warfare II, III and 4 and Black Ops 6 and 7 keep their films in their packages, named by their fast

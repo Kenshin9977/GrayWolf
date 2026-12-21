@@ -12,8 +12,8 @@
 #include "GameInstalls.h"
 #include "DiskGame.h"
 #include "DiskGameSizes.h"
-#include "ImGuiFilmList.h"
 #include "UiAsync.h"
+#include "VideoLibrary.h"
 
 struct ID3D11Device;
 
@@ -29,6 +29,18 @@ struct PreviewCamos
     // asked by the viewport, taken by the panel
     bool WantList = false, WantWear = false;
     std::string Wear;
+};
+
+// A film of the game's folder (a file, a Battle.net storage's or a zip's: Video::Library) to list in the
+// Library and play from where it is stored (nothing extracted): By asset's preview of one
+struct ShownFilm
+{
+    Video::Source Src;
+    std::string Path;     // where it is: the file, or <install or archive>\<its name inside>
+    std::string Name;     // its file name without the extension
+    std::string Format;   // its extension, no dot
+    uint64_t Size = 0;
+    bool Show = false;    // shown at once (else only listed)
 };
 
 // The shell's "Load Game" window: the game (a detected install or a folder, and the disk reader it
@@ -56,12 +68,17 @@ public:
     bool ConsumePreview(std::string& Dir, std::string& Name);
     // The previewed model's camos told to C, and what C asks for started
     void SyncCamos(PreviewCamos& C);
-    // The films clicked in the "Films" tab, read from where the game keeps them: the caller lists and shows them
-    bool ConsumeFilms(std::vector<FilmList::Film>& Out) { return Films.Consume(Out); }
+    // The film files previewed from By asset, read from where the game keeps them: the caller lists and shows them
+    bool ConsumeFilms(std::vector<ShownFilm>& Out)
+    {
+        Out.clear();
+        Out.swap(FilmsAsked);
+        return !Out.empty();
+    }
     const char* GameId() const { return Disk != nullptr ? Disk->Id() : ""; }
     // "Show in Assets": true once after the button, the caller brings its Assets window forward
     bool ConsumeShowAssets() { return ShowAssets.exchange(false); }
-    // ui-record's "loadgame" step (JSON): film (a film's name, opened from the "Films" tab), tab ("asset"/"zone"/"films"), query, zonefilter, focus (an asset's name), pick
+    // ui-record's "loadgame" step (JSON): film (a film's name: its By asset row focused and previewed; a file's name with or without its extension), tab ("asset"/"zone"), query, zonefilter, focus (an asset's name), pick
     // (names), zones (zone names ticked), preview (a name), export, index, options (the popup
     // opened), dismiss (each true), languages (the languages exported: "auto", "all", "auto,en"),
     // languages_open (true: their list dropped down, in the options popup)
@@ -113,7 +130,8 @@ private:
     void DrawLastRun();
     // The index and its rows for search: kept by ReadZoneCounts, under Mutex
     // (with what the zones only the game's CDN hold define, ZoneIndex::OnCdn)
-    void KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vector<DiskGame::CdnAsset> Cdn = {});
+    // and the film files of the game's folder (FolderFilmsOf, waited for), listed with or without an index
+    void KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vector<DiskGame::CdnAsset> Cdn, const std::string& Install);
     // The search's rows for the query and kinds now, rebuilt when either changes
     void Search();
     // Worker: one asset exported alone to the preview folder (PreviewWanted)
@@ -233,6 +251,18 @@ private:
     std::atomic<bool> DiskJustFinished{false};
     std::atomic<bool> ShowAssets{false};
 
+    // The film files of a game's folder (Video::Library: loose, a Battle.net storage's, zips'), listed
+    // once per folder on a thread of their own (about a second): By asset's video rows with or without
+    // an index. FolderFilmsOf starts the listing (Folder: under Mutex)
+    struct FolderFilms
+    {
+        std::string Install, Error;
+        Video::Library Lib;
+        std::atomic<bool> Done{ false };
+    };
+    std::shared_ptr<FolderFilms> Folder;
+    std::shared_ptr<FolderFilms> FolderFilmsOf(const std::string& Install);
+
     // By asset: the install index kept in memory, one row per asset (the first zone defining it)
     // with its name in lower case for the search, under Mutex
     struct AssetRows
@@ -244,24 +274,37 @@ private:
         // the assets of the zones only the game's CDN holds (ZoneIndex::OnCdn), after the index's
         static constexpr uint32_t OnCdn = 0xFFFFFFFFu;
         std::vector<DiskGame::CdnAsset> Cdn;
+        // and the film files of the game's folder (kind video, named as their Video::Entry), (InFolder,
+        // their index in Films->Lib.Entries()): the only rows when there is no index (Ix nullptr)
+        static constexpr uint32_t InFolder = 0xFFFFFFFEu;
+        std::shared_ptr<const FolderFilms> Films;
+        std::vector<DiskGame::AssetId> FilmIds;   // beside Films->Lib.Entries()
         const DiskGame::CdnAsset* CdnOf(uint32_t R) const { return Rows[R].first == OnCdn ? &Cdn[Rows[R].second] : nullptr; }
-        const DiskGame::AssetId& Id(const DiskGame::ZoneIndex& Ix, uint32_t R) const
+        const Video::Entry* FilmOf(uint32_t R) const { return Rows[R].first == InFolder ? &Films->Lib.Entries()[Rows[R].second] : nullptr; }
+        // Ix: the index the rows were made from (nullptr: film files only)
+        const DiskGame::AssetId& Id(const DiskGame::ZoneIndex* Ix, uint32_t R) const
         {
             const auto [Z, I] = Rows[R];
-            return Z == OnCdn ? Cdn[I].Id : Ix.Defined(Z)[I];
+            return Z == OnCdn ? Cdn[I].Id : Z == InFolder ? FilmIds[I] : Ix->Defined(Z)[I];
         }
-        // what the index keeps of its weight (a film's size and place), none for a CDN zone's asset
-        DiskGame::Weight WeightOf(const DiskGame::ZoneIndex& Ix, uint32_t R) const
+        // its name, its display name after it when the index has one
+        std::string Shown(const DiskGame::ZoneIndex* Ix, uint32_t R) const
+        {
+            return Rows[R].first == InFolder || Ix == nullptr ? Id(Ix, R).Name : Ix->Shown(Id(Ix, R));
+        }
+        // what the index keeps of its weight (a film's size and place), none for a CDN zone's asset or a file
+        DiskGame::Weight WeightOf(const DiskGame::ZoneIndex* Ix, uint32_t R) const
         {
             const auto [Z, I] = Rows[R];
-            if (Z == OnCdn) return {};
-            const auto& W = Ix.Weights(Z);
+            if (Z == OnCdn || Z == InFolder) return {};
+            const auto& W = Ix->Weights(Z);
             return I < W.size() ? W[I] : DiskGame::Weight();
         }
-        const std::string& Zone(const DiskGame::ZoneIndex& Ix, uint32_t R) const
+        const std::string& Zone(const DiskGame::ZoneIndex* Ix, uint32_t R) const
         {
+            static const std::string None;
             const auto [Z, I] = Rows[R];
-            return Z == OnCdn ? Cdn[I].Zone : Ix.Zones()[Z];
+            return Z == OnCdn ? Cdn[I].Zone : Z == InFolder ? None : Ix->Zones()[Z];
         }
     };
     std::shared_ptr<const DiskGame::ZoneIndex> DiskIndex;
@@ -292,7 +335,7 @@ private:
         bool Has(uint32_t R) const { return R < On.size() && On[R] != 0; }
         bool empty() const { return Count == 0; }
         size_t size() const { return Count; }
-        const DiskGame::AssetId& Asset(uint32_t R) const { return Rows->Id(*Ix, R); }
+        const DiskGame::AssetId& Asset(uint32_t R) const { return Rows->Id(Ix.get(), R); }
         void Set(uint32_t R, bool Pick);
         void Clear();
         // onto other rows (an index rebuilt): the same assets picked in them
@@ -302,17 +345,24 @@ private:
     RowPicks AssetPicks;
     int AssetFocus = -1;                         // the row shown in the side pane (index into Rows)
     bool ExportByAsset = true;                   // the tab shown: what the bar exports
-    int WantTab = -1;                            // a tab to select on the next frame (0 asset, 1 zone, 2 films)
-    bool OnFilms = false;                        // it is shown: no zone list to wait for
-    FilmList Films;                              // the "Films" tab, which the bar has nothing to do with
+    int WantTab = -1;                            // a tab to select on the next frame (0 asset, 1 zone)
+    // a film file's row previewed: listed in the shell's Library and played from where it is stored
+    void ShowFilm(const AssetRows& Rows, uint32_t R);
+    std::vector<ShownFilm> FilmsAsked;           // taken by ConsumeFilms
+    // ui-record's "film": its row focused and previewed once By asset's rows are in
+    std::string FilmWanted;
+    void OpenWantedFilm(const AssetRows* Rows, const DiskGame::ZoneIndex* Ix);
     int ZoneGroup = 0;                           // 0 all, 1 maps, 2 shared, 3 languages
     float BarHeight = 120.0f;                    // the export bar's height, last frame's
     bool OpenOptions = false;
     bool OpenLanguages = false;   // the Languages list dropped down at its next draw (ui-record)
     bool DrewIndicator = false;                  // a spinner or progress bar this frame (ShowedProgress)                    // "Formats & options" opened on the next frame (ui-record)
     std::string AssetPicksFor;                   // the zone list (DiskZonesFor) AssetPicks were made in
-    // what the asset tab's export runs with, snapshotted for the worker
+    // what the asset tab's export runs with, snapshotted for the worker: the index's assets, and the
+    // film files picked (their index in ExportFilmsOf->Lib.Entries()), written as stored (Library::Save)
     std::shared_ptr<const DiskGame::Selection> ExportOnly;
+    std::shared_ptr<const FolderFilms> ExportFilmsOf;
+    std::vector<uint32_t> ExportFilms;
     std::set<DiskGame::Kind> ExportKinds;
     // the preview: what to export, and the folder and file name handed to the shell once written
     DiskGame::AssetId PreviewWanted;

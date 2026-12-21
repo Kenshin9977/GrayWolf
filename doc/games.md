@@ -241,7 +241,12 @@ output folder, or "Open export log") is welcome.
   an NVIDIA graphics card (NVENC, driver 570 or newer: about 70 s for a 34 s 4K film on an RTX 3080) or
   an AMD one (AMF) when there is one, else on the processor with x265 (about 5 minutes for the same film). The game itself has no SDR copy of the other
   75: on a screen without HDR it tone-maps them while playing. The other games' films are loose files or in their storage:
-  [video-list, video-export](command-line.md#other-commands).
+  [video-list, video-export](command-line.md#other-commands). In the GUI, Load Game's **By asset** lists
+  both kinds under the **videos** chip: the film files of the game's folder (files, Battle.net storage,
+  archives, with their size and where they are kept), listed even before the install is indexed, and, once
+  it is, the films held in its zones with their tags and sizes. A double-click previews either (a file plays
+  from where it is stored, nothing extracted); Export writes the files picked as stored to `videos\`, and
+  as MP4 too with **Video files** on MP4, as `video-export` does.
 - **FX**: each effect's elements, timings and what they draw, as JSON. Cold War's give their timings, spawn
   shape, angles, rotation, gravity, collision box, atlas, velocity graph, sounds and their colour, size,
   rotation and scale over life (read from the graphs the game samples, written as Black Ops III's visual

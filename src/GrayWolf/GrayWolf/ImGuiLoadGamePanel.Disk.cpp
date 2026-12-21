@@ -332,6 +332,7 @@ void LoadGamePanel::DoListDiskZones()
     WraithX::InitializeAPI();
     const DiskGame::IDiskGame* Game = Disk;
     const std::string Install = GameBuf;
+    FolderFilmsOf(Install);   // the folder's film files listed meanwhile (KeepIndex waits for them)
     {
         std::lock_guard<std::mutex> Lk(Mutex);
         Status = "reading the zone list\xE2\x80\xA6";
@@ -449,7 +450,7 @@ void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGa
     // the asset tab searches it, and what the zones only the game's CDN hold define (as their names tell)
     std::vector<DiskGame::CdnAsset> Cdn;
     if (Counted) Cdn = Ix->OnCdn(Game, Options, Install);
-    KeepIndex(Counted ? std::move(Ix) : nullptr, std::move(Cdn));
+    KeepIndex(Counted ? std::move(Ix) : nullptr, std::move(Cdn), Install);
 }
 
 void LoadGamePanel::StartCatchUp(const DiskGame::IDiskGame& Game, const DiskGame::ExportOptions& Options, const std::string& Install)
@@ -602,6 +603,8 @@ void LoadGamePanel::DoDiskExport()
     const DiskGame::ExportOptions Options = DiskOptions(Game, Install);
     DiskGame::Context C;
     C.OutRoot = (fs::path(AbsoluteFolder(DiskOutBuf)) / Game.Id()).string();
+    // film files alone picked: no zone to read
+    const bool ReadsZones = !ExportOnly || !ExportOnly->empty();
     if (ExportOnly)
     {
         C.Only = ExportOnly;
@@ -628,7 +631,7 @@ void LoadGamePanel::DoDiskExport()
     std::vector<std::string> Zones;
     std::string Error;
     const auto Start = std::chrono::steady_clock::now();
-    const bool Resolved = Game.ResolveZones(Install, DiskZonesToExport, Options, Zones, Error);
+    const bool Resolved = !ReadsZones || Game.ResolveZones(Install, DiskZonesToExport, Options, Zones, Error);
     C.ResolveSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count();
     if (!Resolved)
     {
@@ -665,9 +668,37 @@ void LoadGamePanel::DoDiskExport()
         DiskEta.Observe(P);
         DiskEtaText = DiskEta.Text();
     };
-    const DiskGame::Totals T = DiskGame::Export(Game, Options, Zones, C, OnProgress, &DiskCancel);
-    // pulling dependencies may have built the install index: its counts
-    if (!DiskZoneCounted) ReadZoneCounts(Game, Options, Install);
+    DiskGame::Totals T;
+    if (ReadsZones)
+    {
+        T = DiskGame::Export(Game, Options, Zones, C, OnProgress, &DiskCancel);
+        // pulling dependencies may have built the install index: its counts
+        if (!DiskZoneCounted) ReadZoneCounts(Game, Options, Install);
+    }
+    // the film files picked, each as stored to <out>/<game>/videos/ (and an MP4 beside it with
+    // "Video files" on MP4), as video-export writes them
+    if (!ExportFilms.empty() && !T.Cancelled)
+    {
+        Video::Library::SaveOptions So;
+        So.Mp4 = DiskGame::VideoMp4.Of(Options.Settings) == "on";
+        So.With.Hdr10 = DiskGame::VideoHdr.Of(Options.Settings) == "hdr";
+        const fs::path Root = fs::path(C.OutRoot) / DiskGame::KindFolder(DiskGame::Kind::Video);
+        auto& Films = T.Kinds[DiskGame::Kind::Video];
+        for (size_t F = 0; F < ExportFilms.size(); F++)
+        {
+            if (DiskCancel.load()) { T.Cancelled = true; break; }
+            const Video::Entry& E = ExportFilmsOf->Lib.Entries()[ExportFilms[F]];
+            {
+                std::lock_guard<std::mutex> Lk(Mutex);
+                DiskFraction = (float)F / (float)ExportFilms.size();
+                DiskStep = "film " + std::to_string(F + 1) + "/" + std::to_string(ExportFilms.size()) + ": " + E.Name;
+                Status = DiskStep;
+            }
+            const Video::Library::Saved S = ExportFilmsOf->Lib.Save(E, Root, So);
+            Films.Written += (S.Out.empty() ? 0 : 1) + (S.Mp4.empty() ? 0 : 1);
+            if (!S.Error.empty()) T.Failures.push_back("film " + E.Name + ": " + S.Error);
+        }
+    }
 
     size_t Written = 0;
     for (const auto& [K, V] : T.Kinds) Written += V.Written;
@@ -697,7 +728,8 @@ void LoadGamePanel::DoDiskExport()
         LastRun.MapFiles = DiskGame::MapFiles(Options.Settings, &Game);
         LastRun.MapAlso = DiskGame::MapAlsoAvailable(Options.Settings, &Game);
     }
-    const std::string What = C.Only ? Thousands(C.Only->size()) + (C.Only->size() == 1 ? " asset" : " assets")
+    const size_t Picked = C.Only ? C.Only->size() + ExportFilms.size() : 0;
+    const std::string What = C.Only ? Thousands(Picked) + (Picked == 1 ? " asset" : " assets")
                                     : std::to_string(T.ZonesWalked) + (T.ZonesWalked == 1 ? " zone" : " zones");
     size_t Pulled = 0;
     for (const auto& [K, N] : T.Pulled) Pulled += N;
@@ -715,8 +747,9 @@ void LoadGamePanel::DoDiskExport()
 
 bool LoadGamePanel::Working()
 {
-    if (Busy.load() || Detecting || !ScannedOnce || Films.Listing()) return true;
-    if (Disk == nullptr || !Shown || OnFilms) return false;
+    if (Busy.load() || Detecting || !ScannedOnce) return true;
+    if (Disk == nullptr || !Shown) return false;
+    if (!FilmWanted.empty()) return true;   // By asset opens it once its rows are in
     std::lock_guard<std::mutex> Lock(Mutex);
     return DiskZonesFor != ListedFor(*Disk, DiskOptions(*Disk, GameBuf));
 }
@@ -1488,6 +1521,8 @@ void LoadGamePanel::StartExport()
     DiskZonesToExport.clear();
     ExportOnly.reset();
     ExportKinds.clear();
+    ExportFilmsOf.reset();
+    ExportFilms.clear();
     if (ExportByAsset)
     {
         // the zones defining the picked assets, each once, in the install's order; the run
@@ -1506,10 +1541,19 @@ void LoadGamePanel::StartExport()
         // a pick of a zone only the game's CDN holds: that zone (downloaded by the run, as an
         // export of the zone is)
         std::set<std::string> OnCdn;
+        // a film file of the game's folder: written as stored, in no zone
+        auto Assets = std::make_shared<DiskGame::Selection>();
         for (uint32_t R = 0; R < (uint32_t)AssetPicks.On.size(); R++)
-            if (AssetPicks.On[R])
-                if (const DiskGame::CdnAsset* C = AssetPicks.Rows->CdnOf(R)) OnCdn.insert(C->Zone);
-        auto Assets = std::make_shared<DiskGame::Selection>(AssetPicks.Assets());
+        {
+            if (!AssetPicks.On[R]) continue;
+            if (const DiskGame::CdnAsset* C = AssetPicks.Rows->CdnOf(R)) OnCdn.insert(C->Zone);
+            if (AssetPicks.Rows->FilmOf(R))
+            {
+                ExportFilmsOf = AssetPicks.Rows->Films;
+                ExportFilms.push_back(AssetPicks.Rows->Rows[R].second);
+            }
+            else Assets->insert(AssetPicks.Asset(R));
+        }
         for (const auto& A : *Assets)
         {
             ExportKinds.insert(A.K);
@@ -1543,7 +1587,7 @@ void LoadGamePanel::DrawExportBar()
     bool HaveIndex = false;
     {
         std::lock_guard<std::mutex> Lock(Mutex);
-        HaveIndex = DiskAssets != nullptr;
+        HaveIndex = DiskAssets != nullptr;   // the index's assets, or the folder's film files alone
     }
     if (ExportByAsset)
     {

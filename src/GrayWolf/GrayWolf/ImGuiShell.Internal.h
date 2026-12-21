@@ -18,7 +18,6 @@
 #include "AssetGrid/AnimRigs.h" // the model each anim plays on
 #include "UiRecord.h"          // ui-record
 #include "VideoMedia.h"        // the games' films (Kind 6)
-#include "ImGuiFilmList.h"
 
 #include <d3d11.h>
 #include <dxgi.h>
@@ -261,7 +260,7 @@ namespace ShellUi
         const GridShotOptions* const ShotMode;   // ui-grid-shot, else null
 
         AssetCatalog Catalog;
-        // the films listed from a game's own storage (Load Game's "Films"): Item::Path -> how it is read
+        // the film files listed from a game's own storage (Load Game's By asset): Item::Path -> how it is read
         std::unordered_map<std::string, Video::Source> Films;
         bool SelectFirstModel = true;   // the startup folder's first model is shown once listed
         // Load Game's preview: the asset whose file names this, under that folder, shown once listed
@@ -322,8 +321,8 @@ namespace ShellUi
     void DrawAudioPlayer(AudioPlayer& Audio, const std::string& FormatLabel);
 
     // ImGuiShell.Video.cpp
-    // Films picked in Load Game join the Library (Game: the folder they are grouped under); the last one to show is shown.
-    void ListFilms(ShellState& S, const std::vector<FilmList::Film>& Films, const std::string& Game);
+    // Film files previewed in Load Game join the Library (Game: the folder they are grouped under); the last one to show is shown.
+    void ListFilms(ShellState& S, const std::vector<ShownFilm>& Films, const std::string& Game);
     // Opens the selection's video (its frames decoded ahead, its first sound track decoded off the frame).
     void LoadVideo(ShellState& S, const Item& Sel);
     void UnloadVideo(ViewportState& V);

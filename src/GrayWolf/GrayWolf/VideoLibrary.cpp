@@ -180,4 +180,28 @@ namespace Video
         }
         return S;
     }
+
+    Library::Saved Library::Save(const Entry& E, const fs::path& Root, const SaveOptions& O) const
+    {
+        Saved R;
+        std::string Rel = E.From == Entry::Where::Zip ? E.Inner : E.Name;
+        for (auto& C : Rel) if (C == '\\') C = '/';
+        const fs::path To = Root / Video::PathOf(Rel);
+        std::error_code Ec;
+        fs::create_directories(To.parent_path(), Ec);
+        const Source Src = SourceOf(E);
+        std::string Error;
+        if (!Video::SaveAs(Src, Video::Utf8(To), Error)) { R.Error = "copy: " + Error; return R; }
+        R.Out = Video::Utf8(To);
+        if (!O.Mp4 || Lower(Video::Utf8(To.extension())) == ".mp4") return R;
+        fs::path Mp4 = To;
+        Mp4.replace_extension(".mp4");
+        Info I;
+        int Track = -1;
+        if (Video::Probe(Src, I, Error) && !I.AudioStreams.empty())
+            Track = I.AudioStreams[std::min<size_t>((size_t)std::max(0, O.AudioTrack), I.AudioStreams.size() - 1)];
+        if (Video::TranscodeMp4(Src, Video::Utf8(Mp4), Track, R.Encoded, Error, {}, O.With)) R.Mp4 = Video::Utf8(Mp4);
+        else { R.Error = "mp4: " + Error; fs::remove(Mp4, Ec); }
+        return R;
+    }
 }

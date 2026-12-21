@@ -230,7 +230,7 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
             S.SelectWhenListedDir = Dir;
             S.SelectWhenListedFrames = 600;
         }
-        if (std::vector<FilmList::Film> Films; LoadGame.ConsumeFilms(Films)) ListFilms(S, Films, LoadGame.GameId());
+        if (std::vector<ShownFilm> Films; LoadGame.ConsumeFilms(Films)) ListFilms(S, Films, LoadGame.GameId());
         if (LoadGame.ConsumeShowAssets()) ImGui::SetWindowFocus(Theme::LibraryWindow);
 
         UiAsync::DrawOverlay();   // a dialog's dimmed layer, the notices

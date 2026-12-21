@@ -158,7 +158,7 @@ namespace ShellUi
         StartAudio(V, *Vv);
     }
 
-    void ListFilms(ShellState& S, const std::vector<FilmList::Film>& Films, const std::string& Game)
+    void ListFilms(ShellState& S, const std::vector<ShownFilm>& Films, const std::string& Game)
     {
         std::vector<Item> Batch;
         std::string Show;

@@ -411,8 +411,7 @@ void LoadGamePanel::Draw(ID3D11Device* Dev)
     }
     ImGui::Separator();
 
-    // the two ways to pick, above the export bar (its height: last frame's), and the films
-    OnFilms = false;
+    // the two ways to pick, above the export bar (its height: last frame's)
     if (ImGui::BeginTabBar("##pickby"))
     {
         const auto Tab = [&](const char* Label, int Which, bool ByAsset, void (LoadGamePanel::*Body)()) {
@@ -432,20 +431,7 @@ void LoadGamePanel::Draw(ID3D11Device* Dev)
         };
         Tab("By asset", 0, true, &LoadGamePanel::DrawAssetTab);
         Tab("By zone / map", 1, false, &LoadGamePanel::DrawZoneTab);
-        if (ImGui::BeginTabItem("Films", nullptr, WantTab == 2 ? ImGuiTabItemFlags_SetSelected : 0))
-        {
-            OnFilms = true;
-            Films.Draw(GameBuf);
-            ImGui::EndTabItem();
-        }
         ImGui::EndTabBar();
-    }
-    if (WantTab == 2) WantTab = -1;
-    if (OnFilms)
-    {
-        if (Films.Listing()) DrewIndicator = true;
-        ImGui::End();
-        return;
     }
     if (WantTab >= 0)
     {

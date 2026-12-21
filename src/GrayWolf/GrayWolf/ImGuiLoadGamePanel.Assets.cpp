@@ -24,6 +24,7 @@
 #include <ctime>
 #include <filesystem>
 #include <format>
+#include <thread>
 
 namespace fs = std::filesystem;
 using namespace LoadGameUi;
@@ -54,23 +55,76 @@ namespace
         strftime(B, sizeof(B), "%b %d", &Local);
         return B;
     }
+
+    // where a film file is kept, for its row: "file", "Battle.net storage", "archive <its zip>"
+    std::string WhereText(const Video::Entry& E)
+    {
+        switch (E.From)
+        {
+        case Video::Entry::Where::Casc: return "Battle.net storage";
+        case Video::Entry::Where::Zip:  return "archive " + Video::Utf8(Video::PathOf(E.Path).filename());
+        default:                        return "file";
+        }
+    }
+
+    // a film's tags from what the index keeps of it: "HDR  " or "HDR+SDR  ", then "CDN  " when only
+    // the game's server holds it
+    std::string FilmTags(const DiskGame::Weight& W)
+    {
+        std::string T = !(W.A & DiskGame::FilmHdr) ? "" : W.A & DiskGame::FilmSdrTwin ? "HDR+SDR  " : "HDR  ";
+        if (DiskGame::PlaceOf(W.A) == DiskGame::FilmPlace::OnCdn) T += "CDN  ";
+        return T;
+    }
+
+    // what those tags mean, "" none
+    const char* FilmTip(const DiskGame::Weight& W)
+    {
+        if (W.A & DiskGame::FilmHdr)
+            return W.A & DiskGame::FilmSdrTwin ? "An HDR film the game also holds in SDR (1080p): the SDR version is previewed and exported,\n"
+                                                 "unless \"HDR films\" is set to HDR in the export options."
+                                               : "An HDR film (BT.2100 PQ): previewed and exported mapped to SDR,\n"
+                                                 "or kept HDR (MP4 in HDR10) with \"HDR films\" set to HDR in the export options.";
+        if (DiskGame::PlaceOf(W.A) == DiskGame::FilmPlace::OnCdn)
+            return "Only on the game's server: the film is downloaded when previewed or exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
+                   "if \"Full-size images from the game's server\" allows it (asked once).";
+        return "";
+    }
+
+    constexpr const char* CdnZoneTip = "Only on the game's server: its zone is downloaded when exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
+                                       "if \"Full-size images from the game's server\" allows it (asked once). Named after its zone.";
 }
 
 // Worker (the zone list's, an index build's, an export's): the index kept, one row per asset at
 // the first zone defining it, each name in lower case for the search, its display name after it
 // when the index has one ("sat_camo_prestige_183 (rosette)": a camo found by either), and the weapon
-// it names (WeaponNames: "sat_vm_ar_kite_idle" found by AK-27)
-void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vector<DiskGame::CdnAsset> Cdn)
+// it names (WeaponNames: "sat_vm_ar_kite_idle" found by AK-27); and first the film files of the game's
+// folder, which need no index (their listing waited for: a second, started with the zone list)
+void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vector<DiskGame::CdnAsset> Cdn, const std::string& Install)
 {
     std::shared_ptr<const DiskGame::ZoneIndex> Shared(std::move(Ix));
+    const std::shared_ptr<const FolderFilms> Films = FolderFilmsOf(Install);
+    while (!Films->Done.load()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const size_t FileCount = Films->Error.empty() ? Films->Lib.Entries().size() : 0;
     std::shared_ptr<AssetRows> Rows;
     std::string Day;
-    if (Shared)
+    if (Shared || FileCount)
     {
         Rows = std::make_shared<AssetRows>();
-        Rows->Rows.reserve(Shared->Entries);
-        Rows->Lower.reserve(Shared->Entries);
-        Rows->Weapons.reserve(Shared->Entries);
+        Rows->Films = Films;
+        for (uint32_t F = 0; F < (uint32_t)FileCount; F++)
+        {
+            const std::string& Name = Films->Lib.Entries()[F].Name;
+            Rows->FilmIds.push_back({ DiskGame::Kind::Video, Name });
+            Rows->Rows.emplace_back(AssetRows::InFolder, F);
+            Rows->Lower.push_back(Lower(Name));
+            Rows->Weapons.push_back((int16_t)WeaponNames::None);
+        }
+    }
+    if (Shared)
+    {
+        Rows->Rows.reserve(Shared->Entries + FileCount);
+        Rows->Lower.reserve(Shared->Entries + FileCount);
+        Rows->Weapons.reserve(Shared->Entries + FileCount);
         const WeaponNames::Table& Weapons = Shared->Weapons();
         const bool Labelled = Shared->Labelled();
         for (size_t Z = 0; Z < Shared->Zones().size(); Z++)
@@ -135,7 +189,7 @@ void LoadGamePanel::RowPicks::Rebind(std::shared_ptr<const AssetRows> NewRows, s
     Count = 0;
     Kinds.clear();
     Version++;
-    if (Kept.empty() || !Rows || !Ix) return;
+    if (Kept.empty() || !Rows) return;
     for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size(); R++)
         if (Kept.count(Asset(R))) Set(R, true);
 }
@@ -170,28 +224,29 @@ void LoadGamePanel::Search()
     AssetHitKinds.clear();
     AssetHitsTotal = 0;
     AssetHitZones = 0;
-    if (!Rows || !Ix) return;
+    if (!Rows) return;
 
-    const WeaponNames::Query Query(Ix->Weapons(), AssetQueryBuf);
-    std::vector<uint8_t> ZoneSeen(Ix->Zones().size(), 0);
+    static const WeaponNames::Table NoWeapons;   // film files alone: no index, no weapon
+    const WeaponNames::Query Query(Ix ? Ix->Weapons() : NoWeapons, AssetQueryBuf);
+    std::vector<uint8_t> ZoneSeen(Ix ? Ix->Zones().size() : 0, 0);
     for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size(); R++)
     {
         if (!Query.Empty() && !Query.Matches(Rows->Lower[R], Rows->Weapons[R])) continue;
         const uint32_t Z = Rows->Rows[R].first;
-        const DiskGame::AssetId& A = Rows->Id(*Ix, R);
+        const DiskGame::AssetId& A = Rows->Id(Ix.get(), R);
         if (AssetPickedOnly && !AssetPicks.Has(R)) continue;
         AssetHitKinds[A.K]++;
         if (AssetKindsOff.count(A.K)) continue;
         AssetHitsTotal++;
         AssetMatches.push_back(R);
         if (Z == AssetRows::OnCdn) AssetHitZones++;   // a zone of its own each
-        else if (!ZoneSeen[Z]) { ZoneSeen[Z] = 1; AssetHitZones++; }
+        else if (Z != AssetRows::InFolder && !ZoneSeen[Z]) { ZoneSeen[Z] = 1; AssetHitZones++; }   // (a film file: in no zone)
         if (AssetHits.size() < ShownAtMost) AssetHits.push_back(R);
     }
     // by kind (models first, as DiskGame::Kinds orders them), then by name
     std::sort(AssetHits.begin(), AssetHits.end(), [&](uint32_t A, uint32_t B) {
-        const DiskGame::Kind Ka = Rows->Id(*Ix, A).K;
-        const DiskGame::Kind Kb = Rows->Id(*Ix, B).K;
+        const DiskGame::Kind Ka = Rows->Id(Ix.get(), A).K;
+        const DiskGame::Kind Kb = Rows->Id(Ix.get(), B).K;
         if (Ka != Kb) return Ka < Kb;
         return Rows->Lower[A] < Rows->Lower[B];
     });
@@ -224,9 +279,31 @@ void LoadGamePanel::DrawAssetTab()
         }
     }
     if (AssetPicks.Rows != Rows) AssetPicks.Rebind(Rows, Ix);   // an index rebuilt: the same assets picked in it
+    if (!FilmWanted.empty()) OpenWantedFilm(Rows.get(), Ix.get());
+    // the film files of the game's folder are listed without an index
+    const bool Listed = Rows && !Rows->Rows.empty();
+    // "Index the install", or its progress while it runs
+    const auto IndexButton = [&](ImVec2 Size) {
+        if (Busy.load() && BusyLabel == IndexLabel)
+        {
+            std::string Step;
+            {
+                std::lock_guard<std::mutex> Lock(Mutex);
+                Step = DiskStep;
+            }
+            DrewIndicator = true;
+            Loading("Indexing: " + Step);
+        }
+        else if (ImGui::Button("Index the install", Size))
+        {
+            DiskCancel.store(false);
+            DiskStartedAt = ImGui::GetTime();
+            StartWork(IndexLabel, &LoadGamePanel::DoIndexDiskZones);
+        }
+    };
 
     // not indexed yet: the one thing to do, and the way around it
-    if (ZoneCount == 0)
+    if (ZoneCount == 0 && !Listed)
     {
         // nothing to index: the folder is not the game's, or its reader found nothing in it
         std::string Why;
@@ -242,7 +319,7 @@ void LoadGamePanel::DrawAssetTab()
         ImGui::PopTextWrapPos();
         return;
     }
-    if (!Rows || !Ix)
+    if (!Ix && !Listed)
     {
         ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight() * 2));
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
@@ -254,22 +331,7 @@ void LoadGamePanel::DrawAssetTab()
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
         Theme::PushPrimary();
-        if (Busy.load() && BusyLabel == IndexLabel)
-        {
-            std::string Step;
-            {
-                std::lock_guard<std::mutex> Lock(Mutex);
-                Step = DiskStep;
-            }
-            DrewIndicator = true;
-            Loading("Indexing: " + Step);
-        }
-        else if (ImGui::Button("Index the install", ImVec2(ImGui::GetFontSize() * 12.0f, ImGui::GetFrameHeight() * 1.6f)))
-        {
-            DiskCancel.store(false);
-            DiskStartedAt = ImGui::GetTime();
-            StartWork(IndexLabel, &LoadGamePanel::DoIndexDiskZones);
-        }
+        IndexButton(ImVec2(ImGui::GetFontSize() * 12.0f, ImGui::GetFrameHeight() * 1.6f));
         Theme::PopPrimary();
         ImGui::TextDisabled("A few minutes the first time, then kept  \xC2\xB7  the game is never launched");
         ImGui::Spacing();
@@ -280,6 +342,15 @@ void LoadGamePanel::DrawAssetTab()
         ImGui::SameLine();
         ImGui::TextDisabled("(no index needed)");
         return;
+    }
+    // the folder's film files alone: the rest once the install is indexed
+    if (!Ix && ZoneCount > 0)
+    {
+        IndexButton(ImVec2(0, 0));
+        ImGui::SameLine();
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("Only the game's film files are listed: index the install to list its models, images, animations and sounds too.");
+        ImGui::PopTextWrapPos();
     }
 
     Search();
@@ -337,8 +408,10 @@ void LoadGamePanel::DrawAssetTab()
         if (AssetHitsTotal > AssetHits.size())
             ImGui::TextDisabled("%s results in %s zones: showing the first %s, type more of the name to narrow it",
                                 Thousands(AssetHitsTotal).c_str(), Thousands(AssetHitZones).c_str(), Thousands(AssetHits.size()).c_str());
-        else
+        else if (AssetHitZones)
             ImGui::TextDisabled("%s results in %s zones", Thousands(AssetHitsTotal).c_str(), Thousands(AssetHitZones).c_str());
+        else
+            ImGui::TextDisabled("%s results", Thousands(AssetHitsTotal).c_str());
         // how many results are picked, the ones past the list's cap too (the header's box)
         if (AssetMatchesPickedAt != AssetPicks.Version)
         {
@@ -353,7 +426,7 @@ void LoadGamePanel::DrawAssetTab()
                                       ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable;
         if (AssetHits.empty() && !Filters.empty())
         {
-            if (NoResult(Thousands(Rows->Rows.size()) + " assets indexed, none with " + Filters))
+            if (NoResult(Thousands(Rows->Rows.size()) + (Ix ? " assets indexed" : " films listed") + ", none with " + Filters))
             {
                 AssetQueryBuf[0] = 0;
                 AssetPickedOnly = false;
@@ -377,8 +450,9 @@ void LoadGamePanel::DrawAssetTab()
                     for (int Row = Clipper.DisplayStart; Row < Clipper.DisplayEnd; Row++)
                     {
                         const uint32_t R = AssetHits[Row];
-                        const DiskGame::AssetId& A = Rows->Id(*Ix, R);
+                        const DiskGame::AssetId& A = Rows->Id(Ix.get(), R);
                         const DiskGame::CdnAsset* Cdn = Rows->CdnOf(R);
+                        const Video::Entry* File = Rows->FilmOf(R);
                         ImGui::PushID((int)R);
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);
@@ -386,38 +460,33 @@ void LoadGamePanel::DrawAssetTab()
                         PickList::Item(Row);
                         ImGui::Checkbox("##pick", &Picked);   // the scope applies it
                         ImGui::TableSetColumnIndex(1);
-                        if (ImGui::Selectable(Ix->Shown(A).c_str(), AssetFocus == (int)R,
+                        if (ImGui::Selectable(Rows->Shown(Ix.get(), R).c_str(), AssetFocus == (int)R,
                                               ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick))
                         {
                             AssetFocus = (int)R;
-                            // a double click previews it
+                            // a double click previews it (a film file: played from where it is stored)
                             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && A.K != DiskGame::Kind::Anim)
-                                StartPreview(A, Cdn ? Cdn->Zone : std::string());
+                            {
+                                if (File) ShowFilm(*Rows, R);
+                                else StartPreview(A, Cdn ? Cdn->Zone : std::string());
+                            }
                         }
                         ImGui::TableSetColumnIndex(2);
                         ImGui::TextDisabled("%s", DiskGame::KindName(A.K));
                         ImGui::TableSetColumnIndex(3);
                         // a zone only the game's CDN holds: said so, as the zone list does
-                        // a film: its size, and CDN when only the game's server holds it
-                        const DiskGame::Weight W = A.K == DiskGame::Kind::Video ? Rows->WeightOf(*Ix, R) : DiskGame::Weight();
-                        const bool FilmOnCdn = DiskGame::PlaceOf(W.A) == DiskGame::FilmPlace::OnCdn;
-                        // an HDR film: HDR, HDR+SDR when the game holds its SDR version too
-                        const char* FilmHdr = !(W.A & DiskGame::FilmHdr) ? "" : W.A & DiskGame::FilmSdrTwin ? "HDR+SDR  " : "HDR  ";
-                        if (Cdn) ImGui::TextDisabled("CDN  %s", Cdn->Zone.c_str());
-                        else if (W.Bytes) ImGui::TextDisabled("%s%s%s  %s", FilmHdr, FilmOnCdn ? "CDN  " : "", DiskGame::Sizes::Text(W.Bytes).c_str(), Rows->Zone(*Ix, R).c_str());
-                        else ImGui::TextDisabled("%s", Rows->Zone(*Ix, R).c_str());
-                        if (Cdn && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                            ImGui::SetTooltip("%s", "Only on the game's server: its zone is downloaded when exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
-                                                    "if \"Full-size images from the game's server\" allows it (asked once). Named after its zone.");
-                        else if (*FilmHdr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                            ImGui::SetTooltip("%s", W.A & DiskGame::FilmSdrTwin
-                                                        ? "An HDR film the game also holds in SDR (1080p): the SDR version is previewed and exported,\n"
-                                                          "unless \"HDR films\" is set to HDR in the export options."
-                                                        : "An HDR film (BT.2100 PQ): previewed and exported mapped to SDR,\n"
-                                                          "or kept HDR (MP4 in HDR10) with \"HDR films\" set to HDR in the export options.");
-                        else if (FilmOnCdn && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                            ImGui::SetTooltip("%s", "Only on the game's server: the film is downloaded when previewed or exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
-                                                    "if \"Full-size images from the game's server\" allows it (asked once).");
+                        // a film: its tags (FilmTags) and size; a film file: its size and where it is kept
+                        const DiskGame::Weight W = A.K == DiskGame::Kind::Video ? Rows->WeightOf(Ix.get(), R) : DiskGame::Weight();
+                        const char* Tip = Cdn ? CdnZoneTip : FilmTip(W);
+                        if (File)
+                        {
+                            ImGui::TextDisabled("%s  %s", DiskGame::Sizes::Text(File->Size).c_str(), WhereText(*File).c_str());
+                            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", Rows->Films->Lib.DisplayPath(*File).c_str());
+                        }
+                        else if (Cdn) ImGui::TextDisabled("CDN  %s", Cdn->Zone.c_str());
+                        else if (W.Bytes) ImGui::TextDisabled("%s%s  %s", FilmTags(W).c_str(), DiskGame::Sizes::Text(W.Bytes).c_str(), Rows->Zone(Ix.get(), R).c_str());
+                        else ImGui::TextDisabled("%s", Rows->Zone(Ix.get(), R).c_str());
+                        if (*Tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", Tip);
                         ImGui::PopID();
                     }
             });
@@ -439,15 +508,26 @@ void LoadGamePanel::DrawAssetTab()
         ImGui::TextDisabled("Click an asset to see where it is and preview it.");
     else
     {
-        const DiskGame::AssetId A = Rows->Id(*Ix, (uint32_t)AssetFocus);
+        const DiskGame::AssetId A = Rows->Id(Ix.get(), (uint32_t)AssetFocus);
         const DiskGame::CdnAsset* Cdn = Rows->CdnOf((uint32_t)AssetFocus);
+        const Video::Entry* File = Rows->FilmOf((uint32_t)AssetFocus);
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(Ix->Shown(A).c_str());
+        ImGui::TextUnformatted(Rows->Shown(Ix.get(), (uint32_t)AssetFocus).c_str());
         ImGui::PopTextWrapPos();
         ImGui::TextDisabled("%s", DiskGame::KindName(A.K));
         ImGui::Spacing();
-        const auto In = Cdn ? std::vector<size_t>() : Ix->HeldIn(A);
-        if (Cdn)
+        const auto In = Cdn || File ? std::vector<size_t>() : Ix->HeldIn(A);
+        if (File)
+        {
+            ImGui::TextDisabled("Stored in");
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::BulletText("%s", Rows->Films->Lib.DisplayPath(*File).c_str());
+            ImGui::TextDisabled("Film of %s in the game's folder (%s), in no zone: played from where it is stored, exported as stored "
+                                "to videos\\ (and as MP4 too with \"Video files\" set to \"+ MP4\" in the export options).",
+                                DiskGame::Sizes::Text(File->Size).c_str(), WhereText(*File).c_str());
+            ImGui::PopTextWrapPos();
+        }
+        else if (Cdn)
         {
             ImGui::TextDisabled("Stored in");
             ImGui::BulletText("%s (%s)", Cdn->Zone.c_str(), DiskGame::Sizes::Text(Cdn->Bytes).c_str());
@@ -468,7 +548,7 @@ void LoadGamePanel::DrawAssetTab()
             }
             if (In.size() > 6) ImGui::TextDisabled("and %zu more", In.size() - 6);
         }
-        if (const DiskGame::Weight W = A.K == DiskGame::Kind::Video && !Cdn ? Rows->WeightOf(*Ix, (uint32_t)AssetFocus) : DiskGame::Weight(); W.Bytes)
+        if (const DiskGame::Weight W = A.K == DiskGame::Kind::Video && !Cdn ? Rows->WeightOf(Ix.get(), (uint32_t)AssetFocus) : DiskGame::Weight(); W.Bytes)
         {
             using DiskGame::FilmPlace;
             const FilmPlace P = DiskGame::PlaceOf(W.A);
@@ -491,13 +571,19 @@ void LoadGamePanel::DrawAssetTab()
         if (ImGui::Button(Picked ? "Unpick" : "Pick", ImVec2(ImGui::GetFontSize() * 6.0f, 0))) AssetPicks.Set((uint32_t)AssetFocus, !Picked);
         ImGui::SameLine();
         ImGui::BeginDisabled(A.K == DiskGame::Kind::Anim);
-        if (ImGui::Button("Preview", ImVec2(ImGui::GetFontSize() * 6.0f, 0))) StartPreview(A, Cdn ? Cdn->Zone : std::string());
+        if (ImGui::Button("Preview", ImVec2(ImGui::GetFontSize() * 6.0f, 0)))
+        {
+            if (File) ShowFilm(*Rows, (uint32_t)AssetFocus);
+            else StartPreview(A, Cdn ? Cdn->Zone : std::string());
+        }
         ImGui::EndDisabled();
         if (A.K == DiskGame::Kind::Anim && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("An animation is not previewed: exported alone, it has no model to play on");
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextDisabled("Preview exports it alone to a temporary folder and shows it in the Viewport (or double-click its row). "
-                            "Its images and materials come along, from whichever zone holds them.");
+        if (File) ImGui::TextDisabled("Preview lists it in the Library and plays it in the Viewport (or double-click its row).");
+        else
+            ImGui::TextDisabled("Preview exports it alone to a temporary folder and shows it in the Viewport (or double-click its row). "
+                                "Its images and materials come along, from whichever zone holds them.");
         ImGui::PopTextWrapPos();
     }
     if (!AssetPicks.empty())
@@ -536,6 +622,67 @@ void LoadGamePanel::StartPreview(const DiskGame::AssetId& A, const std::string& 
     DiskCancel.store(false);
     DiskStartedAt = ImGui::GetTime();
     StartWork(PreviewLabel, &LoadGamePanel::DoPreview);
+}
+
+// The film files of Install's folder, their listing started on a thread of its own when another
+// folder is asked for (the frame's and the workers' callers share it)
+std::shared_ptr<LoadGamePanel::FolderFilms> LoadGamePanel::FolderFilmsOf(const std::string& Install)
+{
+    std::lock_guard<std::mutex> Lock(Mutex);
+    if (Folder && Folder->Install == Install) return Folder;
+    Folder = std::make_shared<FolderFilms>();
+    Folder->Install = Install;
+    UiAsync::Run("list films " + Install, [L = Folder] {
+        // Done whatever happens: the zone list's worker waits for it
+        struct Ended { std::atomic<bool>& D; ~Ended() { D = true; } } End{ L->Done };
+        try
+        {
+            L->Lib.Open(L->Install, L->Error);
+        }
+        catch (const std::exception& X) { L->Error = X.what(); }
+    });
+    return Folder;
+}
+
+// A film file previewed: the shell lists it in the Library and plays it from where it is stored
+void LoadGamePanel::ShowFilm(const AssetRows& Rows, uint32_t R)
+{
+    const Video::Entry& E = *Rows.FilmOf(R);
+    ShownFilm F;
+    F.Src = Rows.Films->Lib.SourceOf(E);
+    F.Path = Rows.Films->Lib.DisplayPath(E);
+    F.Name = Video::Utf8(Video::PathOf(E.Name).stem());
+    const std::string Ext = Video::Utf8(Video::PathOf(E.Name).extension());
+    F.Format = Ext.empty() ? Ext : Lower(Ext.substr(1));
+    F.Size = E.Size;
+    F.Show = true;
+    FilmsAsked.push_back(std::move(F));
+}
+
+// ui-record's "film": a film file by its file name (extension or not), else the index's film of that
+// name (its display name after it or not), focused and previewed
+void LoadGamePanel::OpenWantedFilm(const AssetRows* Rows, const DiskGame::ZoneIndex* Ix)
+{
+    const std::string Want = Lower(FilmWanted);
+    FilmWanted.clear();
+    if (Rows == nullptr) return;
+    int Found = -1;
+    for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size() && Found < 0; R++)
+        if (const Video::Entry* E = Rows->FilmOf(R))
+        {
+            const auto P = Video::PathOf(E->Name);
+            if (Lower(Video::Utf8(P.filename())) == Want || Lower(Video::Utf8(P.stem())) == Want) Found = (int)R;
+        }
+    for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size() && Found < 0; R++)
+        if (Rows->Id(Ix, R).K == DiskGame::Kind::Video && (Rows->Lower[R] == Want || Rows->Lower[R].rfind(Want + " (", 0) == 0)) Found = (int)R;
+    if (Found < 0) return;
+    AssetFocus = Found;
+    if (Rows->FilmOf((uint32_t)Found)) ShowFilm(*Rows, (uint32_t)Found);
+    else
+    {
+        const DiskGame::CdnAsset* Cdn = Rows->CdnOf((uint32_t)Found);
+        StartPreview(Rows->Id(Ix, (uint32_t)Found), Cdn ? Cdn->Zone : std::string());
+    }
 }
 
 void LoadGamePanel::SyncCamos(PreviewCamos& C)
@@ -592,8 +739,8 @@ void LoadGamePanel::Script(const std::string& StepJson)
 {
     const nlohmann::json St = nlohmann::json::parse(StepJson, nullptr, false);
     if (!St.is_object()) return;
-    if (St.contains("tab")) WantTab = St["tab"].get<std::string>() == "zone" ? 1 : St["tab"].get<std::string>() == "films" ? 2 : 0;
-    if (St.contains("film")) { WantTab = 2; Films.OpenWhenListed(St["film"].get<std::string>()); }
+    if (St.contains("tab")) WantTab = St["tab"].get<std::string>() == "zone" ? 1 : 0;
+    if (St.contains("film")) { WantTab = 0; FilmWanted = St["film"].get<std::string>(); }
     if (St.contains("query")) SetBuf(AssetQueryBuf, sizeof(AssetQueryBuf), St["query"].get<std::string>());
     if (St.contains("zonefilter")) SetBuf(DiskZoneFilterBuf, sizeof(DiskZoneFilterBuf), St["zonefilter"].get<std::string>());
     if (St.contains("search")) SetBuf(SettingsSearchBuf, sizeof(SettingsSearchBuf), St["search"].get<std::string>());
@@ -615,13 +762,13 @@ void LoadGamePanel::Script(const std::string& StepJson)
     }
     // an asset's row by its name (the first of that name; its display name may follow it)
     const auto Row = [&](const std::string& Name) -> int {
-        if (!Rows || !Ix) return -1;
+        if (!Rows) return -1;
         const std::string Want = Lower(Name);
         for (size_t R = 0; R < Rows->Lower.size(); R++)
             if (Rows->Lower[R] == Want || Rows->Lower[R].rfind(Want + " (", 0) == 0) return (int)R;
         return -1;
     };
-    const auto Asset = [&](int R) { return Rows->Id(*Ix, (uint32_t)R); };
+    const auto Asset = [&](int R) { return Rows->Id(Ix.get(), (uint32_t)R); };
     const auto ZoneOf = [&](int R) { const DiskGame::CdnAsset* C = Rows->CdnOf((uint32_t)R); return C ? C->Zone : std::string(); };
     if (St.contains("focus")) AssetFocus = Row(St["focus"].get<std::string>());
     if (St.contains("pick"))
@@ -632,7 +779,11 @@ void LoadGamePanel::Script(const std::string& StepJson)
                 AssetPicks.Set((uint32_t)R, true);
             }
     if (St.contains("preview"))
-        if (const int R = Row(St["preview"].get<std::string>()); R >= 0) StartPreview(Asset(R), ZoneOf(R));
+        if (const int R = Row(St["preview"].get<std::string>()); R >= 0)
+        {
+            if (Rows->FilmOf((uint32_t)R)) ShowFilm(*Rows, (uint32_t)R);
+            else StartPreview(Asset(R), ZoneOf(R));
+        }
     if (St.contains("export") && St["export"].get<bool>()) StartExport();
     if (St.contains("options")) OpenOptions = St["options"].get<bool>();
     if (St.contains("languages")) SettingsManager::SetSetting(Languages::SettingKey, St["languages"].get<std::string>());
@@ -721,7 +872,8 @@ void LoadGamePanel::DoPreview()
     CastOnly(ExportFormats::Models, false);
     CastOnly(ExportFormats::Anims, false);
     size_t Written = 0;
-    for (const auto& [K, V] : T.Kinds) Written += V.Written;
+    // (a file the same as one already in the preview folder, from an earlier preview, is kept as is: shown)
+    for (const auto& [K, V] : T.Kinds) Written += V.Written + V.Known;
     if (T.Cancelled) return;
     if (Written == 0)
         return Failed(!T.ZoneErrors.empty() ? T.ZoneErrors.front() : !T.Failures.empty() ? T.Failures.front() : "its reader wrote no file for it");

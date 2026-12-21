@@ -40,6 +40,23 @@ namespace Video
         // E read in place (CASC: through the storage; zip: the entry inflated on first read).
         Source SourceOf(const Entry& E) const;
 
+        // E written as stored to Root/<its name> (a zip's entry: its name inside), and with Mp4 an MP4
+        // beside it (not for an .mp4; AudioTrack: which sound track, 0 the first): what video-export
+        // and Load Game's export of a game's film file write
+        struct SaveOptions
+        {
+            bool Mp4 = false;
+            int AudioTrack = 0;
+            Mp4Options With;
+        };
+        struct Saved
+        {
+            std::string Out, Mp4;   // the files written ("" none)
+            std::string Error;      // the copy's failure (nothing written), else the MP4's ("" none)
+            TranscodeResult Encoded;
+        };
+        Saved Save(const Entry& E, const std::filesystem::path& Root, const SaveOptions& O) const;
+
         struct Impl;   // public for the readers in VideoLibrary.cpp
 
     private:

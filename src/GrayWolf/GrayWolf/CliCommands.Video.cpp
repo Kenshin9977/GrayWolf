@@ -238,39 +238,28 @@ namespace
         const auto Start = std::chrono::steady_clock::now();
         std::string Rows;
         size_t Copied = 0, Mp4s = 0, Failed = 0; uint64_t Bytes = 0;
+        Video::Library::SaveOptions So;
+        So.Mp4 = Options.VideoMp4;
+        So.AudioTrack = Options.VideoAudioTrack;
+        So.With.Hdr10 = Options.VideoHdr10;
+        So.With.Hdr10Encoder = Options.VideoHdr10Encoder;
         for (const auto& E : Lib.Entries())
         {
             if (!Wanted(Options.NameFilter, E.Name)) continue;
             if (Options.Limit && Copied + Failed >= Options.Limit) break;
-            std::string Rel = E.From == Video::Entry::Where::Zip ? E.Inner : E.Name;
-            for (auto& C : Rel) if (C == '\\') C = '/';
-            const fs::path To = Root / Video::PathOf(Rel);
-            std::error_code Ec;
-            fs::create_directories(To.parent_path(), Ec);
-            const Video::Source Src = Lib.SourceOf(E);
-            if (!Video::SaveAs(Src, Video::Utf8(To), Error)) { Failed++; Rows += std::format("failed={} reason=copy: {}\n", E.Name, Error); continue; }
+            const Video::Library::Saved S = Lib.Save(E, Root, So);
+            if (S.Out.empty()) { Failed++; Rows += std::format("failed={} reason={}\n", E.Name, S.Error); continue; }
             Copied++; Bytes += E.Size;
-            Rows += std::format("video={} out={}\n", E.Name, Video::Utf8(To));
-            if (Options.VideoMp4 && Lower(Video::Utf8(To.extension())) != ".mp4")
+            Rows += std::format("video={} out={}\n", E.Name, S.Out);
+            const Video::TranscodeResult& R = S.Encoded;
+            if (!S.Mp4.empty())
             {
-                fs::path Mp4 = To; Mp4.replace_extension(".mp4");
-                Video::Info Info;
-                int Track = -1;
-                if (Video::Probe(Src, Info, Error) && !Info.AudioStreams.empty())
-                    Track = Info.AudioStreams[std::min<size_t>((size_t)std::max(0, Options.VideoAudioTrack), Info.AudioStreams.size() - 1)];
-                Video::TranscodeResult R;
-                Video::Mp4Options Mo;
-                Mo.Hdr10 = Options.VideoHdr10;
-                Mo.Hdr10Encoder = Options.VideoHdr10Encoder;
-                if (Video::TranscodeMp4(Src, Video::Utf8(Mp4), Track, R, Error, {}, Mo))
-                {
-                    Mp4s++;
-                    Rows += std::format("mp4={} video_encoder={} audio_encoder={} frames={} encode_s={:.1f}{}{}\n", Video::Utf8(Mp4),
-                                        R.VideoEncoder.empty() ? "-" : R.VideoEncoder, R.AudioEncoder.empty() ? "-" : R.AudioEncoder, R.Frames, R.Seconds,
-                                        R.Hdr10 ? " hdr10=1" : "", R.Hdr10Skipped.empty() ? "" : " hdr10_skipped=" + R.Hdr10Skipped);
-                }
-                else { Failed++; Rows += std::format("failed={} reason=mp4: {}\n", E.Name, Error); fs::remove(Mp4, Ec); }
+                Mp4s++;
+                Rows += std::format("mp4={} video_encoder={} audio_encoder={} frames={} encode_s={:.1f}{}{}\n", S.Mp4,
+                                    R.VideoEncoder.empty() ? "-" : R.VideoEncoder, R.AudioEncoder.empty() ? "-" : R.AudioEncoder, R.Frames, R.Seconds,
+                                    R.Hdr10 ? " hdr10=1" : "", R.Hdr10Skipped.empty() ? "" : " hdr10_skipped=" + R.Hdr10Skipped);
             }
+            else if (!S.Error.empty()) { Failed++; Rows += std::format("failed={} reason={}\n", E.Name, S.Error); }
         }
         const double S = std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count();
         CliReport(Options, std::format("result={}\ninstall={}\nout={}\ncopied={}\nbytes={}\nmp4={}\nfailed={}\nseconds={:.1f}\n", Failed ? "partial" : "ok",

@@ -321,7 +321,6 @@
     <ClCompile Include="VideoMedia.cpp" />
     <ClCompile Include="VideoLibrary.cpp" />
     <ClCompile Include="VideoRefs.cpp" />
-    <ClCompile Include="ImGuiFilmList.cpp" />
     <ClCompile Include="CliCommands.ModelPreview.cpp" />
     <ClCompile Include="CliCommands.Shared.cpp" />
     <ClCompile Include="Main.cpp" />
@@ -438,7 +437,6 @@
     <ClInclude Include="VideoMedia.h" />
     <ClInclude Include="VideoLibrary.h" />
     <ClInclude Include="VideoRefs.h" />
-    <ClInclude Include="ImGuiFilmList.h" />
     <ClInclude Include="CerberusCrypto.h" />
     <ClInclude Include="LuaExport.h" />
     <ClInclude Include="OatBridge.h" />
