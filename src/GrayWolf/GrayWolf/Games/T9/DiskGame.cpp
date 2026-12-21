@@ -13,12 +13,14 @@
 #include "Games/Treyarch/TreyarchAnimOwners.h"
 #include "Games/Treyarch/TreyarchEffects.h"
 #include "GameBlackOpsCW.h"
+#include "Games/T9/CamoLook.h"
 #include "Games/Treyarch/TreyarchHashNames.h"
 #include "Games/Treyarch/TreyarchLevelNames.h"
 #include "Games/Treyarch/TreyarchMaps.h"
 #include "Games/Treyarch/TreyarchMaterialBooks.h"
 #include "Games/Treyarch/TreyarchMeshes.h"
 #include "MapLive.h"
+#include "ModelPreview.h"
 #include "Games/Treyarch/TreyarchPackages.h"
 #include "Games/Treyarch/TreyarchScriptBundles.h"
 #include "Games/Treyarch/TreyarchWeaponStats.h"
@@ -482,12 +484,32 @@ namespace
         const std::vector<CamoFacts>& ReadCamos() const;
         mutable std::optional<std::vector<CamoFacts>> CamosRead;
         mutable std::mutex CamosLock;
+        // a weaponcamo record as read: the places of the base material, the camo material and the record's own mask
+        struct CamoRecord
+        {
+            int64_t Base = -1, Material = -1, Mask = -1;
+            float Translation[2]{}, Scale[2]{}, Rotation = 0, NormalBlend = 0, GlossBlend = 0;
+        };
+        // camo number -> its records in each weapon family (read once)
+        const std::map<uint32_t, std::vector<std::vector<CamoRecord>>>& CamoRecords() const;
+        mutable std::optional<std::map<uint32_t, std::vector<std::vector<CamoRecord>>>> RecordsRead;
+        // a material as the model reader names it
+        static std::string LiveMaterialName(uint64_t Hash);
+        // whether a material's image of this semantic is opaque all over (by the image's place, each decoded once)
+        bool ImageOpaque(uint64_t Material, uint32_t Semantic);
+        std::map<uint64_t, bool> OpaqueRead;
+        std::unique_ptr<ColdWarCamos::Wear> Worn(const CamoFacts& Camo, std::string Display);
+        // a camo's display name as the install index keeps it ("" not known)
+        std::function<std::string(const std::string&)> CamoDisplay() const;
 
     public:
         // the game and options it was opened with (ColdWarGame::Open): the install index its camos'
         // display names are read from
         const DiskGame::IDiskGame* Owner = nullptr;
         DiskGame::ExportOptions Options;
+        // The camos of core_common (and of the zones holding weaponcamo of their own) on its weapons
+        std::shared_ptr<const Materials::ICamo> CamoNamed(const std::string& Name) override;
+        std::vector<CamoChoice> CamosOf(const std::string& Model) override;
 
     protected:
         // its camos' display names and group names, in the language zones of it and core_common
@@ -1056,6 +1078,130 @@ namespace
         return Out;
     }
 
+    // An entry's records (0x40): the camo material 0, translation 8, scale 0x10, rotation 0x18, normal blend 0x1c,
+    // gloss blend 0x20; the base material and the mask's image are the same places of the entry's other two arrays
+    const std::map<uint32_t, std::vector<std::vector<ColdWarZone::CamoRecord>>>& ColdWarZone::CamoRecords() const
+    {
+        const std::lock_guard<std::mutex> G(CamosLock);
+        if (RecordsRead) return *RecordsRead;
+        auto& Out = RecordsRead.emplace();
+        const auto& Img = Image();
+        const int64_t Size = (int64_t)Img.size();
+        for (const auto& I : Walk().Instances)
+        {
+            if (I.Parent >= 0 || !OwnerIs(I, "weaponcamo") || At<int64_t>(Img, I.Pos + 0x10) != -1) continue;
+            const uint64_t Count = At<uint64_t>(Img, I.Pos + 8);
+            if (Count == 0 || Count > 4096 || I.Pos + 0x20 + (int64_t)Count * 0x20 > std::min(I.End, Size)) continue;
+            for (uint64_t E = 0; E < Count; E++)
+            {
+                const int64_t Entry = I.Pos + 0x20 + (int64_t)E * 0x20;
+                const int64_t N = At<uint16_t>(Img, Entry + 0x18);
+                const int64_t Bases = Off(PointerAt(Entry)), Masks = Off(PointerAt(Entry + 8)), Records = Off(PointerAt(Entry + 0x10));
+                if (N == 0 || Bases < 0 || Records < 0 || Records + N * 0x40 > Size || Bases + N * 8 > Size) continue;
+                std::vector<CamoRecord> Set;
+                for (int64_t Q = 0; Q < N; Q++)
+                {
+                    const int64_t At0 = Records + Q * 0x40;
+                    CamoRecord R;
+                    R.Base = Off(PointerAt(Bases + Q * 8)), R.Material = Off(PointerAt(At0));
+                    if (R.Base < 0 || R.Material < 0) continue;
+                    if (Masks >= 0 && Masks + N * 8 <= Size) R.Mask = Off(PointerAt(Masks + Q * 8));
+                    for (int C = 0; C < 2; C++) R.Translation[C] = At<float>(Img, At0 + 8 + 4 * C), R.Scale[C] = At<float>(Img, At0 + 0x10 + 4 * C);
+                    R.Rotation = At<float>(Img, At0 + 0x18), R.NormalBlend = At<float>(Img, At0 + 0x1c), R.GlossBlend = At<float>(Img, At0 + 0x20);
+                    Set.push_back(R);
+                }
+                if (!Set.empty()) Out[(uint32_t)E + 1].push_back(std::move(Set));
+            }
+        }
+        return Out;
+    }
+
+    std::string ColdWarZone::LiveMaterialName(uint64_t Hash)
+    {
+        const auto& Names = GameBlackOpsCW::AssetNameCache.NameDatabase;
+        const auto It = Names.find(Hash & HashMask);
+        return It != Names.end() ? std::string(FileSystems::GetFileNamePurgeExtensions(It->second)) : std::format("xmaterial_{:x}", Hash & HashMask);
+    }
+
+    bool ColdWarZone::ImageOpaque(uint64_t Material, uint32_t Semantic)
+    {
+        const XMaterial_t M = GameBlackOpsCW::ReadXMaterial(Material);
+        const auto I = std::find_if(M.Images.begin(), M.Images.end(), [&](const XImage_t& X) { return X.SemanticHash == Semantic; });
+        if (I == M.Images.end() || I->ImagePtr == 0) return false;
+        const std::lock_guard<std::mutex> G(CamosLock);
+        const auto [It, New] = OpaqueRead.try_emplace(I->ImagePtr, false);
+        if (!New) return It->second;
+        const auto Dds = GameBlackOpsCW::LoadXImage(XImage_t(ImageUsageType::DiffuseMap, 0, I->ImagePtr, I->ImageName));
+        DirectX::ScratchImage Img;
+        DirectX::TexMetadata Meta;
+        int W = 0, H = 0;
+        std::vector<uint8_t> Rgba;
+        if (!Dds || FAILED(DirectX::LoadFromDDSMemory(reinterpret_cast<const uint8_t*>(Dds->DataBuffer), Dds->DataSize, DirectX::DDS_FLAGS_NONE, &Meta, Img)) ||
+            !ScratchImageToRGBA8(Img, Meta, W, H, Rgba))
+            return false;
+        for (size_t P = 3; P < Rgba.size(); P += 4)
+            if (Rgba[P] < 254) return false;   // (BC7 rounds some of an opaque map's to 254)
+        return It->second = !Rgba.empty();
+    }
+
+    std::unique_ptr<ColdWarCamos::Wear> ColdWarZone::Worn(const CamoFacts& Camo, std::string Display)
+    {
+        std::vector<std::vector<ColdWarCamos::Channel>> Sets;
+        if (const auto It = CamoRecords().find(Camo.Number); It != CamoRecords().end())
+            for (const auto& Records : It->second)
+            {
+                auto& Set = Sets.emplace_back();
+                for (const CamoRecord& R : Records)
+                {
+                    ColdWarCamos::Channel C;
+                    C.Base = LiveMaterialName(At<uint64_t>(Image(), R.Base));
+                    C.MaterialAddress = Live().Addr((uint64_t)R.Material);
+                    if (R.Mask >= 0) C.Mask = AssetName(Kind::Image, R.Mask), C.MaskAddress = Live().Addr((uint64_t)R.Mask);
+                    std::copy_n(R.Translation, 2, C.Translation), std::copy_n(R.Scale, 2, C.Scale);
+                    C.Rotation = R.Rotation, C.NormalBlend = R.NormalBlend, C.GlossBlend = R.GlossBlend;
+                    Set.push_back(std::move(C));
+                }
+            }
+        return std::make_unique<ColdWarCamos::Wear>(Camo.Name, std::move(Display), std::move(Sets), [](uint64_t A) { return GameBlackOpsCW::ReadXMaterial(A); },
+                                                    [this](uint64_t A, uint32_t Semantic) { return ImageOpaque(A, Semantic); });
+    }
+
+    std::function<std::string(const std::string&)> ColdWarZone::CamoDisplay() const
+    {
+        const std::shared_ptr<const DiskGame::ZoneIndex> Index = Owner != nullptr && !Options.Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Options.Install) : nullptr;
+        return [Index](const std::string& N) { return Index ? Index->Label({ Kind::Camo, N }) : std::string(); };
+    }
+
+    std::shared_ptr<const Materials::ICamo> ColdWarZone::CamoNamed(const std::string& Name)
+    {
+        const auto Display = CamoDisplay();
+        const std::string Want = ExportNaming::Lower(Name);
+        for (const auto& K : ReadCamos())
+            if (ExportNaming::Lower(K.Name) == Want) return Worn(K, Display(K.Name));
+        for (const auto& K : ReadCamos())
+            if (const std::string D = Display(K.Name); !D.empty() && ExportNaming::Lower(D) == Want) return Worn(K, D);
+        return nullptr;
+    }
+
+    std::vector<DiskGame::IDiskZone::CamoChoice> ColdWarZone::CamosOf(const std::string& Model)
+    {
+        std::vector<CamoChoice> Out;
+        const std::vector<Materials::Source> On = MaterialsOf(Model);
+        std::vector<std::string> Bases;
+        for (const auto& S : On) Bases.push_back(S.Name);
+        const auto Display = CamoDisplay();
+        for (const auto& K : ReadCamos())
+        {
+            if (Bases.empty()) break;
+            const auto Camo = Worn(K, Display(K.Name));
+            std::vector<Materials::Source> Mats;
+            for (const auto& Mat : Camo->MaterialsFor(Bases)) Mats.push_back(LiveExport::SourceOf(Mat));
+            if (const auto Set = Mats.empty() ? nullptr : Camo->Describe(On, Mats)) Out.push_back({ Set->Name, Set->Display, Set->Moves() });
+        }
+        std::sort(Out.begin(), Out.end(), CamoChoice::Before);
+        return Out;
+    }
+
     // Each camo: camos/<item name>.json and the images of its materials (material 0x158: records
     // 0x30 of 0x18 {image 0, semantic u32 8}, u8 count 0x148) and its swatch; its display name and
     // group name as the install index kept them (Labels)
@@ -1375,6 +1521,11 @@ namespace
             return S == "core_common" || S == "core_frontend" || (S.rfind("zm_", 0) == 0 && S.find('_', 3) == std::string::npos);
         }
         bool IndexWeighsSounds() const override { return true; }
+        bool MayWearCamo(const std::string& Model) const override
+        {
+            const std::string M = ExportNaming::Lower(Model);
+            return M.rfind("wpn_t9_", 0) == 0 || M.rfind("attach_t9_", 0) == 0;
+        }
 
         // each picked fast file pulled from CASC (with its .fd patch) into the cache
         bool ResolveZones(const std::string& Install, const std::vector<std::string>& Names, const ExportOptions& Options,

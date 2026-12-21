@@ -14,6 +14,7 @@
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwEntityKeys.h"
 #include "Games/IW/Vfx.h"
+#include "Games/MWIII/MWIIICamo.h"
 #include "Games/MWIII/MWIIIReaders.h"
 #include "Games/Treyarch/TreyarchPackages.h"
 
@@ -84,6 +85,9 @@ namespace MWIIIFamily
                                           Ents, IwEntityKeys::Scheme::Fields);
             IwctxReaders::ExportMapEnts(C, T, Name(), Ents);
         });
+        // movie (0x38, the same in both titles and campaigns): the film's size u64 0x10, its keys' pointer 0x18,
+        // their count u32 0x20, a piece's size u32 0x24; an image at 0x30
+        ExportsMovies({ "movie", { { -1, 0x18, 0x20, 0x24, 0x10 } } });
         // scriptable and scriptablevariant: no key/value table, dumped by offset
         ExportsStructDumps(Kind::Scriptables, { { "scriptable" }, { "scriptablevariant" } }, Decrypt);
         Exports(Kind::Fx, [this](const Context& C, Totals& T) {
@@ -155,6 +159,27 @@ namespace MWIIIFamily
 
     // what other zones' LODs name and this one holds (the install index's parts): its xmodelsurfs with
     // surfaces, by name hash
+    // A weapon part's transient zone, mp_<av|aw|ww|wv>_<part>_tr: the view and world models of a weapon's
+    // part, with its variants (att_vm_p01_ar_mike4_rec_v11_att_vm_p01_ar_mike4_rec_v0). Its name does not
+    // give its models' (Modern Warfare III's mp_av_ zones: 1 965 of 3 863 alone; the world models' l13
+    // suffixes): they are read. On every one of the install's zones: 16 776 models of 3 195 zones in
+    // Modern Warfare II, 30 560 of 7 034 in III, every one named.
+    bool WeaponPartZone(const std::string& Zone)
+    {
+        const std::string N = ExportNaming::Lower(fs::path(Zone).stem().string());
+        return N.size() > 9 && N.ends_with("_tr") &&
+               (N.starts_with("mp_av_") || N.starts_with("mp_aw_") || N.starts_with("mp_ww_") || N.starts_with("mp_wv_"));
+    }
+
+    void FamilyZone::Listed(std::vector<DiskGame::AssetId>& Out) const
+    {
+        if (!WeaponPartZone(Name())) return;
+        std::vector<std::pair<DiskGame::AssetId, int64_t>> All;
+        ZonekitZone::DefinesAt(All);
+        for (auto& [Id, Pos] : All)
+            if (Id.K == Kind::Model) Out.push_back(std::move(Id));
+    }
+
     void FamilyZone::Parts(std::vector<std::pair<std::string, uint64_t>>& Out) const
     {
         if (!S.MeshesBeside) return;
@@ -210,6 +235,7 @@ namespace MWIIIFamily
             const std::string N = StringAt(PointerAt(Pos + ModelName));
             if (!N.empty()) return Strings::Replace(N, "::", "_");
         }
+        if (K == Kind::Video) return IwctxReaders::MovieName(At<uint64_t>(Image(), Pos));
         const char* Prefix = K == Kind::Model ? "xmodel" : K == Kind::Anim ? "xanim" : K == Kind::Image ? "ximage"
                            : K == Kind::Sound ? "xsound" : K == Kind::Script ? "script" : K == Kind::Rawfile ? "rawfile"
                            : K == Kind::Data ? "stringtable" : K == Kind::Material ? "xmaterial" : K == Kind::Fx ? "vfx" : "asset";
@@ -245,6 +271,11 @@ namespace MWIIIFamily
         // the byte a hashed title's book keeps beside the images (elsewhere its sort key, not known in this
         // family): its surface flags' low byte, which holds the bit of a material never drawn
         L.SortKey = S.MatFlags;
+        if (S.MatRowCount >= 0)
+        {
+            L.RowState = S.CamoWord.Takes, L.RowSemantic = S.CamoWord.Semantic, L.RowAt = (int64_t)S.CamoWord.Component * 4;
+            L.RowSlots = S.MatRowSlots, L.RowCount = S.MatRowCount, L.Rows = S.MatRows;
+        }
         // its atlas too, where the effects' headers are read as the zones defining them have them
         if (S.FxMaterialsElsewhere) L.AtlasRows = S.VfxLayout().MaterialAtlasRows, L.AtlasCols = S.VfxLayout().MaterialAtlasCols;
         const auto Headers = MaterialHeaders();
@@ -259,10 +290,10 @@ namespace MWIIIFamily
         const CoDAssets::Scoped Using(ImagesElsewhere(), [this](const std::string& Hash, IWMaterialBooks::ImageList& Out) {
             return HashedImagesElsewhere(Hash, Out, [](uint64_t H) { return CoDAssets::GetHashedName("ximage", H); });
         });
-        const CoDAssets::Scoped Flags(FlagsElsewhere(), [this](const std::string& Hash, uint8_t& Surface) {
+        const CoDAssets::Scoped Flags(FlagsElsewhere(), [this](const std::string& Hash, uint8_t& Surface, uint8_t& TakesCamo) {
             IWMaterialBooks::Extra E;
             if (S.MatFlags < 0 || MaterialsElsewhere == nullptr || !MaterialsElsewhere->Details(Hash, E) || E.SortKey < 0) return false;
-            Surface = (uint8_t)E.SortKey;
+            Surface = (uint8_t)E.SortKey, TakesCamo = E.State;
             return true;
         });
         const CoDAssets::Scoped Tally(UnpaintedTally(), &LeftUnpainted);
@@ -371,8 +402,11 @@ namespace MWIIIFamily
         for (const auto& I : Walk().Instances)
             if (OwnerIs(I, "image") && !IsReference(Kind::Image, AssetName(Kind::Image, I.Pos), I.Pos)) L.Order.push_back(I.Pos);
         // the header past its hash (format, sizes, the levels' keys), the in-zone pixels, the extension
-        L.KeyOf = [this](int64_t Pos, const std::string& Extension) {
+        // a camo's flipbooks whole, when the models wear one (a plain export writes an array's first slice)
+        const bool Sheets = !C.Camo.empty() && C.Camo != "none" && C.Camo != "list";
+        L.KeyOf = [this, Sheets](int64_t Pos, const std::string& Extension) {
             ExportWriters::ContentKey Key;
+            if (Sheets) Key.Mix(1);
             const auto& Img = Image();
             for (int64_t K = 8; K < ImageHeaderEnd && Pos + K < (int64_t)Img.size(); K++) Key.Mix(Img[(size_t)(Pos + K)]);
             const int64_t Pixels = Off(PointerAt(Pos + S.ImagePixels));
@@ -381,7 +415,8 @@ namespace MWIIIFamily
                 for (uint32_t K = 0; K < Size; K++) Key.Mix(Img[(size_t)Pixels + K]);
             return Key.Mix(Extension).Key();
         };
-        L.Decode = [this](int64_t Pos, const std::string& Name) {
+        L.Decode = [this, Sheets](int64_t Pos, const std::string& Name) {
+            const CoDAssets::Scoped Whole(ArraysAsSheets(), bool(Sheets));
             return S.Read.Image(XImage_t(ImageUsageType::DiffuseMap, 0, Live().Addr((uint64_t)Pos), Name));
         };
         L.FailWhy = [this](int64_t Pos) { return std::string(Off(PointerAt(Pos + S.ImagePixels)) >= 0 ? "in zone" : "streamed"); };

@@ -76,3 +76,13 @@ The same choice covers Modern Warfare 4's Warzone cosmetic zones that only the C
 (`wz26_tr_cdn`, 46 066 zones of 33 to 170 KB, 2 GB in all, marked CDN in the zone list): one is downloaded when
 you export it, never to list or index the install, and kept in the same folder. Without the choice
 (or offline) the export lists the zone as needing a download and writes nothing for it.
+
+It also covers the films of Modern Warfare II, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4
+that only the CDN holds (most store, bundle and loadout videos: about 160 of MWII's, 500 of MWIII's,
+1 000 of Black Ops 6's, 1 600 of Black Ops 7's and 1 100 of Modern Warfare 4's, a few MB to a few
+hundred MB each). The install index knows each film's size and where it is without downloading
+anything; Load Game marks those films **CDN** with their size, and `disk-where --type video` gives
+`film_cdn <bytes>`. A film is downloaded, in 2 MB pieces from the same server as the images, when you
+preview or export it (the GUI shows the MB downloaded), then kept in the same folder: it is downloaded
+whole before it plays. Without the choice (or offline) it is listed as `absent` and the command line's
+report counts it (`films_not_downloaded`).

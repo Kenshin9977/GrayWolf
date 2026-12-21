@@ -7,6 +7,8 @@
 #include "ExportNaming.h"      // CharacterBaseName
 #include "CastReader.h"        // ReadAnimClip
 #include "SkeletalPreview.h"   // EvaluateSkeletonPose / SkinPreviewGeometry
+#include "ImGuiDialogs.h"      // ContainsNoCase
+#include "PickList.h"          // the camo list
 #include "SettingsManager.h"   // the screenshot's scale, the lighting
 #include "ImGuiBlender.h"      // a map's Open in Blender
 #include "ImGuiTheme.h"        // the title font, icons
@@ -66,13 +68,20 @@ namespace ShellUi
         void RequestMesh(ViewportState& V, const std::string& Key, PreviewLoader::Job Build)
         {
             GpuMesh Cached;
-            if (V.Loader.Request(Key, std::move(Build), Cached)) { V.Mesh = std::move(Cached); ResetCamera(V); }
+            if (V.Loader.Request(Key, std::move(Build), Cached)) { V.Mesh = std::move(Cached); ShowMesh(V); }
         }
 
         void RequestModels(ShellState& S, const std::vector<std::string>& Paths)
         {
             std::string Key = "models";
-            for (const auto& P : Paths) Key += "|" + P;
+            for (const auto& P : Paths)
+            {
+                Key += "|" + P;
+                // written again in another camo: another model (its description says which)
+                std::error_code Ec;
+                const auto At = std::filesystem::last_write_time(Materials::SidecarPath(P), Ec);
+                if (!Ec) Key += "@" + std::to_string(At.time_since_epoch().count());
+            }
             ComPtr<ID3D11Device> D = S.Dev;
             RequestMesh(S.Viewport, Key, [D, Paths](const std::function<bool()>& Cancelled) {
                 PreviewGeometry Geo;
@@ -128,6 +137,7 @@ namespace ShellUi
             else if (Sel.Kind == 2)             ImGui::TextDisabled("sound  \xC2\xB7  %s", FormatSize(Sel.SizeBytes).c_str());
             else if (Sel.Kind == 3)             ImGui::TextDisabled("animation  \xC2\xB7  %s", FormatSize(Sel.SizeBytes).c_str());
             else if (Sel.Kind == 5)             ImGui::TextDisabled("%s", V.FxPanel.Summary().c_str());
+            else if (Sel.Kind == 6)             ImGui::TextDisabled("video  \xC2\xB7  %s  \xC2\xB7  %s", Sel.Format.c_str(), FormatSize(Sel.SizeBytes).c_str());
             Theme::PopFont();
             // a map export, or a model's with its <model>_import.py: its .blend, or its import
             if (Sel.Kind == 4 || Sel.Kind == 0) DrawOpenInBlender(Sel.Path);
@@ -373,6 +383,94 @@ namespace ShellUi
         }
 
         // 3D model, map, or an animated model - same GPU mesh, same orbit viewport
+        // The camo row of a weapon previewed from Load Game: its camo, the list to choose another from (read
+        // the first time it is opened), and a moving one's pause
+        void DrawCamoBar(ShellState& S)
+        {
+            ViewportState& V = S.Viewport;
+            PreviewCamos& C = S.Camos;
+            const auto Label = [](const DiskGame::IDiskZone::CamoChoice& K) { return K.Display.empty() ? K.Name : K.Display; };
+            std::string Worn = C.Worn.empty() ? "None" : C.Worn;
+            for (const auto& K : C.List)
+                if (K.Name == C.Worn) Worn = Label(K);
+            const bool Open = ImGui::Button((C.Busy ? "Camo: reading\xE2\x80\xA6###camo" : "Camo: " + Worn + "###camo").c_str()) || V.CamoOpen;
+            const ImVec2 Under(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 4.0f);
+            if (ImGui::IsItemHovered() && !C.Listed) ImGui::SetTooltip("Choose the camo it wears (the first time, its zone is read whole: some seconds)");
+            V.CamoOpen = false;
+            if (Open)
+            {
+                ImGui::OpenPopup("##camos");
+                if (!C.Listed) C.WantList = true;
+            }
+            if (V.Mesh.CamoMoves)
+            {
+                ImGui::SameLine();
+                if (Theme::IconButton("camoplay", V.CamoPlaying ? Theme::Icon::Pause : Theme::Icon::Play, V.CamoPlaying ? "Pause the camo" : "Play the camo"))
+                    V.CamoPlaying = !V.CamoPlaying;
+            }
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 8));
+            ImGui::SetNextWindowPos(Under, ImGuiCond_Appearing);
+            if (ImGui::BeginPopup("##camos"))
+            {
+                const float Em = ImGui::GetFontSize();
+                if (!C.Listed) ImGui::TextDisabled("Reading the camos\xE2\x80\xA6");
+                else if (C.List.empty()) ImGui::TextDisabled("This model wears no camo");
+                else
+                {
+                    ImGui::SetNextItemWidth(Em * 14.0f);
+                    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+                    ImGui::InputTextWithHint("##camofilter", "Search\xE2\x80\xA6", V.CamoFilter, sizeof(V.CamoFilter));
+                    ImGui::SameLine();
+                    if (Theme::Pill("Animated", V.CamoMovingOnly)) V.CamoMovingOnly = !V.CamoMovingOnly;
+                    // the rows: -1 the weapon without one, when nothing is searched
+                    std::vector<int> Shown;
+                    if (V.CamoFilter[0] == 0) Shown.push_back(-1);
+                    for (int K = 0; K < (int)C.List.size(); K++)
+                        if ((!V.CamoMovingOnly || C.List[K].Moves) && (V.CamoFilter[0] == 0 || ContainsNoCase(Label(C.List[K]), V.CamoFilter) || ContainsNoCase(C.List[K].Name, V.CamoFilter)))
+                            Shown.push_back(K);
+                    if (ImGui::BeginChild("##camolist", ImVec2(Em * 22.0f, Em * 22.0f)))
+                    {
+                        int Picked = -2;
+                        PickList::Rows({ PickList::Selection, (int)Shown.size(), [&](int I, bool On) { if (On) Picked = Shown[I]; }, [](bool) {} },
+                                       [&](ImGuiListClipper& Clip) {
+                            while (Clip.Step())
+                                for (int I = Clip.DisplayStart; I < Clip.DisplayEnd; I++)
+                                {
+                                    const int K = Shown[I];
+                                    const std::string Name = K < 0 ? std::string() : C.List[K].Name;
+                                    ImGui::PushID(K);
+                                    PickList::Item(I);
+                                    ImGui::Selectable(K < 0 ? "None" : Label(C.List[K]).c_str(), Name == C.Worn, ImGuiSelectableFlags_NoAutoClosePopups);
+                                    if (K >= 0 && C.List[K].Moves)
+                                    {
+                                        ImGui::SameLine();
+                                        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - Em * 1.4f));
+                                        ImGui::PushStyleColor(ImGuiCol_Text, Theme::Muted);
+                                        ImGui::TextUnformatted(Theme::Icon::Play);
+                                        ImGui::PopStyleColor();
+                                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Animated");
+                                    }
+                                    ImGui::PopID();
+                                }
+                        });
+                        if (Picked >= -1 && !C.Busy)
+                            if (const std::string Name = Picked < 0 ? std::string() : C.List[Picked].Name; Name != C.Worn)
+                                C.Wear = Name, C.WantWear = true, V.KeepCamera = true;
+                    }
+                    ImGui::EndChild();
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::PopStyleVar();
+        }
+        // the model shown is the one Load Game previewed, with camos to choose from
+        bool ShowsPreviewed(const ShellState& S)
+        {
+            if (S.Camos.Model.empty() || S.Selected < 0) return false;
+            const Item& I = S.Catalog.Models[S.Selected];
+            return I.Kind == 0 && ContainsNoCase(I.Path, "graywolf_preview") && ContainsNoCase(I.Path, ("\\" + ExportNaming::SafeFileName(S.Camos.Model) + "\\").c_str());
+        }
+
         void Draw3DView(ShellState& S, int SelKind)
         {
             const auto& Models = S.Catalog.Models;
@@ -405,7 +503,10 @@ namespace ShellUi
                     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2, 4));
                     if (ImGui::BeginChild("##viewtools", ImVec2(0, 0), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
                                           ImGuiWindowFlags_NoScrollbar))
+                    {
                         DrawScreenshotBar(V, SelKind == 3 && !V.AnimRigPaths.empty() ? V.AnimRigLabel.substr(0, V.AnimRigLabel.find(' ')) + "_" + Models[S.Selected].Name : Models[S.Selected].Name);
+                        if (ShowsPreviewed(S)) DrawCamoBar(S);
+                    }
                     ImGui::EndChild();
                     ImGui::PopStyleVar(2);
                     ImGui::PopStyleColor();
@@ -455,6 +556,11 @@ namespace ShellUi
         FitCamera(V);
     }
 
+    void ShowMesh(ViewportState& V)
+    {
+        if (!std::exchange(V.KeepCamera, false)) ResetCamera(V);
+    }
+
     void SyncAnimRigs(ShellState& S, bool Walking)
     {
         if (Walking || S.RigModelsVersion == S.Catalog.ModelsVersion + 1) return;
@@ -469,10 +575,11 @@ namespace ShellUi
     {
         const auto& Models = S.Catalog.Models;
         ViewportState& V = S.Viewport;
-        static const char* KindNames[] = { "model", "image", "audio", "anim", "map", "fx" };
-        AppLog::Timer Preview(std::string("preview ") + KindNames[Models[i].Kind % 6] + " " + Models[i].Path, spdlog::level::info, 300);
+        static const char* KindNames[] = { "model", "image", "audio", "anim", "map", "fx", "video" };
+        AppLog::Timer Preview(std::string("preview ") + KindNames[Models[i].Kind % 7] + " " + Models[i].Path, spdlog::level::info, 300);
         S.Selected = i;
         V.ImageSRV.Reset(); V.ImageW = V.ImageH = 0;
+        UnloadVideo(V);   // before the sound it plays
         V.Audio.Unload(); // stop / release any audio from the previous selection
         V.AnimClipOk = false; V.AnimModelPick = -1; V.AnimBindOk = false; V.AnimPlaying = false; V.AnimFrame = 0.0f;
         V.AnimRigPaths.clear(); V.AnimRigLabel.clear(); V.AnimRigScore = 0; V.AnimRigManual = false;
@@ -503,6 +610,7 @@ namespace ShellUi
         {
             V.ImageSRV = LoadImageSRV(S.Dev.Get(), Sel.Path, Sel.Format, V.ImageW, V.ImageH);
         }
+        else if (Sel.Kind == 6) LoadVideo(S, Sel);
         else if (Sel.Kind == 2) // audio: decode straight to PCM for playback + waveform
         {
             AppLog::Timer Decode("audio decode");
@@ -606,6 +714,7 @@ namespace ShellUi
             DrawAudioPlayer(V.Audio, S.Catalog.Models[S.Selected].Format);
         }
         else if (SelKind == 5) V.FxPanel.Draw(); // an effect: FxPreviewPanel
+        else if (SelKind == 6) DrawVideoView(S);
         else if (SelKind == 3) {} // anim with no model picked yet (or it failed to load) - the picker
                                    // UI above already covers this; nothing more to show here.
         else DrawEmptyView();

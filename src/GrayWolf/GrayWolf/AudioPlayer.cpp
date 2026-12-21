@@ -170,6 +170,15 @@ bool AudioPlayer::Load(const std::string& path, const std::string& formatHint)
     ma_uint64 framesRead = 0;
     if (!DecodePcm(path, formatHint, pcm, channels, rate, framesRead))
         return false;
+    return LoadPcm(std::move(pcm), rate, channels);
+}
+
+bool AudioPlayer::LoadPcm(std::vector<float>&& pcm, unsigned rate, unsigned channels)
+{
+    Unload();
+    if (rate == 0 || channels == 0 || pcm.size() < channels) return false;
+    const ma_uint64 framesRead = pcm.size() / channels;
+    pcm.resize((size_t)framesRead * channels);
 
     // Move the PCM into the impl so the audio buffer can reference it for the object's lifetime.
     m_impl->Pcm    = std::move(pcm);

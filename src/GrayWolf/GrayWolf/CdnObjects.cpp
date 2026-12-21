@@ -57,6 +57,7 @@ namespace
 
     std::mutex SkippedLock;
     std::unordered_set<uint64_t> SkippedKeys;
+    std::unordered_set<std::string> SkippedFilms;
 
     // at most two requests per host at once; a host failing three times running is left alone
     // for the session, a URL that failed is not asked again
@@ -340,6 +341,18 @@ size_t CdnObjects::Skipped()
 {
     std::lock_guard<std::mutex> Lock(SkippedLock);
     return SkippedKeys.size();
+}
+
+void CdnObjects::NoteFilmSkipped(const std::string& Name)
+{
+    std::lock_guard<std::mutex> Lock(SkippedLock);
+    SkippedFilms.insert(ExportNaming::Lower(Name));
+}
+
+size_t CdnObjects::FilmsSkipped()
+{
+    std::lock_guard<std::mutex> Lock(SkippedLock);
+    return SkippedFilms.size();
 }
 
 void CdnObjects::AttachAsker()

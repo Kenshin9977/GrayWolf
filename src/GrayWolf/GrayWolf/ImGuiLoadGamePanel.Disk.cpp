@@ -384,7 +384,9 @@ void LoadGamePanel::DoListDiskZones()
 
 void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGame::ExportOptions& Options, const std::string& Install)
 {
-    auto Ix = DiskGame::ZoneIndex::Kept(Game, Options, Install, true);
+    // the index as it is kept; its side file, when stale, caught up behind (StartCatchUp)
+    auto Ix = DiskGame::ZoneIndex::Kept(Game, Options, Install);
+    if (Ix && !Ix->SideKept()) StartCatchUp(Game, Options, Install);
     std::vector<std::string> Listed;
     {
         std::lock_guard<std::mutex> Lk(Mutex);
@@ -448,6 +450,48 @@ void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGa
     std::vector<DiskGame::CdnAsset> Cdn;
     if (Counted) Cdn = Ix->OnCdn(Game, Options, Install);
     KeepIndex(Counted ? std::move(Ix) : nullptr, std::move(Cdn));
+}
+
+void LoadGamePanel::StartCatchUp(const DiskGame::IDiskGame& Game, const DiskGame::ExportOptions& Options, const std::string& Install)
+{
+    {
+        std::lock_guard<std::mutex> Lk(Mutex);
+        if (CatchingUp.load() || !CatchUpTried.insert(std::string(Game.Id()) + "|" + Install).second) return;
+        CatchUpStep = "starting";
+    }
+    if (CatchUp.joinable()) CatchUp.join();   // (the last one ended: CatchingUp false)
+    CatchingUp.store(true);
+    CatchUpCancel.store(false);
+    DiskGame::ExportOptions O = Options;
+    O.IndexInBackground = true;
+    CatchUp = std::thread([this, &Game, O, Install] {
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        WraithX::InitializeAPI();
+        const auto Start = std::chrono::steady_clock::now();
+        AppLog::Log().info("load game: the {} install index's camos, films and weapon parts caught up in the background", Game.Id());
+        const auto Ix = DiskGame::ZoneIndex::Kept(Game, O, Install, true, [&](size_t Done, size_t Count) {
+            std::lock_guard<std::mutex> Lk(Mutex);
+            CatchUpStep = "zone " + std::to_string(std::min(Done + 1, Count)) + "/" + std::to_string(Count);
+        }, &CatchUpCancel);
+        const bool Made = Ix && Ix->SideKept();
+        AppLog::Log().info("load game: the {} install index caught up: {} in {}", Game.Id(), Made ? "done" : "not made",
+                           Clock(std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count()));
+        {
+            std::lock_guard<std::mutex> Lk(Mutex);
+            CatchUpStep.clear();
+        }
+        CaughtUp.store(Made);
+        CatchingUp.store(false);
+    });
+}
+
+// Worker: the counts read again for the game and folder shown, once the side file is caught up
+void LoadGamePanel::DoRecount()
+{
+    WraithX::InitializeAPI();
+    if (Disk == nullptr) return;
+    const std::string Install = GameBuf;
+    ReadZoneCounts(*Disk, DiskOptions(*Disk, Install), Install);
 }
 
 // Worker: the picked zones' kinds sampled (the ticked ones and those exported by default, so that
@@ -671,8 +715,8 @@ void LoadGamePanel::DoDiskExport()
 
 bool LoadGamePanel::Working()
 {
-    if (Busy.load() || Detecting || !ScannedOnce) return true;
-    if (Disk == nullptr || !Shown) return false;
+    if (Busy.load() || Detecting || !ScannedOnce || Films.Listing()) return true;
+    if (Disk == nullptr || !Shown || OnFilms) return false;
     std::lock_guard<std::mutex> Lock(Mutex);
     return DiskZonesFor != ListedFor(*Disk, DiskOptions(*Disk, GameBuf));
 }
@@ -1469,7 +1513,7 @@ void LoadGamePanel::StartExport()
         for (const auto& A : *Assets)
         {
             ExportKinds.insert(A.K);
-            const auto In = Ix->DefinedIn(A);
+            const auto In = Ix->HeldIn(A);
             const auto Kept = std::find_if(In.begin(), In.end(), [&](size_t Z) { return Spoken.Wants(Disk->LanguageOfZone(Ix->Zones()[Z])); });
             if (!In.empty()) Zones.insert(Kept != In.end() ? *Kept : In.front());
         }

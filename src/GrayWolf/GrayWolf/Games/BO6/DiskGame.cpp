@@ -13,9 +13,12 @@
 #include "Games/BO6/TechsetFormat.h"
 #include "Games/BO6/VfxLayout.h"
 #include "GameBlackOps6.h"
+#include "Games/IW/IwCamoBook.h"
 #include "Games/IW/IwCamoItems.h"
+#include "Games/IW/IwCamoLayers.h"
 #include "Games/IW/IwctxAnimOwners.h"
 #include "Games/IW/IwctxReaders.h"
+#include "Games/IW/IwHeadList.h"
 #include "Games/IW/IwLanguageNames.h"
 #include "Games/IW/IwWeaponStats.h"
 #include "HalfFloats.h"
@@ -161,12 +164,20 @@ namespace
                 EntityStrings(Ents);
                 IwctxReaders::ExportMapEnts(C, T, Name(), Ents);
             });
-            // camo (0x4e0): Black Ops 7's layout (Games/BO7/DiskGame.cpp), its name hash at 0, 35 image
-            // pointers from 8 to 0x118, a materialanimation at 0x120; its item a script bundle (IwCamoItems)
+            // camo (0x4e0): Black Ops 7's layout (Games/BO7/DiskGame.cpp), its name hash at 0, 36 image
+            // pointers from 8 to 0x120, a materialanimation at 0x128; its layers IwCamoLayers', its item a
+            // script bundle (IwCamoItems). The campaign's (0x418): four images a layer and the distortion
+            // map to 0xf0, its materialanimation there (bo6sp tables: 0xf0 f25a5f10, its 0x78)
             {
                 CamoLayout L;
-                L.ImagesFrom = 8, L.ImagesTo = 0x120;
-                L.Assets = { { "materialanimation", 0x120 } };
+                const int64_t Animation = this->Campaign ? 0xf0 : 0x128;
+                L.ImagesFrom = 8, L.ImagesTo = Animation;
+                L.Assets = { { "materialanimation", Animation } };
+                // (the campaign's camos not held against its zones: no layers written)
+                if (!this->Campaign)
+                    L.Extra = [this](int64_t Camo, nlohmann::ordered_json& Out) {
+                        IwCamoLayers::Describe(Image(), Camo, IwCamoLayers::BlackOps6(), [this](int64_t Field) { return Off(PointerAt(Field)); }, Out);
+                    };
                 L.HashName = [](const std::string& Type, uint64_t Hash) { return GameBlackOps6::HashedName(Type == "image" ? "ximage" : Type.c_str(), Hash); };
                 L.Describe = [this](const std::map<uint64_t, std::string>& Camos, std::map<uint64_t, nlohmann::ordered_json>& Out) {
                     const auto Index = Game != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Game, Options, Install) : nullptr;
@@ -174,6 +185,9 @@ namespace
                 };
                 ExportsCamos(std::move(L));
             }
+            // movie (0x68): a film's keys (pointer 0x10, u32 count 0x18, a piece's size u32 0x1c), the file's
+            // size u64 0x20; a second list at 0x30, empty in every one read. The campaign's keys 16 bytes apart
+            ExportsMovies({ "movie", { { -1, 0x10, 0x18, 0x1c, 0x20 } }, this->Campaign ? 0x10 : 8 });
             // the weapon assets as struct dumps (Black Ops 7's types), a weapon's name at 8, an
             // attachment's at 0x238 (the campaign's 0x128, its fields by offset only), the fields the
             // weapon stats prove named (StatsLayout)
@@ -284,11 +298,23 @@ namespace
             }
             const char* Type = K == Kind::Model ? "xmodel" : K == Kind::Anim ? "xanim" : K == Kind::Image ? "ximage" : K == Kind::Script ? "script"
                              : K == Kind::Rawfile ? "rawfile" : K == Kind::Data ? "stringtable" : K == Kind::Camo ? "camo" : "asset";
+            if (K == Kind::Video) return IwctxReaders::MovieName(At<uint64_t>(Image(), Pos));
             std::string Name = GameBlackOps6::HashedName(Type, At<uint64_t>(Image(), Pos));
             // a camo no index names: by its camo item's ref (the name the game hashes)
             if (K == Kind::Camo && Name.rfind("camo_", 0) == 0)
                 if (const auto It = CamoItems().find(At<uint64_t>(Image(), Pos) & 0x7FFFFFFFFFFFFFFFull); It != CamoItems().end()) return It->second.Ref;
             return Name;
+        }
+        // a weapon's camos (the multiplayer's): laid as Black Ops 7's, the weapon shaders' code the same (2a993d63539b0ff1);
+        // the material's layers are 14 slots long (MaterialAdapter), their masks at the same place in each
+        static constexpr IwCamoLook::Slots CamoSlots{ 0x6a, 14, 0x0a, 2 };
+        std::shared_ptr<const Materials::ICamo> CamoNamed(const std::string& Name) override
+        {
+            return Campaign ? nullptr : IwCamoBook::Camos(*this, Game, Options, Install, CamoSlots).Named(Name);
+        }
+        std::vector<CamoChoice> CamosOf(const std::string& Model) override
+        {
+            return Campaign ? std::vector<CamoChoice>() : IwCamoBook::Camos(*this, Game, Options, Install, CamoSlots).Of(Model, MaterialsOf(Model));
         }
         // the zone's camo items by camo hash (IwCamoItems), found once by their "ref" field alone
         const std::map<uint64_t, IwCamoItems::Item>& CamoItems() const
@@ -1229,14 +1255,22 @@ namespace
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }
+        // a zone's camos and films counted by its own asset list (IwHeadList)
+        bool HeadCounts(const std::string& Path, std::map<Kind, size_t>& Out) const override
+        {
+            return IwHeadList::Counts(Campaign ? "bo6sp" : "bo6", Path, IwHeadList::SideTypes(), Out);
+        }
         // the zones holding camos (cod24\global_shared_mp 1 744 of 1 772, global, ww_global_shared_mp,
         // code_post_gfx), which an index of before them reads again
         bool IndexRereads(Kind K, const std::string& Zone) const override
         {
+            if (K == Kind::Video) return IwctxReaders::MayHoldMovies(Zone);
             if (K != Kind::Camo) return true;
             const std::string S = ExportNaming::Lower(std::filesystem::path(Zone).stem().string());
             return S == "global" || S == "code_post_gfx" || S.ends_with("global_shared_mp");
         }
+
+        bool MayWearCamo(const std::string& Model) const override { return !Campaign && IwCamoBook::WeaponModel(Model); }
 
         // the string cipher's strings (DiskGame::EnsureStringCipher): the zones' script strings
         const DiskGame::CipherSource* CipherStrings() const override

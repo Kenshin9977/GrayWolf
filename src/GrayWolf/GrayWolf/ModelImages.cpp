@@ -6,6 +6,7 @@
 #include "ExportNaming.h"     // Lower
 #include "ExportWriters.h"    // MakeDirs
 #include "LiveExport.h"       // SemanticName
+#include "CamoDescription.h"
 #include "MaterialDescription.h"
 #include "MaterialSplit.h"
 #include "SettingsManager.h"
@@ -314,6 +315,17 @@ namespace
                     OwnPaths(D, nullptr, [&](std::string&, const std::string& Rest, const std::string& Shared) {
                         Wanted.emplace(ExportNaming::Lower(Rest), std::make_pair(Rest, Shared));
                     });
+                // the maps of the camo it wears, its mask being the base material's
+                for (const Materials::CamoMaterial& M : Side.Camo ? Side.Camo->Materials : std::vector<Materials::CamoMaterial>())
+                {
+                    Materials::CamoSet One;
+                    One.Materials = { M };
+                    const std::string Folders[2] = { MaterialFolder(M.Material), MaterialFolder(M.Base) };
+                    Materials::ForEachPath(One, [&](std::string& Path) {
+                        const std::string Rest = BelowOwn(Path);
+                        if (!Rest.empty()) Wanted.emplace(ExportNaming::Lower(Rest), std::make_pair(Rest, SharedRest(SharedRest(Rest, Folders[0]), Folders[1])));
+                    });
+                }
                 // the material's other images (its "sources": a texture no role reads, an engine
                 // built-in no zone writes): placed when there
                 for (const RawMaterial& M : Mats)

@@ -29,6 +29,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <unordered_map>
 #include <string_view>
 #include <thread>
@@ -261,30 +262,42 @@ namespace
         if (Asks.empty()) return Out;
         const auto Start = Clock::now();
         // the zones by folder and file name without extension, and the language each is of
+        // (those a game leaves out of its index too, Modern Warfare III's: after the index's in All)
         std::map<std::pair<std::string, std::string>, size_t> ByStem;
-        for (size_t I = 0; I < Names.size(); I++)
+        std::vector<std::string> All = Names, Listed;
+        if (std::string Why; Game.ListZones(Install, Options, Listed, Why)) All.insert(All.end(), Listed.begin(), Listed.end());
+        for (size_t I = 0; I < All.size(); I++)
         {
-            const fs::path P(Names[I]);
-            ByStem[{ Lower(P.parent_path().string()), Lower(P.stem().string()) }] = I;
+            const fs::path P(All[I]);
+            const std::pair Stem(Lower(P.parent_path().string()), Lower(P.stem().string()));
+            if (I < Names.size()) ByStem[Stem] = I;
+            else ByStem.emplace(Stem, I);
         }
         const std::string Text = Languages::OfInstall(Install).Text;
         // the language zone of a zone stem beside zone Z, as the install speaks, else English, else any
-        // (English alone: the English one)
+        // (English alone: the English one); none beside it: those of the folders there (french\fra_global_mp.ff
+        // for an install's own global_mp.ff)
         const auto LanguageZone = [&](size_t Z, const std::string& Stem, bool EnglishAlone = false) -> std::optional<size_t> {
-            const std::string Dir = Lower(fs::path(Names[Z]).parent_path().string());
-            std::optional<size_t> English, Any;
-            for (auto It = ByStem.lower_bound({ Dir, std::string() }); It != ByStem.end() && It->first.first == Dir; ++It)
+            const std::string Dir = Lower(fs::path(Names[Z]).parent_path().string()), Wanted = Lower(Stem);
+            for (const bool Below : { false, true })
             {
-                const std::string& S = It->first.second;
-                const size_t U = S.find('_');
-                if (U == std::string::npos || S.compare(U + 1, std::string::npos, Lower(Stem)) != 0) continue;
-                const std::string Code = Languages::CodeOf(S.substr(0, U));
-                if (Code.empty()) continue;
-                if (!EnglishAlone && !Text.empty() && Code == Text) return It->second;
-                if (Code == "en" && !English) English = It->second;
-                if (!Any) Any = It->second;
+                std::optional<size_t> English, Any;
+                for (auto It = Below ? ByStem.begin() : ByStem.lower_bound({ Dir, std::string() });
+                     It != ByStem.end() && (Below || It->first.first == Dir); ++It)
+                {
+                    if (Below && (It->first.first.empty() || It->first.first == Dir || Lower(fs::path(It->first.first).parent_path().string()) != Dir)) continue;
+                    const std::string& S = It->first.second;
+                    const size_t U = S.find('_');
+                    if (U == std::string::npos || S.compare(U + 1, std::string::npos, Wanted) != 0) continue;
+                    const std::string Code = Languages::CodeOf(S.substr(0, U));
+                    if (Code.empty()) continue;
+                    if (!EnglishAlone && !Text.empty() && Code == Text) return It->second;
+                    if (Code == "en" && !English) English = It->second;
+                    if (!Any) Any = It->second;
+                }
+                if (Any) return English || EnglishAlone ? English : Any;
             }
-            return English || EnglishAlone ? English : Any;
+            return std::nullopt;
         };
         // each language zone asked for, its strings (key in upper case -> text)
         std::map<size_t, std::map<std::string, std::string>> Strings;
@@ -301,7 +314,7 @@ namespace
                 std::string Why;
                 {
                     const std::lock_guard<std::mutex> G(PackageLock());
-                    if (!Game.ResolveZones(Install, { Names[*L] }, Options, Paths, Why) || Paths.empty()) continue;
+                    if (!Game.ResolveZones(Install, { All[*L] }, Options, Paths, Why) || Paths.empty()) continue;
                 }
                 const auto Zone = Game.Open(Paths.front(), Options, Why);
                 if (!Zone) continue;
@@ -351,23 +364,30 @@ namespace
         return Out;
     }
 
-    // The kinds kept beside the index (<File>.side) rather than in it, each with its version: an index
+    // The kinds kept beside the index (<File>.side) rather than in it, each with its version
+    // (IDiskGame::SideVersion): an index
     // made before one (or before its version) gets it by reading again the zones that may hold it
     // (IDiskGame::IndexRereads: a camo is in a game's few global zones), not by being made again
     // whole. While a build runs, a zone's assets of these kinds are parts ("#side" US kind US name),
     // so a resumed build's partial file keeps them; taken out at its end.
-    constexpr std::pair<Kind, int> SideKinds[] = { { Kind::Camo, 1 } };
+    // (each with its version, IDiskGame::SideVersion: camo:2, or 3 for MWII/MWIII; video:2, a film's size and place)
+    constexpr Kind SideKinds[] = { Kind::Camo, Kind::Video };
+    // Whether a side kind concerns Game: the camos always (every side file names them), a later kind
+    // only where a reader of it exists, so that the other games' side files stay fresh
+    bool SideKindOf(const IDiskGame& Game, Kind K) { return K == Kind::Camo || Game.Kinds().count(K) != 0; }
     constexpr char SidePart[] = "#side";
     constexpr const char* SideHeader = "greyhound-index-side 1";
     bool IsSideKind(Kind K)
     {
-        return std::any_of(std::begin(SideKinds), std::end(SideKinds), [K](const auto& S) { return S.first == K; });
+        return std::find(std::begin(SideKinds), std::end(SideKinds), K) != std::end(SideKinds);
     }
     // "camo:1": what a side file was made for
-    std::string SideVersions()
+    std::string SideVersions(const IDiskGame& Game)
     {
         std::string S;
-        for (const auto& [K, V] : SideKinds) S += (S.empty() ? "" : " ") + std::string(KindName(K)) + ":" + std::to_string(V);
+        for (const Kind K : SideKinds)
+            if (SideKindOf(Game, K)) S += (S.empty() ? "" : " ") + std::string(KindName(K)) + ":" + std::to_string(Game.SideVersion(K));
+        if (Game.ListedVersion() > 0) S += " listed:" + std::to_string(Game.ListedVersion());
         return S;
     }
     bool IsSidePart(const std::pair<std::string, uint64_t>& P) { return P.first.rfind(SidePart, 0) == 0; }
@@ -380,17 +400,23 @@ namespace
         return Ec || Ec2 ? std::string() : std::to_string(Size) + " " + std::to_string(Time.time_since_epoch().count());
     }
 
-    // each zone's side assets, taken out of the zones' parts
-    std::vector<std::vector<AssetId>> TakeSide(std::vector<wolff::IndexedZone>& Read)
+    // each zone's side assets with what each weighs (the part's number its Bytes, a fourth field its
+    // A: a film's size and place, video:2), taken out of the zones' parts
+    using SideList = std::vector<std::vector<std::pair<AssetId, Weight>>>;
+    SideList TakeSide(std::vector<wolff::IndexedZone>& Read)
     {
-        std::vector<std::vector<AssetId>> Out(Read.size());
+        SideList Out(Read.size());
         for (size_t Z = 0; Z < Read.size(); Z++)
         {
             for (const auto& P : Read[Z].Parts)
             {
                 if (!IsSidePart(P)) continue;
                 const auto F = Split(P.first, Us);
-                if (F.size() == 3) Out[Z].push_back({ (Kind)std::atoi(F[1].c_str()), F[2] });
+                if (F.size() < 3) continue;
+                Weight W;
+                W.Bytes = P.second;
+                if (F.size() > 3) W.A = (uint32_t)std::strtoul(F[3].c_str(), nullptr, 10);
+                Out[Z].push_back({ { (Kind)std::atoi(F[1].c_str()), F[2] }, W });
             }
             std::erase_if(Read[Z].Parts, IsSidePart);
         }
@@ -398,27 +424,138 @@ namespace
     }
 
     // what is kept beside the index (ZoneIndex::Took reads it): a header, the index file's stamp,
-    // the side kinds' versions, then "asset\t<zone>\t<kind>\t<name>" and
-    // "label\t<kind>\t<name>\t<role>\t<text>" lines. Written after the index file.
-    void SaveSide(const std::string& File, const std::vector<std::vector<AssetId>>& Side, const LabelMap& Labels)
+    // the side kinds' versions, then "asset\t<zone>\t<kind>\t<name>[\t<bytes>\t<a>]" (its weight, when known) and
+    // "label\t<kind>\t<name>\t<role>\t<text>" lines, then "end\t<FNV-1a 64 of every byte before it>". Written
+    // after the index file, to a file of its own then moved over the side file (a reader sees the old file
+    // or the new one whole; a run killed while writing leaves the old one)
+    void SaveSide(const IDiskGame& Game, const std::string& File, const SideList& Side, const LabelMap& Labels)
     {
-        std::string Text = std::string(SideHeader) + "\nindex " + IndexStamp(File) + "\nkinds " + SideVersions() + "\n";
+        std::string Text = std::string(SideHeader) + "\nindex " + IndexStamp(File) + "\nkinds " + SideVersions(Game) + "\n";
         const auto Plain = [](const std::string& S) { return S.find_first_of("\t\n\r") == std::string::npos; };
         for (size_t Z = 0; Z < Side.size(); Z++)
-            for (const auto& A : Side[Z])
-                if (Plain(A.Name)) Text += "asset\t" + std::to_string(Z) + "\t" + KindName(A.K) + "\t" + A.Name + "\n";
+            for (const auto& [A, W] : Side[Z])
+                if (Plain(A.Name))
+                    Text += "asset\t" + std::to_string(Z) + "\t" + KindName(A.K) + "\t" + A.Name +
+                            (W.Bytes || W.A ? "\t" + std::to_string(W.Bytes) + "\t" + std::to_string(W.A) : std::string()) + "\n";
         for (const auto& [A, Roles] : Labels)
             for (const auto& [Role, T] : Roles)
                 if (Plain(A.second) && Plain(Role)) Text += std::string("label\t") + KindName(A.first) + "\t" + A.second + "\t" + Role + "\t" + T + "\n";
-        ExportWriters::WriteBytes(File + ".side", reinterpret_cast<const uint8_t*>(Text.data()), Text.size());
+        Text += "end\t" + Hex16(Fnv1a(Text)) + "\n";
+        // (the temporary file this process's own: a full build and an upgrade of another process may write at once)
+        const std::string Temp = File + ".side." + std::to_string(GetCurrentProcessId()) + "." +
+                                 std::to_string(std::hash<std::thread::id>()(std::this_thread::get_id())) + ".tmp";
+        {
+            std::ofstream Out(Temp, std::ios::binary | std::ios::trunc);
+            Out.write(Text.data(), (std::streamsize)Text.size());
+            Out.flush();
+            if (!Out)
+            {
+                Out.close();
+                std::error_code Ec;
+                fs::remove(Temp, Ec);
+                return;
+            }
+        }
+        // (a reader holding it open without delete sharing, an older GrayWolf's: tried again a while)
+        const std::wstring From = fs::path(Temp).wstring(), To = fs::path(File + ".side").wstring();
+        for (int Try = 0; Try < 100; Try++)
+        {
+            if (MoveFileExW(From.c_str(), To.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        std::error_code Ec;
+        fs::remove(Temp, Ec);
     }
-    // whether the side file beside File was made for it and for these side kinds
-    bool SideFresh(const std::string& File)
+    // The side file's text without its end line, when it is whole (its last line "end\t<the FNV-1a 64 of
+    // the bytes before it>"): a file cut short (killed while writing it in place, before SaveSide wrote it
+    // through a file of its own) or one of before the end line is none, made again as a stale one. Opened
+    // sharing deletion, so that a SaveSide moving its new file over it meanwhile does not wait.
+    bool ReadSide(const std::string& File, std::string& Body)
     {
-        std::ifstream In(File + ".side", std::ios::binary);
+        Body.clear();
+        const HANDLE H = CreateFileW(fs::path(File + ".side").wstring().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (H == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER Size{};
+        bool Ok = GetFileSizeEx(H, &Size) && Size.QuadPart > 0 && Size.QuadPart < (1ll << 31);
+        if (Ok)
+        {
+            Body.resize((size_t)Size.QuadPart);
+            DWORD Got = 0;
+            Ok = ReadFile(H, Body.data(), (DWORD)Body.size(), &Got, nullptr) && Got == Body.size();
+        }
+        CloseHandle(H);
+        // the end line: the last one, "end\t" and 16 hex digits
+        constexpr size_t EndSize = 4 + 16 + 1;
+        if (!Ok || Body.size() < EndSize || Body.back() != '\n' || (Body.size() > EndSize && Body[Body.size() - EndSize - 1] != '\n') ||
+            Body.compare(Body.size() - EndSize, 4, "end\t") != 0 ||
+            Body.compare(Body.size() - EndSize + 4, 16, Hex16(Fnv1a(Body.substr(0, Body.size() - EndSize)))) != 0)
+        {
+            Body.clear();
+            return false;
+        }
+        Body.resize(Body.size() - EndSize);
+        return true;
+    }
+    // whether the side file beside File was made for it and for these side kinds (and is whole: ReadSide)
+    bool SideFresh(const IDiskGame& Game, const std::string& File)
+    {
+        std::string Body;
+        if (!ReadSide(File, Body)) return false;
+        std::istringstream In(Body);
         std::string Head, Stamp, Versions;
-        return In && std::getline(In, Head) && Head == SideHeader && std::getline(In, Stamp) && std::getline(In, Versions) &&
-               Stamp == "index " + IndexStamp(File) && Versions == "kinds " + SideVersions();
+        return std::getline(In, Head) && Head == SideHeader && std::getline(In, Stamp) && std::getline(In, Versions) &&
+               Stamp == "index " + IndexStamp(File) && Versions == "kinds " + SideVersions(Game);
+    }
+
+    // The side file kept for this index file at other versions: which of its parts are still good (each
+    // side kind's assets and labels, when that kind is at its version; the listed assets, when the listed
+    // version is), so that an upgrade reads again only the zones of what changed
+    struct OldSide
+    {
+        std::set<Kind> Kept;          // the side kinds at their version (and those not of the game)
+        bool ListedKept = false;
+        SideList Assets;              // each zone's, with their weights (of every kind: a kind not kept keeps those of the zones not read again)
+        LabelMap Labels;              // of every kind
+        bool Has(Kind K) const { return IsSideKind(K) ? Kept.count(K) != 0 : ListedKept; }
+        bool AllKept() const { return Kept.size() == std::size(SideKinds); }
+    };
+    OldSide ReadOldSide(const IDiskGame& Game, const std::string& File, size_t Zones)
+    {
+        OldSide Out;
+        Out.Assets.assign(Zones, {});
+        for (const Kind K : SideKinds)
+            if (!SideKindOf(Game, K)) Out.Kept.insert(K);
+        Out.ListedKept = Game.ListedVersion() == 0;
+        std::string Body;
+        const bool Whole = ReadSide(File, Body);
+        std::istringstream In(Body);
+        std::string Head, Stamp, Versions;
+        if (!Whole || !std::getline(In, Head) || Head != SideHeader || !std::getline(In, Stamp) || Stamp != "index " + IndexStamp(File) ||
+            !std::getline(In, Versions) || !Versions.starts_with("kinds "))
+            return Out;
+        std::set<std::string> Had;
+        for (const auto& V : Split(Versions.substr(6), ' ')) Had.insert(V);
+        for (const Kind K : SideKinds)
+            if (Had.count(std::string(KindName(K)) + ":" + std::to_string(Game.SideVersion(K)))) Out.Kept.insert(K);
+        Out.ListedKept = Out.ListedKept || Had.count("listed:" + std::to_string(Game.ListedVersion())) != 0;
+        std::map<std::string, Kind> ByName;
+        for (const KindInfo& I : Kinds) ByName[I.Name] = I.Id;
+        for (std::string Line; std::getline(In, Line);)
+        {
+            const auto F = Split(Line, '\t');
+            if ((F.size() == 4 || F.size() == 6) && F[0] == "asset" && ByName.count(F[2]))
+            {
+                const size_t Z = std::strtoull(F[1].c_str(), nullptr, 10);
+                const Kind K = ByName[F[2]];
+                Weight W;
+                if (F.size() == 6) W.Bytes = std::strtoull(F[4].c_str(), nullptr, 10), W.A = (uint32_t)std::strtoul(F[5].c_str(), nullptr, 10);
+                if (Z < Zones) Out.Assets[Z].push_back({ { K, F[3] }, W });
+            }
+            else if (F.size() == 5 && F[0] == "label" && ByName.count(F[1]))
+                Out.Labels[{ ByName[F[1]], F[2] }][F[3]] = F[4];
+        }
+        return Out;
     }
 
     // The zone opened alone: what it defines and holds (nothing when it does not open); its bytes
@@ -462,12 +599,21 @@ namespace
             return X.first < Y.first || (!(Y.first < X.first) && X.second.Bytes > Y.second.Bytes);
         });
         for (auto& [A, W] : Weighed)
-            if (IsSideKind(A.K)) E.Parts.emplace_back(std::string(SidePart) + Us + std::to_string((int)A.K) + Us + A.Name, 0);
+            if (IsSideKind(A.K))
+            {
+                // (a film's weight kept: its size and place; a camo's none, as before)
+                const Weight Kept = A.K == Kind::Video ? W : Weight();
+                E.Parts.emplace_back(std::string(SidePart) + Us + std::to_string((int)A.K) + Us + A.Name + (Kept.A ? Us + std::to_string(Kept.A) : std::string()), Kept.Bytes);
+            }
             else if (wolff::IndexedAsset Id{ (uint32_t)A.K, std::move(A.Name) }; E.Defined.empty() || E.Defined.back() < Id)
             {
                 E.Defined.push_back(std::move(Id));
                 E.Weights.push_back(W);
             }
+        // the models it lists (side parts as the side kinds' assets: kept beside the index)
+        std::vector<AssetId> Listed;
+        Zone->Listed(Listed);
+        for (const auto& A : Listed) E.Parts.emplace_back(std::string(SidePart) + Us + std::to_string((int)A.K) + Us + A.Name, 0);
         E.Size = Zone->Footprint();
         Zone->Parts(E.Parts);
         std::vector<IDiskZone::LabelAsk> Asks;
@@ -653,16 +799,27 @@ void ZoneIndex::Took()
     Weighed = Ix.Weighed();
     // what is kept beside it (SaveSide), when made for this file
     SideAssets.assign(Ix.Zones().size(), {});
+    SideWeights.assign(Ix.Zones().size(), {});
     SideWhere.clear();
     Labels.clear();
-    if (File.empty() || !SideFresh(File)) return;
-    std::ifstream In(File + ".side", std::ios::binary);
+    SideRead = false;
+    // (read once: the file checked is the file taken, whatever SaveSide moves over it meanwhile)
+    std::string Body;
+    if (File.empty() || Owner == nullptr || !ReadSide(File, Body)) return;
+    std::istringstream In(Body);
+    {
+        std::string Head, Stamp, Versions;
+        if (!std::getline(In, Head) || Head != SideHeader || !std::getline(In, Stamp) || Stamp != "index " + IndexStamp(File) ||
+            !std::getline(In, Versions) || Versions != "kinds " + SideVersions(*Owner))
+            return;
+    }
+    SideRead = true;
     std::map<std::string, Kind> ByName;
     for (const KindInfo& I : Kinds) ByName[I.Name] = I.Id;
     for (std::string Line; std::getline(In, Line);)
     {
         const auto F = Split(Line, '\t');
-        if (F.size() == 4 && F[0] == "asset" && ByName.count(F[2]) && IsSideKind(ByName[F[2]]))
+        if ((F.size() == 4 || F.size() == 6) && F[0] == "asset" && ByName.count(F[2]))
         {
             const size_t Z = std::strtoull(F[1].c_str(), nullptr, 10);
             if (Z >= SideAssets.size()) continue;
@@ -671,6 +828,9 @@ void ZoneIndex::Took()
             if (!Where.empty() && Where.back() == Z) continue;
             Where.push_back(Z);
             SideAssets[Z].push_back(A);
+            Weight W;
+            if (F.size() == 6) W.Bytes = std::strtoull(F[4].c_str(), nullptr, 10), W.A = (uint32_t)std::strtoul(F[5].c_str(), nullptr, 10);
+            SideWeights[Z].push_back(W);
             Entries++;
         }
         else if (F.size() == 5 && F[0] == "label" && ByName.count(F[1]))
@@ -737,10 +897,10 @@ const std::vector<AssetId>& ZoneIndex::Defined(size_t Zone) const
         Kept.push_back(I < Ws.size() ? Ws[I] : Weight());
     }
     if (Zone < SideAssets.size())
-        for (const auto& A : SideAssets[Zone])
+        for (size_t I = 0; I < SideAssets[Zone].size(); I++)
         {
-            Out.push_back(A);
-            Kept.push_back(Weight());
+            Out.push_back(SideAssets[Zone][I]);
+            Kept.push_back(I < SideWeights[Zone].size() ? SideWeights[Zone][I] : Weight());
         }
     return Out;
 }
@@ -766,6 +926,19 @@ std::vector<size_t> ZoneIndex::DefinedIn(const AssetId& A) const
     return Zones;
 }
 
+std::vector<size_t> ZoneIndex::ListedIn(const AssetId& A) const
+{
+    if (IsSideKind(A.K)) return {};
+    const auto It = SideWhere.find({ A.K, Lower(A.Name) });
+    return It == SideWhere.end() ? std::vector<size_t>() : It->second;
+}
+
+std::vector<size_t> ZoneIndex::HeldIn(const AssetId& A) const
+{
+    auto In = DefinedIn(A);
+    return In.empty() ? ListedIn(A) : In;
+}
+
 std::vector<size_t> ZoneIndex::PartIn(const std::string& Type, uint64_t Hash) const
 {
     return Ix.PartIn(Type, Hash);
@@ -783,7 +956,8 @@ namespace
                             const std::string& File, const wolff::TypeList& Types, const std::string& Key,
                             const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel)
     {
-        if (SideFresh(File)) return std::string();
+        if (SideFresh(Game, File)) return std::string();
+        const std::string Versions = SideVersions(Game);
         const auto Begin = Clock::now();
         const auto Told = Reporting();
         const auto Log = Told && Told->Log ? Told->Log : std::function<void(const std::string&)>();
@@ -791,29 +965,39 @@ namespace
         // one while it calls this); one that waited finds the side file made
         wolff::IndexLock Lock;
         if (!Lock.Acquire(File + ".side.lock", Cancel || !Told ? Cancel : Told->Cancel, [&] {
-                if (Log) Log("install index: another GrayWolf is adding " + SideVersions() + " to it, waiting for it");
+                if (Log) Log("install index: another GrayWolf is adding " + Versions + " to it, waiting for it");
             }))
             return std::string();
-        if (SideFresh(File)) return std::string();
+        if (SideFresh(Game, File)) return std::string();
         ExportOptions Indexing = Options;
         Indexing.Indexing = true;
         std::vector<wolff::IndexedZone> Read(Names.size());
+        // what the side file there already holds at its version is kept, the zones of the rest read again
+        const OldSide Old = ReadOldSide(Game, File, Names.size());
+        // each zone's kinds it is read again for (Kind::Model: its listed models)
+        std::vector<std::vector<Kind>> ReadFor(Names.size());
         size_t Again = 0;
         for (size_t Z = 0; Z < Names.size(); Z++)
         {
-            Read[Z].Done = std::none_of(std::begin(SideKinds), std::end(SideKinds), [&](const auto& S) { return Game.IndexRereads(S.first, Names[Z]); });
+            for (const Kind K : SideKinds)
+                if (!Old.Kept.count(K) && Game.IndexRereads(K, Names[Z])) ReadFor[Z].push_back(K);
+            if (!Old.ListedKept && Game.IndexLists(Names[Z])) ReadFor[Z].push_back(Kind::Model);
+            Read[Z].Done = ReadFor[Z].empty();
             Again += Read[Z].Done ? 0 : 1;
         }
         if (Log)
-            Log("install index kept before " + SideVersions() + ": " + std::to_string(Again) + " of " + std::to_string(Names.size()) +
+            Log("install index kept before " + Versions + ": " + std::to_string(Again) + " of " + std::to_string(Names.size()) +
                 " zones read again for them, the index kept");
         wolff::IndexBuild B;
         B.Zones = Names;
         B.Types = Types;
-        B.Key = Key + " side " + SideVersions();
+        B.Key = Key + " side " + Versions;
         B.Format = Format;
         B.PartialFile = File + ".side.partial";
         B.Resolve = [&](size_t Z, std::string& Path) {
+            // (behind the GUI: each worker at background priority from its first zone; the workers end with the build)
+            if (thread_local bool Low = false; Options.IndexInBackground && !Low)
+                Low = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != 0;
             std::vector<std::string> Paths;
             std::string Why;
             const std::lock_guard<std::mutex> G(PackageLock());
@@ -821,31 +1005,88 @@ namespace
             Path = Paths.front();
             return true;
         };
-        B.Read = [&](size_t, const std::string& Path) { return ReadZone(Game, Indexing, Path); };
+        // a zone whose own asset list holds none of what it is read again for is not walked
+        // (IDiskGame::HeadCounts): what its walk would give, nothing of those kinds and no label
+        // (GRAYWOLF_INDEX_NO_HEAD=1: every zone walked, as before, to compare the side files)
+        std::atomic<size_t> Skipped{ 0 }, Headless{ 0 };
+        char NoHead[8] = {};
+        const bool Heads = !GetEnvironmentVariableA("GRAYWOLF_INDEX_NO_HEAD", NoHead, sizeof(NoHead)) || NoHead[0] != '1';
+        B.Read = [&](size_t Z, const std::string& Path) {
+            if (std::map<Kind, size_t> Counts; Heads && Game.HeadCounts(Path, Counts))
+            {
+                if (std::all_of(ReadFor[Z].begin(), ReadFor[Z].end(), [&](Kind K) {
+                        const auto It = Counts.find(K);
+                        return It != Counts.end() && It->second == 0;
+                    }))
+                {
+                    Skipped++;
+                    wolff::IndexedZone E;
+                    E.Done = true;
+                    return E;
+                }
+            }
+            else
+                Headless++;
+            return ReadZone(Game, Indexing, Path);
+        };
         B.Step = Step || !Told ? Step : Told->Step;
         B.Cancel = Cancel || !Told ? Cancel : Told->Cancel;
         const unsigned Cores = ExportWriters::PhysicalCores();
         B.Threads = Game.IndexInParallel() ? (Options.Threads ? Options.Threads : std::clamp(Cores > 2 ? Cores - 2 : 2u, 2u, 8u)) : 1;
         const bool Read0 = wolff::BuildZones(B, Read);
-        if (Told && Told->Finished) Told->Finished();
+        if (!Step && Told && Told->Finished) Told->Finished();   // (the run's phase, when it stepped it)
         if (!Read0) return std::string();
         for (auto& E : Read) std::erase_if(E.Parts, [](const auto& P) { return P.first == AgainPart; });
-        const auto Side = TakeSide(Read);
-        const LabelMap Labels = ResolveLabels(Game, Indexing, Install, Names, Read, Log);
-        SaveSide(File, Side, Labels);
+        auto Side = TakeSide(Read);
+        LabelMap Labels;
+        if (!Old.AllKept())
+        {
+            // the language zones' texts are encrypted with the string cipher (Black Ops 7's, Modern Warfare
+            // 4's): its table first, as a run that reads strings loads it (the one kept beside the index, else
+            // published or rebuilt); without it every text reads empty and the side is kept without labels
+            if (Game.CipherStrings() != nullptr)
+            {
+                CipherProgress CP;
+                CP.Log = Log;
+                CP.Cancel = B.Cancel;
+                std::map<std::string, size_t> Counters;
+                if (std::string Why; !EnsureStringCipher(Game, Options, Install, CP, Counters, Why) && Log)
+                    Log("install index labels: no string cipher (" + Why + "); encrypted texts are left out");
+            }
+            Labels = ResolveLabels(Game, Indexing, Install, Names, Read, Log);
+            std::erase_if(Labels, [&](const auto& L) { return Old.Has(L.first.first); });
+        }
+        // the old labels: those of a kind kept, and of the others where the zones read again said none (the
+        // assets kept below from zones not read again)
+        for (const auto& [A, Roles] : Old.Labels)
+            if (Old.Has(A.first)) Labels[{ A.first, Lower(A.second) }] = Roles;
+            else Labels.emplace(std::pair(A.first, Lower(A.second)), Roles);
+        for (size_t Z = 0; Z < Side.size(); Z++)
+        {
+            // a part kept is taken from the old file, not from a zone read again for another; of a kind not
+            // kept, the old file's assets of a zone not read again for it stay (a camo the full build found
+            // outside the zones IndexRereads names: Modern Warfare 4's 379, 346 in its global zones)
+            std::erase_if(Side[Z], [&](const auto& E) { return Old.Has(E.first.K); });
+            for (const auto& E : Old.Assets[Z])
+                if (Old.Has(E.first.K) || !(IsSideKind(E.first.K) ? Game.IndexRereads(E.first.K, Names[Z]) : Game.IndexLists(Names[Z])))
+                    Side[Z].push_back(E);
+        }
+        SaveSide(Game, File, Side, Labels);
         std::error_code Ec;
         fs::remove(B.PartialFile, Ec);
         size_t Assets = 0;
         for (const auto& Z : Side) Assets += Z.size();
         if (Log)
-            Log("install index: " + std::to_string(Assets) + " " + SideVersions() + " assets, " + std::to_string(Labels.size()) + " labelled, " +
-                std::format("{:.1f}", Since(Begin)) + " s");
-        return "index_side_zones=" + std::to_string(Again) + "\nindex_side_assets=" + std::to_string(Assets) + "\nindex_side_labels=" +
+            Log("install index: " + std::to_string(Assets) + " " + Versions + " assets, " + std::to_string(Labels.size()) + " labelled, " +
+                std::to_string(Skipped.load()) + " zones skipped by their asset list, " + std::format("{:.1f}", Since(Begin)) + " s");
+        return "index_side_zones=" + std::to_string(Again) + "\nindex_side_head_skipped=" + std::to_string(Skipped.load()) +
+               "\nindex_side_headless=" + std::to_string(Headless.load()) + "\nindex_side_assets=" + std::to_string(Assets) + "\nindex_side_labels=" +
                std::to_string(Labels.size()) + "\nindex_side_seconds=" + std::format("{:.1f}", Since(Begin)) + "\n";
     }
 }
 
-std::unique_ptr<ZoneIndex> ZoneIndex::Kept(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install, bool Upgrade)
+std::unique_ptr<ZoneIndex> ZoneIndex::Kept(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install, bool Upgrade,
+                                             const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel)
 {
     const auto Start = std::chrono::steady_clock::now();
     std::vector<std::string> Names;
@@ -860,7 +1101,7 @@ std::unique_ptr<ZoneIndex> ZoneIndex::Kept(const IDiskGame& Game, const ExportOp
         if (!Out->Ix.LoadText(Out->File, std::string(), TextFormat) || Out->Ix.Zones() != Names) return nullptr;
     }
     // (its side kinds added when it was kept before them, the file itself as it is: SideUpgrade)
-    if (Upgrade && Out->Ix.Mapped()) Out->BuildTimes += SideUpgrade(Game, Options, Install, Names, Out->File, Types(), "stamp " + IndexStamp(Out->File), nullptr, nullptr);
+    if (Upgrade && Out->Ix.Mapped()) Out->BuildTimes += SideUpgrade(Game, Options, Install, Names, Out->File, Types(), "stamp " + IndexStamp(Out->File), Step, Cancel);
     Out->Took();
     Out->Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count();
     return Out;
@@ -1290,7 +1531,11 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
             for (const auto& [T, H] : E.Parts) D << "\tpart\t" << T << "\t" << H << "\n";
         }
     }
-    // the labels the zones asked for, from their language zones (taken out of the parts)
+    // the labels the zones asked for, from their language zones (taken out of the parts); with the string
+    // cipher rebuilt by this build (Harvest), encrypted texts read empty until its end: the asks kept, resolved again there
+    std::vector<wolff::IndexedZone> Asked(Harvest ? Read.size() : 0);
+    for (size_t Z = 0; Z < Asked.size(); Z++)
+        std::copy_if(Read[Z].Parts.begin(), Read[Z].Parts.end(), std::back_inserter(Asked[Z].Parts), IsLabelPart);
     const auto Labelling = Clock::now();
     const LabelMap Labels = ResolveLabels(Game, Indexing, Install, Names, Read, Report && Report->Log ? Report->Log : std::function<void(const std::string&)>());
     const double LabelSeconds = Since(Labelling);
@@ -1301,7 +1546,7 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
     const auto Added = Clock::now();
     // read back in place: what every later run reads, the build's memory let go
     if (Ix.SaveMapped(File, Key)) Ix.LoadMapped(File, Key);
-    SaveSide(File, Side, Labels);
+    SaveSide(Game, File, Side, Labels);
     std::error_code Ec;
     fs::remove(File + ".partial", Ec);
     Building.Release();   // (the cipher's fit below writes nothing of the index)
@@ -1324,6 +1569,14 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
         std::string Why;
         if (!Harvest->Finish(Game, Options, CP, CipherCounters, Why))
             CP.Log("string cipher not rebuilt: " + Why + "; encrypted strings are left out");
+        else if (std::any_of(Asked.begin(), Asked.end(), [](const auto& E) { return !E.Parts.empty(); }))
+        {
+            // the labels again, the texts now read; the side file rewritten when they say more
+            const LabelMap Again = ResolveLabels(Game, Indexing, Install, Names, Asked, CP.Log);
+            wolff::IndexLock Lock;
+            if (Again.size() > Labels.size() && Lock.Acquire(File + ".side.lock", Stopping)) SaveSide(Game, File, Side, Again);
+            Out->BuildTimes += "index_labels_after_cipher=" + std::to_string(Again.size()) + "\n";
+        }
         Out->CipherCounters = std::move(CipherCounters);
     }
     Out->BuildTimes += "index_seconds_cipher=" + std::to_string(Since(Fitting)) + "\n";

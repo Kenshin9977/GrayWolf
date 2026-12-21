@@ -29,6 +29,7 @@ namespace Bo4Camos
         float Translation[2]{}, Scale[2]{}, Rotation = 0, NormalBlend = 0, GlossBlend = 0, DetailHeight = 0, DetailScale[2]{};
         uint32_t Tint = 0;
         uint64_t MaterialAddress = 0;   // the camo material, for the material reader (0: none)
+        uint64_t MaskAddress = 0;       // the mask's image
     };
     // one weapon_camo asset: its name, the weapons using it (WeaponDef 0xa28), and per camo index
     // its CamoMaterials, each a list of channels

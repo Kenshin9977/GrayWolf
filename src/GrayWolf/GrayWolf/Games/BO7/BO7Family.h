@@ -7,7 +7,10 @@
 
 #include "DiskGame.h"
 #include "ZonekitZone.h"
+#include "Games/IW/IwCamoBook.h"
+#include "Games/IW/IwCamoLayers.h"
 #include "Games/IW/IwctxReaders.h"
+#include "Games/IW/IwHeadList.h"
 #include "Games/IW/IwTerrain.h"
 #include "Games/IW/IwWeaponStats.h"
 #include "Games/BO7/GameBlackOps7.h"
@@ -58,9 +61,14 @@ namespace BO7Family
         // material: its fields (Black Ops 7's 0x78; GameBlackOps7.h)
         BO7MaterialLayout Material;
         // camo: its image slots' end (from 8, 8 bytes each) and its other assets' pointers (Black Ops
-        // 7's: images to 0x120, its materialanimation at 0x120)
-        int64_t CamoImagesTo = 0x120;
-        std::vector<std::pair<std::string, int64_t>> CamoAssets = { { "materialanimation", 0x120 } };
+        // 7's: images to 0x120, its materialanimation at 0x128); its layers (nullptr: not proven)
+        int64_t CamoImagesTo = 0x128;
+        std::vector<std::pair<std::string, int64_t>> CamoAssets = { { "materialanimation", 0x128 } };
+        const IwCamoLayers::Layout& (*CamoLayers)() = &IwCamoLayers::BlackOps7;
+        IwCamoLook::Slots CamoSlots;   // how its weapons' materials take a camo
+        // movie (Black Ops 7's 0xb0): its film and a second encoding, each {flags 0, its stream's pointer 8} at
+        // 0x10 and 0x28, the stream (0x18) {keys 0, u32 count 8, a piece's u32 size 0xc, the file's u64 size 0x10}
+        MovieLayout Movies = { "movie", { { 0x18, 0, 8, 0xc, 0x10, true }, { 0x30, 0, 8, 0xc, 0x10, true } } };
         // character: its body, head and archetype script strings (Black Ops 7's 0xe8: 0x68, 0x70, 0x88)
         std::array<int64_t, 3> CharacterStrings = { 0x68, 0x70, 0x88 };
         // operator skin: its type and its (body, head) xmodel hashes, the game's and the front end's
@@ -169,14 +177,22 @@ namespace BO7Family
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }
+        // a zone's camos and films counted by its own asset list (IwHeadList)
+        bool HeadCounts(const std::string& Path, std::map<DiskGame::Kind, size_t>& Out) const override
+        {
+            return IwHeadList::Counts(S.Profile, Path, IwHeadList::SideTypes(), Out);
+        }
         // the zones holding camos (Black Ops 7: cod25\global_shared_mp 2 412 of 2 422, ww_global_shared_mp,
-        // code_post_gfx), which an index of before them reads again (Modern Warfare 4 alike)
+        // code_post_gfx), which an index of before them reads again (Modern Warfare 4 alike, and its global_stream_mp 30,
+        // global_stream_cfwd_mp 3 of 379)
         bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
         {
+            if (K == DiskGame::Kind::Video) return IwctxReaders::MayHoldMovies(Zone);
             if (K != DiskGame::Kind::Camo) return true;
             const std::string S = ExportNaming::Lower(std::filesystem::path(Zone).stem().string());
-            return S == "global" || S == "code_post_gfx" || S.ends_with("global_shared_mp");
+            return S == "global" || S == "code_post_gfx" || S.ends_with("global_shared_mp") || S.rfind("global_stream", 0) == 0;
         }
+        bool MayWearCamo(const std::string& Model) const override { return S.CamoLayers != nullptr && IwCamoBook::WeaponModel(Model); }
         const DiskGame::CipherSource* CipherStrings() const override;
         std::unique_ptr<DiskGame::IDiskZone> Open(const std::string& Path, const DiskGame::ExportOptions& Options, std::string& Error) const override;
         std::vector<std::string> AnimOwnerDocuments() const override;

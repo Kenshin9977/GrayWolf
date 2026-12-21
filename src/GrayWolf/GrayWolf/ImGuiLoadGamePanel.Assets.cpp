@@ -23,6 +23,7 @@
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <format>
 
 namespace fs = std::filesystem;
 using namespace LoadGameUi;
@@ -77,7 +78,7 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vect
             const auto& Defined = Shared->Defined(Z);
             for (size_t I = 0; I < Defined.size(); I++)
             {
-                const auto In = Shared->DefinedIn(Defined[I]);
+                const auto In = Shared->HeldIn(Defined[I]);   // a listed model too (IDiskZone::Listed)
                 if (!In.empty() && In.front() != Z) continue;   // listed at its first zone only
                 Rows->Rows.emplace_back((uint32_t)Z, (uint32_t)I);
                 const std::string Label = Labelled ? Shared->Label(Defined[I]) : std::string();
@@ -282,6 +283,16 @@ void LoadGamePanel::DrawAssetTab()
     }
 
     Search();
+    // the side file catching up behind (StartCatchUp): its camos, films and weapon parts come when it ends
+    if (CatchingUp.load())
+    {
+        std::string Step;
+        {
+            std::lock_guard<std::mutex> Lock(Mutex);
+            Step = CatchUpStep;
+        }
+        ImGui::TextDisabled("Adding the camos, films and weapon parts to the index in the background (%s)", Step.c_str());
+    }
     // the side pane beside the list in a wide window, under it in a narrow one
     const ImVec2 Room = ImGui::GetContentRegionAvail();
     const bool Wide = Room.x > ImGui::GetFontSize() * 50.0f;
@@ -387,11 +398,26 @@ void LoadGamePanel::DrawAssetTab()
                         ImGui::TextDisabled("%s", DiskGame::KindName(A.K));
                         ImGui::TableSetColumnIndex(3);
                         // a zone only the game's CDN holds: said so, as the zone list does
+                        // a film: its size, and CDN when only the game's server holds it
+                        const DiskGame::Weight W = A.K == DiskGame::Kind::Video ? Rows->WeightOf(*Ix, R) : DiskGame::Weight();
+                        const bool FilmOnCdn = DiskGame::PlaceOf(W.A) == DiskGame::FilmPlace::OnCdn;
+                        // an HDR film: HDR, HDR+SDR when the game holds its SDR version too
+                        const char* FilmHdr = !(W.A & DiskGame::FilmHdr) ? "" : W.A & DiskGame::FilmSdrTwin ? "HDR+SDR  " : "HDR  ";
                         if (Cdn) ImGui::TextDisabled("CDN  %s", Cdn->Zone.c_str());
+                        else if (W.Bytes) ImGui::TextDisabled("%s%s%s  %s", FilmHdr, FilmOnCdn ? "CDN  " : "", DiskGame::Sizes::Text(W.Bytes).c_str(), Rows->Zone(*Ix, R).c_str());
                         else ImGui::TextDisabled("%s", Rows->Zone(*Ix, R).c_str());
                         if (Cdn && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                             ImGui::SetTooltip("%s", "Only on the game's server: its zone is downloaded when exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
                                                     "if \"Full-size images from the game's server\" allows it (asked once). Named after its zone.");
+                        else if (*FilmHdr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            ImGui::SetTooltip("%s", W.A & DiskGame::FilmSdrTwin
+                                                        ? "An HDR film the game also holds in SDR (1080p): the SDR version is previewed and exported,\n"
+                                                          "unless \"HDR films\" is set to HDR in the export options."
+                                                        : "An HDR film (BT.2100 PQ): previewed and exported mapped to SDR,\n"
+                                                          "or kept HDR (MP4 in HDR10) with \"HDR films\" set to HDR in the export options.");
+                        else if (FilmOnCdn && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            ImGui::SetTooltip("%s", "Only on the game's server: the film is downloaded when previewed or exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
+                                                    "if \"Full-size images from the game's server\" allows it (asked once).");
                         ImGui::PopID();
                     }
             });
@@ -420,7 +446,7 @@ void LoadGamePanel::DrawAssetTab()
         ImGui::PopTextWrapPos();
         ImGui::TextDisabled("%s", DiskGame::KindName(A.K));
         ImGui::Spacing();
-        const auto In = Cdn ? std::vector<size_t>() : Ix->DefinedIn(A);
+        const auto In = Cdn ? std::vector<size_t>() : Ix->HeldIn(A);
         if (Cdn)
         {
             ImGui::TextDisabled("Stored in");
@@ -441,6 +467,24 @@ void LoadGamePanel::DrawAssetTab()
                 ImGui::BulletText("%s%s%s%s", Ix->Zones()[In[k]].c_str(), Level.empty() ? "" : " (", Level.c_str(), Level.empty() ? "" : ")");
             }
             if (In.size() > 6) ImGui::TextDisabled("and %zu more", In.size() - 6);
+        }
+        if (const DiskGame::Weight W = A.K == DiskGame::Kind::Video && !Cdn ? Rows->WeightOf(*Ix, (uint32_t)AssetFocus) : DiskGame::Weight(); W.Bytes)
+        {
+            using DiskGame::FilmPlace;
+            const FilmPlace P = DiskGame::PlaceOf(W.A);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("Film of %s, %s", DiskGame::Sizes::Text(W.Bytes).c_str(),
+                                P == FilmPlace::OnDisk  ? "in the install's packages"
+                                : P == FilmPlace::OnCdn ? "only on the game's server: downloaded when previewed or exported (then kept), if "
+                                                          "\"Full-size images from the game's server\" allows it (asked once)"
+                                                        : "in no package of the install (the game streams it)");
+            if (W.A & DiskGame::FilmHdr)
+                ImGui::TextDisabled("%s", W.A & DiskGame::FilmSdrTwin
+                                              ? "HDR, with the game's own SDR version beside it: the SDR version is previewed and exported "
+                                                "(\"HDR films\": SDR); set it to HDR for the HDR film, its MP4 in HDR10."
+                                              : "HDR (BT.2100 PQ): previewed and exported mapped to SDR (\"HDR films\": SDR); "
+                                                "set it to HDR to keep it HDR, its MP4 in HDR10.");
+            ImGui::PopTextWrapPos();
         }
         ImGui::Spacing();
         const bool Picked = AssetPicks.Has((uint32_t)AssetFocus);
@@ -488,16 +532,68 @@ void LoadGamePanel::StartPreview(const DiskGame::AssetId& A, const std::string& 
     if (Busy.load()) return;
     PreviewWanted = A;
     PreviewZone = Zone;
+    CamoWanted.clear();
     DiskCancel.store(false);
     DiskStartedAt = ImGui::GetTime();
     StartWork(PreviewLabel, &LoadGamePanel::DoPreview);
+}
+
+void LoadGamePanel::SyncCamos(PreviewCamos& C)
+{
+    {
+        std::lock_guard<std::mutex> Lock(Mutex);
+        if (Camos.Listed || Camos.Model.empty()) C.WantList = false;
+        if (Camos.Model.empty()) C.WantWear = false;
+    }
+    if ((C.WantList || C.WantWear) && !Busy.load() && Disk != nullptr)
+    {
+        const bool Wear = std::exchange(C.WantWear, false);   // a list asked too: the next time
+        if (Wear) CamoWanted = C.Wear;
+        else C.WantList = false;
+        DiskCancel.store(false);
+        DiskStartedAt = ImGui::GetTime();
+        StartWork(PreviewLabel, Wear ? &LoadGamePanel::DoPreview : &LoadGamePanel::DoListCamos);
+    }
+    std::lock_guard<std::mutex> Lock(Mutex);
+    if (C.Model != Camos.Model || C.Listed != Camos.Listed || C.Worn != Camos.Worn)
+    {
+        const PreviewCamos Asked = std::move(C);
+        C = Camos;
+        C.WantList = Asked.WantList, C.WantWear = Asked.WantWear, C.Wear = Asked.Wear;
+    }
+    C.Busy = Busy.load();
+}
+
+// Worker: the previewed model's zone read whole (its preview written again, unchanged, when the zone is
+// not kept yet), asked for the camos the model can wear, and kept
+void LoadGamePanel::DoListCamos()
+{
+    if (!CamoZone) CamoZone = std::make_shared<DiskGame::Context::HeldZone>();
+    if (!CamoZone->Zone)
+    {
+        CamoListing = true;
+        DoPreview();
+        CamoListing = false;
+    }
+    std::vector<DiskGame::IDiskZone::CamoChoice> List;
+    if (CamoZone->Zone)
+    {
+        CamoZone->Zone->Resume();
+        List = CamoZone->Zone->CamosOf(PreviewWanted.Name);
+        if (!CamoZone->Zone->Park()) CamoZone->Zone.reset();
+    }
+    std::lock_guard<std::mutex> Lock(Mutex);
+    if (DiskCancel.load()) return;
+    Camos.List = std::move(List);
+    Camos.Listed = true;
 }
 
 void LoadGamePanel::Script(const std::string& StepJson)
 {
     const nlohmann::json St = nlohmann::json::parse(StepJson, nullptr, false);
     if (!St.is_object()) return;
-    if (St.contains("tab")) WantTab = St["tab"].get<std::string>() == "zone" ? 1 : 0;
+    if (St.contains("tab")) WantTab = St["tab"].get<std::string>() == "zone" ? 1 : St["tab"].get<std::string>() == "films" ? 2 : 0;
+    if (St.contains("film")) { WantTab = 2; Films.OpenWhenListed(St["film"].get<std::string>()); }
     if (St.contains("query")) SetBuf(AssetQueryBuf, sizeof(AssetQueryBuf), St["query"].get<std::string>());
     if (St.contains("zonefilter")) SetBuf(DiskZoneFilterBuf, sizeof(DiskZoneFilterBuf), St["zonefilter"].get<std::string>());
     if (St.contains("search")) SetBuf(SettingsSearchBuf, sizeof(SettingsSearchBuf), St["search"].get<std::string>());
@@ -560,6 +656,7 @@ void LoadGamePanel::DoPreview()
     Options.Settings[DiskGame::ModToolsOutput.Key] = "off";   // a preview never writes into a mod tools tree
     Options.Settings[DiskGame::CharacterHeads.Key] = "off";   // nor joins a body with its heads (the export does)
     Options.Settings[DiskGame::SplitMaps.Key] = "off";        // nor splits maps: the viewer reads the sidecar's
+    Options.Settings[DiskGame::VideoMp4.Key] = "off";         // nor encodes a film: the viewer plays its Bink file
     const DiskGame::AssetId A = PreviewWanted;
     std::shared_ptr<const DiskGame::ZoneIndex> Ix;
     {
@@ -578,7 +675,7 @@ void LoadGamePanel::DoPreview()
     };
     // its zone: the index's, or one only the game's CDN holds (downloaded as an export would)
     const std::string Named = PreviewZone;
-    const auto In = Ix && Named.empty() ? Ix->DefinedIn(A) : std::vector<size_t>();
+    const auto In = Ix && Named.empty() ? Ix->HeldIn(A) : std::vector<size_t>();
     if (In.empty() && Named.empty()) return Failed("no zone of the install index holds it");
     std::vector<std::string> Zones;
     std::string Error;
@@ -589,6 +686,17 @@ void LoadGamePanel::DoPreview()
     C.OutRoot = (fs::temp_directory_path(Ec) / "graywolf_preview" / Game.Id()).string();
     C.Only = std::make_shared<DiskGame::Selection>(DiskGame::Selection{ A });
     C.Kinds = { A.K };
+    const bool Dressable = A.K == DiskGame::Kind::Model && Game.MayWearCamo(A.Name);
+    C.Camo = CamoWanted.empty() && Dressable ? "none" : CamoWanted;
+    bool CamosKnown = false;
+    {
+        std::lock_guard<std::mutex> Lock(Mutex);
+        CamosKnown = A.K == DiskGame::Kind::Model && Camos.Model == A.Name;
+        if (!CamosKnown) Camos = {};
+    }
+    if (!CamosKnown) CamoZone.reset();   // another model's
+    if (!CamoWanted.empty() && !CamoZone) CamoZone = std::make_shared<DiskGame::Context::HeldZone>();
+    C.Held = CamoZone;
     // the images as the game stores them (DDS), whatever the export setting: no full size decode
     // and PNG encode for the viewer to decode again (Cold War's skybox: 1.9 s -> 0.6 s)
     SettingsManager::SetRunSetting("exportimg", "DDS");
@@ -605,7 +713,9 @@ void LoadGamePanel::DoPreview()
         if (P.FromWatchdog) return;
         std::lock_guard<std::mutex> Lock(Mutex);
         DiskFraction = P.Count ? (float)P.Done / (float)P.Count : DiskFraction;
-        DiskStep = "Preview: " + A.Name + (P.Current ? " (" + DiskGame::KindFolder(*P.Current) + ")" : std::string(" (reading the zone)"));
+        // (a step of its own: a film downloaded from the game's server, its MB)
+        if (!P.Phase.empty() && P.Count) DiskStep = "Preview: " + P.Phase + std::format(" ({} of {} MB)", P.Done, P.Count);
+        else DiskStep = "Preview: " + A.Name + (P.Current ? " (" + DiskGame::KindFolder(*P.Current) + ")" : std::string(" (reading the zone)"));
     }, &DiskCancel);
     SettingsManager::ClearRunSetting("exportimg");
     CastOnly(ExportFormats::Models, false);
@@ -621,6 +731,8 @@ void LoadGamePanel::DoPreview()
         // (a name cut short: its first characters, which the Assets browser finds the file by)
         PreviewName = A.Name.ends_with('*') ? A.Name.substr(0, A.Name.size() - 1) : A.Name;
         Status = "preview of " + A.Name + " written to " + C.OutRoot;
+        if (Dressable) Camos.Model = A.Name, Camos.Worn = CamoWanted;
+        else Camos = {};
     }
-    PreviewReady.store(true);
+    if (!CamoListing) PreviewReady.store(true);
 }

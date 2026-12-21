@@ -20,6 +20,7 @@
 #include "Games/IW/IwBesideZones.h"
 #include "Games/IW/IwWeaponDefs.h"
 #include "Games/IW/IwZoneAnimOwners.h"
+#include "Games/IW7/Camos.h"
 #include "Games/IW7/EntityKeys.h"
 #include "Games/IW7/HavokShapes.h"
 #include "Games/IW7/VfxLayout.h"
@@ -100,6 +101,13 @@ namespace
         L.Profile = "iw7";
         L.ImageCount = 0x30, L.Images = 0x40, L.ImageName = ImageNameAt;
         L.SortKey = 0xa, L.AtlasRows = 0xb, L.AtlasCols = 0xc, L.Techset = 0x38;
+        return L;
+    }
+    // how a weapon's material lays a camo (IW7Camos::Places), a book of their own
+    IWMaterialBooks::Layout PlaceLayout()
+    {
+        IWMaterialBooks::Layout L;
+        L.Profile = "iw7", L.Note = &IW7Camos::Places, L.NoteKey = "_camo1";
         return L;
     }
     constexpr const char* BookZones = "(patch_)?(techsets_[a-z0-9_]+|(common|global|code_pre_gfx|code_post_gfx)(_[a-z0-9_]+)?)[.]ff";
@@ -274,7 +282,9 @@ namespace
     {
     public:
         IW7Zone(const std::string& Path, std::string CacheDir)
-            : IWZone(Path), Books(MaterialLayout(), std::move(CacheDir), [Path] {
+            : IWZone(Path), CamoPlaces(PlaceLayout(), CacheDir, [Path] {
+                  return IWMaterialBooks::ZonesMatching(IWMaterialBooks::InstallDir(Path, "common.ff"), BookZones);
+              }), Books(MaterialLayout(), std::move(CacheDir), [Path] {
                   return IWMaterialBooks::ZonesMatching(IWMaterialBooks::InstallDir(Path, "common.ff"), BookZones);
               })
         {
@@ -291,6 +301,7 @@ namespace
             ExportsMaterials("material", Treyarch::MaterialKind(Materials(), [this](uint64_t A, nlohmann::ordered_json& J) {
                 Vfx::AddAtlas(J, IW7::VfxLayout(), Image(), Off(A));
             }));
+            Exports(Kind::Camo, [this](const Context& C, Totals& T) { ExportCamos(C, T); });
             // vfx (ParticleSystemDef) as the vfx core's JSON (Games/IW/Vfx.h)
             Exports(Kind::Fx, [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
@@ -408,6 +419,23 @@ namespace
         int64_t ZoneEnd = 0;                                    // the zone's own bytes, before the shared stream
         std::vector<std::pair<int64_t, int64_t>> SharedAssets;  // appended one-asset streams: where, how long
         std::unordered_map<int64_t, std::array<StreamRecord, StreamLevels>> Levels;   // image position -> levels
+        // its camos (Games/IW7/Camos.h): the materials camo_NN it defines, by name
+        std::vector<std::pair<std::string, int64_t>> Camos() const;
+        void ExportCamos(const DiskGame::Context& C, DiskGame::Totals& T);
+        void Labels(std::vector<LabelAsk>& Out) const override
+        {
+            for (const auto& [Name, Pos] : Camos()) IW7Camos::Asks(Name, Out);
+        }
+        IwCamoBook::Camos Wearable()
+        {
+            return { *this, Owner, Options, Install, IW7Camos::Wears([this](const std::string& Material) {
+                        IWMaterialBooks::Extra Own;
+                        return CamoPlaces.Details(Material, Own) ? Own.Techset : std::string();
+                    }) };
+        }
+        std::shared_ptr<const Materials::ICamo> CamoNamed(const std::string& Name) override { return Wearable().Named(Name); }
+        std::vector<CamoChoice> CamosOf(const std::string& Model) override { return Wearable().Of(Model, MaterialsOf(Model)); }
+        IWMaterialBooks::Lookup CamoPlaces;   // (before Books, which takes the cache folder's name)
         IWMaterialBooks::Lookup Books;
         IwBeside::Set Beside;   // a campaign level's transient zones (TransientsBeside)
         // the readers' lookups into Books while the zone is served (after Books: they end first)
@@ -853,6 +881,52 @@ namespace
             const std::string N = AssetName(DiskGame::Kind::Image, I.Pos + ImageNameAt);
             if (!IsReference(DiskGame::Kind::Image, N, I.Pos)) Out.push_back({ { DiskGame::Kind::Image, N }, I.Pos });
         }
+        for (const auto& [Name, Pos] : Camos()) Out.push_back({ { DiskGame::Kind::Camo, Name }, Pos });
+    }
+
+    std::vector<std::pair<std::string, int64_t>> IW7Zone::Camos() const
+    {
+        std::vector<std::pair<std::string, int64_t>> Out;
+        std::set<std::string> Seen;
+        for (const auto& I : Walk().Instances)
+        {
+            if (!OwnerIs(I, "material")) continue;
+            std::string N = AssetName(DiskGame::Kind::Material, I.Pos);
+            if (IW7Camos::IsCamo(N) && Seen.insert(N).second) Out.emplace_back(std::move(N), I.Pos);
+        }
+        return Out;
+    }
+
+    // Each camo as camos/<name>.json, its second layer's images and how it moves, and those images
+    void IW7Zone::ExportCamos(const DiskGame::Context& C, DiskGame::Totals& T)
+    {
+        using DiskGame::Kind;
+        const auto All = Camos();
+        if (All.empty()) return;
+        auto& Kt = T.Kinds[Kind::Camo];
+        const auto& Facts = IW7Camos::Read(fs::path(FastFilePath()).parent_path().string());
+        for (const auto& [K, N] : Facts.Counts) Counter(K) += N;
+        const auto Index = Owner != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Install) : nullptr;
+        std::set<std::string> Images;
+        for (const auto& [Name, Pos] : All)
+        {
+            if (!C.Wants(Kind::Camo, Name)) continue;
+            Kt.Seen++;
+            auto J = IW7Camos::Describe(GameInfiniteWarfare::ReadXMaterial(Live().Addr((uint64_t)Pos)), Facts);
+            J["zone"] = fs::path(FastFilePath()).stem().string();
+            if (const std::string N = Index ? Index->Label({ Kind::Camo, Name }) : std::string(); !N.empty()) J["display_name"] = N;
+            for (const auto& I : J["images"]) Images.insert(I.value("image", std::string()));
+            if (C.OnTree)
+            {
+                C.OnTree(Name, J);
+                continue;
+            }
+            const std::string Text = J.dump(1, '\t', false, nlohmann::json::error_handler_t::replace) + "\n";
+            if (ExportWriters::WriteBytes(fs::path(C.KindDir(Kind::Camo)) / (ExportNaming::SafeFileName(Name) + ".json"), reinterpret_cast<const uint8_t*>(Text.data()), Text.size()))
+                Kt.Written++;
+            else T.Fail(fs::path(FastFilePath()).stem().string(), Kind::Camo, Name, "write failed");
+        }
+        if (!C.OnTree) ExportMaterialImages(std::move(Images), C, T);
     }
 
     // SndBank (0x160): alias lists at 0x28, their count at 0x20; SndAliasList (0x20): name 0, head
@@ -952,9 +1026,17 @@ namespace
         {
             const std::string Cache = !Options.Cache.empty() ? Options.Cache : (fs::temp_directory_path() / "greyhound_iw7").string();
             auto Zone = std::make_unique<IW7Zone>(Path, (fs::path(Cache) / "iw7_materials").string());
+            Zone->SetInstall(this, Options, !Options.Install.empty() ? Options.Install : InstallOfZone(Path));
             if (!Zone->Open(Error)) return nullptr;
             return Zone;
         }
+        // the zones holding camos (techsets_global_mp and its patch), which an index of before them reads again
+        bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
+        {
+            return K != DiskGame::Kind::Camo || ExportNaming::Lower(fs::path(Zone).stem().string()).ends_with("techsets_global_mp");
+        }
+        // only the models the game puts a camo on (their materials' second layer is the camo's)
+        bool MayWearCamo(const std::string& Model) const override { return IW7Camos::Takes(Model); }
     };
 
     const IW7Game Game;

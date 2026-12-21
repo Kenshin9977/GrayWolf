@@ -97,6 +97,11 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    "sound_assets/graywolf/); a .map, GDT or CSV already there with other bytes is renamed .bak first, never "
                    "overwritten (off: under --out)")
         ->group("Shared options");
+    App.add_option("--camo", Options.Camo,
+                   "With --type model: the weapon camo the models wear, by its name (camo_darkmatter), as render-model --gpu and the "
+                   "viewport draw it (Black Ops 4, Cold War, Black Ops 6 and 7, Infinite Warfare, Modern Warfare 2019, II, III and 4, "
+                   "Vanguard); list: each model's camos in its camos.txt")
+        ->group("Shared options");
     App.add_option("--mod-tools-root", Options.ModToolsRoot,
                    "--mod-tools on: the Black Ops III folder with the Mod Tools (default: graywolf.json's bo3_mod_tools_root, "
                    "else the BO3 install found with them)")
@@ -142,6 +147,14 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
     App.add_option("--map-navmesh", Options.MapNavmesh,
                    "on|off: also write the map's AI navigation mesh as <map>_navmesh.json (faces, edges, adjacency, "
                    "per-face data; Black Ops 4's Havok navmesh)")
+        ->group("Shared options");
+    App.add_option("--video-mp4", Options.VideosAsMp4,
+                   "on|off: the video kind also writes each film as an MP4 (H.264, AAC, its first sound track) beside its Bink file")
+        ->group("Shared options");
+    App.add_option("--video-hdr", Options.VideosHdr,
+                   "sdr|hdr (sdr): Modern Warfare 4's HDR films (Bink 2 flag 0x4): sdr writes the game's own SDR version when the film "
+                   "has one (4 films) and maps the others to SDR in their MP4; hdr writes the HDR film as stored and its MP4 as HDR10 "
+                   "(HEVC Main 10, BT.2020, PQ; needs a 10-bit HEVC encoder in the FFmpeg build)")
         ->group("Shared options");
     App.add_option("--map-lighting", Options.MapLighting,
                    "off|on|raw (on): the map's baked lighting (Black Ops III's probe volumes) in the .glb: each world "

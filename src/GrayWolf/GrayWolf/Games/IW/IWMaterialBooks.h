@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ByteView.h"
 #include "DiskGame.h"
 
 #include <array>
@@ -51,6 +52,12 @@ namespace IWMaterialBooks
         // (States: the table's pointer); null: none
         uint8_t (*State)(const std::array<uint8_t, 0x148>& Material, const std::function<uint32_t(int K)>& Entry) = nullptr;
         int64_t States = -1, StateSize = 0, StateWord = 0;
+        // A book of its own, of one text a material (Extra::Techset) read by Note from the zone, its material at Pos
+        // and where a pointer field leads: by the material's name without its folder, no images; "" not kept (not a
+        // hashed title's). Kept beside the others
+        using Reader = std::string (*)(const ByteView& Zone, int64_t Pos, const std::function<int64_t(int64_t Field)>& At);
+        Reader Note = nullptr;
+        const char* NoteKey = "";   // what its file's name says of it: another when Note reads otherwise
         bool WithAtlas() const { return AtlasRows >= 0 && AtlasCols >= 0; }
         bool WithExtras() const { return WithAtlas() || (Hashed && SortKey >= 0); }
         // A hashed title's (Modern Warfare III, Black Ops 7): a material and its images named by the
@@ -62,6 +69,12 @@ namespace IWMaterialBooks
         // (Modern Warfare III's campaign build).
         uint64_t HashMask = ~0ull;
         int64_t Slots = -1, TableCount = -1;
+        // such a title's Extra::State, given the word at RowAt of its constant of semantic RowSemantic (null: none): with
+        // RowSlots, {u8 semantic, u8 row} slots at the pointer there (count u8 RowCount) picking from 16-byte rows at the
+        // pointer at Rows; without, records {u32 semantic, 16 bytes} at Rows (count u8 RowCount)
+        uint8_t (*RowState)(uint32_t Word) = nullptr;
+        int64_t RowSlots = -1, RowCount = 0, Rows = 0, RowAt = 0;
+        uint32_t RowSemantic = 0;
     };
 
     // The fast file's book, nullptr when it does not read. CacheDir keeps the books across runs.

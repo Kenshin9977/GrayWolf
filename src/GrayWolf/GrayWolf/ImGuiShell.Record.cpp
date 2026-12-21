@@ -95,8 +95,8 @@ namespace ShellUi
 
         int TypeIndex(const std::string& Name)
         {
-            static const char* Types[] = { "all", "model", "image", "audio", "anim", "map", "fx" };
-            for (int i = 0; i < 7; i++) if (Name == Types[i] || Name == std::string(Types[i]) + "s") return i;
+            static const char* Types[] = { "all", "model", "image", "audio", "anim", "map", "fx", "video" };
+            for (int i = 0; i < 8; i++) if (Name == Types[i] || Name == std::string(Types[i]) + "s") return i;
             return 0;
         }
     }
@@ -138,10 +138,11 @@ namespace ShellUi
             if (S.SelectFirstModel) return "first selection";
             if (V.Loader.Busy()) return "model load";
             if (V.AnimRigLoading) return "anim rig";
-            if (S.LoadGameWorking) return "Load Game";
+            if (S.LoadGameWorking || S.Camos.WantList || S.Camos.WantWear) return "Load Game";
             if (!S.SelectWhenListed.empty()) return "Load Game preview";
             if (!S.LoadGameScript.empty()) return "Load Game script";
             if (S.Assets.GridView && S.Assets.Grid && !S.Assets.Grid->Settled()) return "grid thumbnails";
+            if (V.Video && VideoSettling(V)) return "video frame";
             const int Kind = S.Selected >= 0 && S.Selected < (int)S.Catalog.Models.size() ? S.Catalog.Models[S.Selected].Kind : -1;
             if (Kind == 5 && !V.FxPanel.Loaded()) return "fx";
             if (Kind == 3 && V.AnimClipOk && (V.AnimRigPaths.empty() || !V.AnimBindOk)) return "anim bind";
@@ -165,8 +166,8 @@ namespace ShellUi
         void Fail(const std::string& Why) { Error += Why + "\n"; Failed = true; }
 
         // The steps up to the next wait, all in this frame. A step's keys, applied in this order: label, type,
-        // filter, view, select (+game), merge, rig, camera {yaw pitch zoom image_zoom}, orbit (deg/s), seek, play,
-        // focus (a window brought forward: "Load Game"), loadgame (LoadGamePanel::Script), wait (s)
+        // filter, view, select (+game), merge, rig, video, camera {yaw pitch zoom image_zoom}, orbit (deg/s), seek, play,
+        // focus (a window brought forward: "Load Game"), loadgame (LoadGamePanel::Script), camo, wait (s)
         void RunSteps(ShellState& S)
         {
             while (WaitFrames <= 0 && Next < Steps.size())
@@ -209,10 +210,21 @@ namespace ShellUi
                 // set once the selection shows (a model coming in resets the camera)
                 if (St.contains("camera")) Camera = St["camera"];
                 if (St.contains("orbit")) OrbitRadPerSec = St["orbit"].get<float>() * 3.14159265f / 180.0f;
+                if (St.contains("video"))   // {"seek": seconds, "play": bool}
+                    ScriptVideo(V, St["video"].value("seek", -1.0), St["video"].contains("play") ? (int)St["video"]["play"].get<bool>() : -1);
                 if (St.contains("seek")) V.Audio.Seek(St["seek"].get<double>());
                 if (St.contains("play")) { if (St["play"].get<bool>()) V.Audio.Play(); else V.Audio.Stop(); }
                 if (St.contains("focus")) S.FocusWindow = St["focus"].get<std::string>();
                 if (St.contains("loadgame")) S.LoadGameScript = St["loadgame"].dump();
+                if (St.contains("camo"))   // {"open": true, "wear": a camo's name, "filter": text, "animated", "play": bool}
+                {
+                    const nlohmann::json& K = St["camo"];
+                    V.CamoOpen = K.value("open", false);
+                    if (K.contains("wear")) S.Camos.Wear = K["wear"].get<std::string>(), S.Camos.WantWear = V.KeepCamera = true;
+                    if (K.contains("filter")) std::snprintf(V.CamoFilter, sizeof(V.CamoFilter), "%s", K["filter"].get<std::string>().c_str());
+                    V.CamoMovingOnly = K.value("animated", V.CamoMovingOnly);
+                    V.CamoPlaying = K.value("play", V.CamoPlaying);
+                }
                 if (St.contains("wait")) WaitFrames = std::max(1, (int)std::lround(St["wait"].get<double>() * O.Fps));
             }
         }

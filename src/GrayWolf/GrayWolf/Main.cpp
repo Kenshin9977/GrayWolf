@@ -100,6 +100,7 @@ static int RunCli(const CliOptions& Options)
 {
     if (Options.SelfTest) return RunSelfTest(Options);
     if (Options.ListInstalls) return RunListInstalls(Options);
+    if (Options.VideoList || Options.VideoExport || !Options.VideoProbe.empty()) return RunVideo(Options);
     if (Options.Mcp) return RunMcp(Options);
 
 
@@ -262,7 +263,7 @@ static int RunCli(const CliOptions& Options)
 static const char* const kHelpOrder[] = {
     "self-test", "list-installs", "mcp", "verify-opus", "decompress-ff", "identify",
     "bo3-images", "bo3-dump-xpak-entries", "salsa20-selftest", "bo3-decrypt-movie",
-    "index-assets", "query-assets", "audio-probe",
+    "index-assets", "query-assets", "audio-probe", "video-list", "video-probe", "video-export",
     "casc-list", "xpak-index", "xsub-index", "xsub-extract", "casc-extract", "zone-decompress",
     "bo4-export-localize-disk", "bo4-export-rawstrings-disk", "zone-walk", "<game commands>", "disk-export",
     "decode-iwd", "gltf-selftest", "export-map-glb", "open-map", "map-limits", "cerberus-selftest", "seanim-selftest", "cast-selftest",
@@ -317,7 +318,7 @@ static int RunHeadlessCli(int argc, char** argv, bool& CliInvoked)
     CliCommandBuilders Builders;
     for (const auto Add : { AddMiscCommands, AddToolsCommands, AddAudioCommands, AddAssetExportCommands, AddCascCommands,
                             AddZoneWalkCommands, AddModelPreviewCommands, AddBlenderCommands, AddFxPreviewCommands,
-                            AddBo3Commands, AddBo4StringCommands, AddGameCommands, AddDiskExportCommands, AddMcpCommands })
+                            AddBo3Commands, AddBo4StringCommands, AddGameCommands, AddDiskExportCommands, AddMcpCommands, AddVideoCommands })
         Add(Builders);
     for (const char* Name : kHelpOrder) Builders.at(Name)(App, Options);
 

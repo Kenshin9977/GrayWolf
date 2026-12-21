@@ -15,7 +15,7 @@
 
 const char* AssetKindName(int Kind)
 {
-    static const char* Names[] = { "model", "image", "audio", "anim", "map", "fx" };
+    static const char* Names[] = { "model", "image", "audio", "anim", "map", "fx", "video" };
     return Kind >= 0 && Kind < AssetKind::Count ? Names[Kind] : "asset";
 }
 
@@ -77,6 +77,12 @@ void DrawAssetKindIcon(ImDrawList* DL, const ImVec2& Min, const ImVec2& Max, int
         Star(P(0.7f, -0.6f), R * 0.4f);
         break;
     }
+    case AssetKind::Video:   // a film frame with a play triangle
+    {
+        DL->AddRect(P(-1.2f, -0.8f), P(1.2f, 0.8f), Col, R * 0.1f, 0, W);
+        DL->AddTriangleFilled(P(-0.35f, -0.45f), P(-0.35f, 0.45f), P(0.45f, 0.0f), Col);
+        break;
+    }
     default:
         DL->AddCircle(C, R, Col, 24, W);
         break;
@@ -92,6 +98,7 @@ AssetGrid::AssetGrid(ID3D11Device* Dev, ID3D11DeviceContext* Ctx)
     Renderers[AssetKind::Image] = MakeImageCells();
     Renderers[AssetKind::Audio] = MakeAudioCells();
     Renderers[AssetKind::Fx] = MakeIconCells();
+    Renderers[AssetKind::Video] = MakeIconCells();
     SetCellSize((float)std::atof(SettingsManager::GetSetting("assets_grid_cell", "136").c_str()));
 }
 

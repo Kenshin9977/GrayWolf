@@ -11,8 +11,8 @@
 // the normal octahedral in g and a, occlusion in b: its fill-in for an empty slot is (0, 127, 255, 128)).
 // Slot 3 of a layer (0x4a) the opacity map, as Black Ops 6's (the leaves' and needles' of a map; its
 // fill-in $white); the alpha mode from the sort key (Games/IW/IwMaterialAlpha.h), never the colour
-// map's alpha. Only the first layer is described: what the other layers' slots and 0x61 / 0x71
-// (greyscale masks on most weapon materials) do is not established. The terrain's material layers
+// map's alpha. Only the first layer is described: 0x61 and 0x71 say where a weapon takes its camo's
+// layers (Games/IW/IwCamoLook.h), what the others' slots do is not established. The terrain's material layers
 // added (Games/IW/IwTerrain).
 namespace
 {

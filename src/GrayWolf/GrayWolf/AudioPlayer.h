@@ -21,6 +21,8 @@ public:
     // extension-style hint ("wav" / "flac" / "opus" / "mp3"); it only matters for Opus,
     // which we decode ourselves. Returns false if the file cannot be decoded.
     bool Load(const std::string& path, const std::string& formatHint);
+    // Plays PCM decoded elsewhere (a video's sound track): interleaved f32 at Rate, Channels.
+    bool LoadPcm(std::vector<float>&& pcm, unsigned rate, unsigned channels);
     void Unload();
     // Only the waveform envelope (Columns min/max pairs) and the length, no playback: safe on any
     // thread, several at once.

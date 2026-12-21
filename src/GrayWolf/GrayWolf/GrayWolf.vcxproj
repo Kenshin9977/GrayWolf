@@ -62,12 +62,16 @@
     <TargetName>GrayWolf</TargetName>
     <LinkIncremental>true</LinkIncremental>
   </PropertyGroup>
+  <PropertyGroup>
+    <!-- the prebuilt FFmpeg (tools\fetch-ffmpeg.ps1): headers, import libs; its DLLs are delay-loaded (VideoMedia.cpp) -->
+    <GwFfmpeg Condition="'$(GwFfmpeg)' == ''">$(MSBuildProjectDirectory)\..\..\..\x64\ffmpeg</GwFfmpeg>
+  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>..\OatInterop;..\..\Core\Core;$(VcpkgInstalled)\include;..\..\External\DirectXShaderCompiler\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\OatInterop;..\..\Core\Core;$(GwFfmpeg)\include;$(VcpkgInstalled)\include;..\..\External\DirectXShaderCompiler\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_UNICODE;UNICODE;_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS;CASCLIB_NO_AUTO_LINK_LIBRARY;CASCLIB_UNICODE;CASCLIB_DETECT_UNICODE_MISMATCHES;FLAC__NO_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -92,7 +96,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>..\OatInterop;..\..\Core\Core;$(VcpkgInstalled)\include;..\..\External\DirectXShaderCompiler\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\OatInterop;..\..\Core\Core;$(GwFfmpeg)\include;$(VcpkgInstalled)\include;..\..\External\DirectXShaderCompiler\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_UNICODE;UNICODE;_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS;CASCLIB_NO_AUTO_LINK_LIBRARY;CASCLIB_UNICODE;CASCLIB_DETECT_UNICODE_MISMATCHES;FLAC__NO_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -108,7 +112,8 @@
       <OptimizeReferences>true</OptimizeReferences>
       <SubSystem>Windows</SubSystem>
       <AdditionalLibraryDirectories>..\..\External\OpenAssetTools\build\lib\Release_x64;$(VcpkgInstalled)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>wolff.lib;Zydis.lib;Zycore.lib;miniz.lib;deflatestatic.lib;opus.lib;DirectXTex.lib;DirectXTK.lib;fmt.lib;casc.lib;zs.lib;FLAC.lib;ogg.lib;ZoneLoading.lib;ZoneCommon.lib;ObjWriting.lib;ObjLoading.lib;ObjImage.lib;Common.lib;ObjCommon.lib;Parser.lib;Utils.lib;Cryptography.lib;XMemCompress.lib;zlib.lib;lzx.lib;libtomcrypt.lib;libtommath.lib;salsa20.lib;lz4.lib;minilzo.lib;minizip.lib;opengl32.lib;glu32.lib;CLI11.lib;shell32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>wolff.lib;Zydis.lib;Zycore.lib;miniz.lib;deflatestatic.lib;opus.lib;DirectXTex.lib;DirectXTK.lib;fmt.lib;casc.lib;zs.lib;FLAC.lib;ogg.lib;ZoneLoading.lib;ZoneCommon.lib;ObjWriting.lib;ObjLoading.lib;ObjImage.lib;Common.lib;ObjCommon.lib;Parser.lib;Utils.lib;Cryptography.lib;XMemCompress.lib;zlib.lib;lzx.lib;libtomcrypt.lib;libtommath.lib;salsa20.lib;lz4.lib;minilzo.lib;minizip.lib;opengl32.lib;glu32.lib;CLI11.lib;shell32.lib;$(GwFfmpeg)\lib\avformat.lib;$(GwFfmpeg)\lib\avcodec.lib;$(GwFfmpeg)\lib\swscale.lib;$(GwFfmpeg)\lib\avutil.lib;delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <DelayLoadDLLs>avformat-63.dll;avcodec-63.dll;swscale-10.dll;avutil-61.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
       <UACExecutionLevel>AsInvoker</UACExecutionLevel>
     </Link>
     <Manifest>
@@ -120,7 +125,7 @@
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
-      <AdditionalIncludeDirectories>..\OatInterop;..\..\Core\Core;$(VcpkgInstalled)\include;..\..\External\DirectXShaderCompiler\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\OatInterop;..\..\Core\Core;$(GwFfmpeg)\include;$(VcpkgInstalled)\include;..\..\External\DirectXShaderCompiler\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_UNICODE;UNICODE;_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS;CASCLIB_NO_AUTO_LINK_LIBRARY;CASCLIB_UNICODE;CASCLIB_DETECT_UNICODE_MISMATCHES;FLAC__NO_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -136,7 +141,8 @@
       <LinkTimeCodeGeneration>Default</LinkTimeCodeGeneration>
       <SubSystem>Windows</SubSystem>
       <AdditionalLibraryDirectories>..\..\External\OpenAssetTools\build\lib\Release_x64;$(VcpkgInstalled)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>wolff.lib;Zydis.lib;Zycore.lib;miniz.lib;deflatestatic.lib;opus.lib;DirectXTex.lib;DirectXTK.lib;fmt.lib;casc.lib;zs.lib;FLAC.lib;ogg.lib;ZoneLoading.lib;ZoneCommon.lib;ObjWriting.lib;ObjLoading.lib;ObjImage.lib;Common.lib;ObjCommon.lib;Parser.lib;Utils.lib;Cryptography.lib;XMemCompress.lib;zlib.lib;lzx.lib;libtomcrypt.lib;libtommath.lib;salsa20.lib;lz4.lib;minilzo.lib;minizip.lib;opengl32.lib;glu32.lib;CLI11.lib;shell32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>wolff.lib;Zydis.lib;Zycore.lib;miniz.lib;deflatestatic.lib;opus.lib;DirectXTex.lib;DirectXTK.lib;fmt.lib;casc.lib;zs.lib;FLAC.lib;ogg.lib;ZoneLoading.lib;ZoneCommon.lib;ObjWriting.lib;ObjLoading.lib;ObjImage.lib;Common.lib;ObjCommon.lib;Parser.lib;Utils.lib;Cryptography.lib;XMemCompress.lib;zlib.lib;lzx.lib;libtomcrypt.lib;libtommath.lib;salsa20.lib;lz4.lib;minilzo.lib;minizip.lib;opengl32.lib;glu32.lib;CLI11.lib;shell32.lib;$(GwFfmpeg)\lib\avformat.lib;$(GwFfmpeg)\lib\avcodec.lib;$(GwFfmpeg)\lib\swscale.lib;$(GwFfmpeg)\lib\avutil.lib;delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <DelayLoadDLLs>avformat-63.dll;avcodec-63.dll;swscale-10.dll;avutil-61.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
       <UACExecutionLevel>AsInvoker</UACExecutionLevel>
     </Link>
     <Manifest>
@@ -198,6 +204,7 @@
     <ClCompile Include="ZonekitZone.Tables.cpp" />
     <ClCompile Include="ZonekitZone.Materials.cpp" />
     <ClCompile Include="ZonekitZone.Bundles.cpp" />
+    <ClCompile Include="ZonekitZone.Movies.cpp" />
     <ClCompile Include="ZonekitZone.Dump.cpp" />
     <ClCompile Include="Techsets.cpp" />
     <ClCompile Include="DxilReflection.cpp" />
@@ -235,6 +242,9 @@
     <ClCompile Include="PreviewTextures.cpp" />
     <ClCompile Include="PreviewShadows.cpp" />
     <ClCompile Include="MaterialDescription.cpp" />
+    <ClCompile Include="CamoDescription.cpp" />
+    <ClCompile Include="PreviewCamo.cpp" />
+    <ClCompile Include="PreviewCamoStack.cpp" />
     <ClCompile Include="CastMaterials.cpp" />
     <ClCompile Include="MapCastWriter.cpp" />
     <ClCompile Include="MapCollision.cpp" />
@@ -306,6 +316,12 @@
     <ClCompile Include="CliCommands.ZoneWalk.cpp" />
     <ClCompile Include="MemoryBudget.cpp" />
     <ClCompile Include="CliCommands.Audio.cpp" />
+    <ClCompile Include="CliCommands.Video.cpp" />
+    <ClCompile Include="VideoHdr.cpp" />
+    <ClCompile Include="VideoMedia.cpp" />
+    <ClCompile Include="VideoLibrary.cpp" />
+    <ClCompile Include="VideoRefs.cpp" />
+    <ClCompile Include="ImGuiFilmList.cpp" />
     <ClCompile Include="CliCommands.ModelPreview.cpp" />
     <ClCompile Include="CliCommands.Shared.cpp" />
     <ClCompile Include="Main.cpp" />
@@ -392,6 +408,7 @@
     <ClInclude Include="PreviewTextures.h" />
     <ClInclude Include="PreviewShadows.h" />
     <ClInclude Include="MaterialDescription.h" />
+    <ClInclude Include="MovieLayout.h" />
     <ClInclude Include="LayerPaint.h" />
     <ClInclude Include="CastMaterials.h" />
     <ClInclude Include="MapCastWriter.h" />
@@ -417,6 +434,11 @@
     <ClInclude Include="ImGuiShell.h" />
     <ClInclude Include="ImGuiShell.Internal.h" />
     <ClInclude Include="AudioPlayer.h" />
+    <ClInclude Include="VideoHdr.h" />
+    <ClInclude Include="VideoMedia.h" />
+    <ClInclude Include="VideoLibrary.h" />
+    <ClInclude Include="VideoRefs.h" />
+    <ClInclude Include="ImGuiFilmList.h" />
     <ClInclude Include="CerberusCrypto.h" />
     <ClInclude Include="LuaExport.h" />
     <ClInclude Include="OatBridge.h" />
@@ -557,5 +579,12 @@
       <PreviewEnvironment Include="$(MSBuildProjectDirectory)\..\Resources\environments\*.dds;$(MSBuildProjectDirectory)\..\Resources\environments\NOTICE.txt" />
     </ItemGroup>
     <Copy SourceFiles="@(PreviewEnvironment)" DestinationFolder="$(OutDir)environments" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- librempeg's DLLs (and their licence) beside the exe, in ffmpeg\, where Video::Available() looks -->
+  <Target Name="GwCopyFfmpeg" AfterTargets="Build" Condition="Exists('$(GwFfmpeg)\bin')">
+    <ItemGroup>
+      <GwFfmpegBin Include="$(GwFfmpeg)\bin\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(GwFfmpegBin)" DestinationFolder="$(OutDir)ffmpeg" SkipUnchangedFiles="true" />
   </Target>
 </Project>

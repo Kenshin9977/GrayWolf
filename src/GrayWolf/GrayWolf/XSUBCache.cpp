@@ -402,6 +402,23 @@ bool XSUBCache::Exists(uint64_t CacheID)
     return false;
 }
 
+bool XSUBCache::OnCdn(uint64_t CacheID)
+{
+    PackageCacheObject O;
+    if (Find(CacheID, O)) return false;
+    // (what the indexes list, offline too: the install index keeps where a film is)
+    std::call_once(RemoteIndexed, [this] { IndexRemote(); });
+    return std::binary_search(Remote.begin(), Remote.end(), RemoteObject{ CacheID }, [](const RemoteObject& A, const RemoteObject& B) { return A.Key < B.Key; });
+}
+
+bool XSUBCache::FetchedFromCdn(uint64_t CacheID)
+{
+    PackageCacheObject O;
+    if (Find(CacheID, O)) return false;
+    const RemoteObject* R = FindRemote(CacheID);
+    return R != nullptr && KeptRemote(*R);
+}
+
 bool XSUBCache::LoadPackage(const std::string& FilePath)
 {
 #ifdef _DEBUG

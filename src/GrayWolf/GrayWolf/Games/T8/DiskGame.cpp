@@ -6,6 +6,7 @@
 // Bo4DiskExport (in-zone or CASC-streamed), and sounds from the zone's own .sabl banks.
 
 #include "Bo4Camos.h"
+#include "CamoLook.h"
 #include "Bo4DiskExport.h"
 #include "Bo4EffectNames.h"
 #include "DBGameAssets.h"
@@ -23,7 +24,9 @@
 #include "Games/Treyarch/TreyarchScriptBundles.h"
 #include "Games/Treyarch/TreyarchWeaponStats.h"
 #include "XPAKCache.h"
+#include "LiveExport.h"
 #include "MapLive.h"
+#include "CoDXModelTranslator.h"
 #include "WraithX.h"
 #include "ZonekitZone.h"
 #include "WraithNameIndex.h"
@@ -334,6 +337,10 @@ namespace
                     Out.push_back(std::move(A));
                 }
         }
+        // The camos of core_common (and those another zone's own weapon_camo hold, by index)
+        std::shared_ptr<const Materials::ICamo> CamoNamed(const std::string& Name) override;
+        std::vector<CamoChoice> CamosOf(const std::string& Model) override;
+        std::shared_ptr<const Materials::ICamo> Undressed() override { return std::make_shared<Bo4Camos::Bare>(); }
         // the game and options it was opened with: the install index its camos' names are read from
         void SetIndex(const DiskGame::IDiskGame* G, const DiskGame::ExportOptions& O) { Owner = G, IndexOptions = O; }
         // an image as Bo4DiskExport::BuildDds writes it: its largest streamed mip (its size and
@@ -628,6 +635,11 @@ namespace
         const std::vector<Bo4Camos::Named>& CamoNames() const;
         mutable std::optional<std::vector<Bo4Camos::Named>> CamosNamed;
         mutable std::mutex CamosLock;
+        // every weapon_camo read whole, once a model wears one (ReadCamos)
+        const std::vector<Bo4Camos::WeaponCamo>& ReadCamos() const;
+        std::unique_ptr<Bo4Camos::Wear> Worn(const Bo4Camos::Named& Camo, std::string Display) const;
+        std::function<std::string(const std::string&)> CamoDisplay() const;
+        mutable std::optional<std::vector<Bo4Camos::WeaponCamo>> CamosRead;
         const DiskGame::IDiskGame* Owner = nullptr;
         DiskGame::ExportOptions IndexOptions;
 
@@ -775,6 +787,65 @@ namespace
         for (const int64_t P : WeaponCamos()) Bo4Camos::Filled(Z, P, Filled);
         CamosNamed = Filled.empty() ? std::vector<Bo4Camos::Named>() : Bo4Camos::Names(CamoTables(), Filled);
         return *CamosNamed;
+    }
+
+    const std::vector<Bo4Camos::WeaponCamo>& Bo4Zone::ReadCamos() const
+    {
+        const std::lock_guard<std::mutex> G(CamosLock);
+        if (CamosRead) return *CamosRead;
+        std::unordered_map<int64_t, const Bo4DiskExport::ImageInfo*> ImageAt;
+        for (const auto& I : Assets.Images) ImageAt.emplace(I.Pos, &I);
+        const Bo4Camos::ZoneView Z = CamoView(ImageAt);
+        CamosRead.emplace();
+        for (const int64_t P : WeaponCamos())
+            if (Bo4Camos::WeaponCamo W; Bo4Camos::Read(Z, P, W)) CamosRead->push_back(std::move(W));
+        return *CamosRead;
+    }
+
+    std::unique_ptr<Bo4Camos::Wear> Bo4Zone::Worn(const Bo4Camos::Named& Camo, std::string Display) const
+    {
+        std::vector<std::vector<Bo4Camos::Channel>> Sets;
+        for (const auto& W : ReadCamos())
+            if (Camo.Index < W.Camos.size()) Sets.insert(Sets.end(), W.Camos[Camo.Index].begin(), W.Camos[Camo.Index].end());
+        return std::make_unique<Bo4Camos::Wear>(Camo.Name, std::move(Display), std::move(Sets), [](uint64_t A) { return GameBlackOps4::ReadXMaterial(A); });
+    }
+
+    // a camo's display name as the install index keeps it ("" not known)
+    std::function<std::string(const std::string&)> Bo4Zone::CamoDisplay() const
+    {
+        const std::shared_ptr<const DiskGame::ZoneIndex> Index =
+            Owner != nullptr && !IndexOptions.Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, IndexOptions, IndexOptions.Install) : nullptr;
+        return [Index](const std::string& N) { return Index ? Index->Label({ DiskGame::Kind::Camo, N }) : std::string(); };
+    }
+
+    std::shared_ptr<const Materials::ICamo> Bo4Zone::CamoNamed(const std::string& Name)
+    {
+        const auto Display = CamoDisplay();
+        const std::string Want = ExportNaming::Lower(Name);
+        for (const auto& N : CamoNames())
+            if (ExportNaming::Lower(N.Name) == Want) return Worn(N, Display(N.Name));
+        for (const auto& N : CamoNames())
+            if (const std::string D = Display(N.Name); !D.empty() && ExportNaming::Lower(D) == Want) return Worn(N, D);
+        return nullptr;
+    }
+
+    std::vector<DiskGame::IDiskZone::CamoChoice> Bo4Zone::CamosOf(const std::string& Model)
+    {
+        std::vector<CamoChoice> Out;
+        const std::vector<Materials::Source> On = MaterialsOf(Model);
+        std::vector<std::string> Bases;
+        for (const auto& S : On) Bases.push_back(S.Name);
+        const auto Display = CamoDisplay();
+        for (const auto& N : CamoNames())
+        {
+            if (Bases.empty()) break;
+            const auto Camo = Worn(N, Display(N.Name));
+            std::vector<Materials::Source> Mats;
+            for (const auto& Mat : Camo->MaterialsFor(Bases)) Mats.push_back(LiveExport::SourceOf(Mat));
+            if (const auto Set = Mats.empty() ? nullptr : Camo->Describe(On, Mats)) Out.push_back({ Set->Name, Set->Display, Set->Moves() });
+        }
+        std::sort(Out.begin(), Out.end(), CamoChoice::Before);
+        return Out;
     }
 
     // weapon_camo, the weapons pointing to it (WeaponDef 0xa28) and the zone's string tables, which
@@ -1090,6 +1161,8 @@ namespace
             return K != DiskGame::Kind::Camo || ExportNaming::Lower(std::filesystem::path(Zone).stem().string()) == "core_common";
         }
         bool IndexWeighsSounds() const override { return true; }
+        // the weapons' models and their attachments' (wpn_t8_ar_accurate_view)
+        bool MayWearCamo(const std::string& Model) const override { return ExportNaming::Lower(Model).rfind("wpn_t8_", 0) == 0; }
 
         std::unique_ptr<DiskGame::IDiskZone> Open(const std::string& Path, const ExportOptions& Options,
                                                   std::string& Error) const override

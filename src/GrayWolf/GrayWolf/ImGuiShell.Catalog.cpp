@@ -98,7 +98,7 @@ namespace ShellUi
         bool IsKindFolder(std::string_view Name)
         {
             static constexpr std::string_view Kinds[] = { "models", "anims", "images", "sounds", "fx", "maps", "materials",
-                                                          "xmodels", "xanims", "effects", "scripts", "rawfiles" };
+                                                          "xmodels", "xanims", "effects", "scripts", "rawfiles", "videos" };
             if (Name.size() > 9) return false;
             char Low[10] = {};
             for (size_t i = 0; i < Name.size(); i++) Low[i] = (char)tolower((unsigned char)Name[i]);
@@ -267,7 +267,7 @@ namespace ShellUi
         UiAsync::Run("list folder " + Dir, [Lists = Lists, Dir, Gen] {
             struct Ended { std::atomic<int>& N; ~Ended() { N--; } } Ending{ Lists->Walks };
             AppLog::Timer Scan("scan folder " + Dir, spdlog::level::info, 1e9);
-            size_t Seen = 0, Other = 0, ByKind[6] = {};
+            size_t Seen = 0, Other = 0, ByKind[7] = {};
             std::vector<Item> Batch;
             auto LastFlush = std::chrono::steady_clock::now();
             const auto Flush = [&] {
@@ -318,6 +318,7 @@ namespace ShellUi
                     }
                     else if (E == ".glb")           { Md.Kind = 4; Md.Format = "glb"; }
                     else if (E == ".json" && FxPreviewPanel::IsEffectFile(PathText)) { Md.Kind = 5; Md.Format = "json"; }
+                    else if (Video::IsVideoExtension(E)) Md.Kind = 6;
                     else { Other++; continue; }
                     ByKind[Md.Kind]++;
                     Batch.push_back(std::move(Md));
@@ -326,7 +327,7 @@ namespace ShellUi
             Flush();
             Scan.Detail(": " + std::to_string(Seen) + " files seen, models " + std::to_string(ByKind[0]) + ", images " +
                         std::to_string(ByKind[1]) + ", audio " + std::to_string(ByKind[2]) + ", anims " + std::to_string(ByKind[3]) +
-                        ", maps " + std::to_string(ByKind[4]) + ", fx " + std::to_string(ByKind[5]) + ", other " + std::to_string(Other) + " (on a worker)");
+                        ", maps " + std::to_string(ByKind[4]) + ", fx " + std::to_string(ByKind[5]) + ", videos " + std::to_string(ByKind[6]) + ", other " + std::to_string(Other) + " (on a worker)");
         });
     }
 
@@ -376,11 +377,11 @@ namespace ShellUi
                 if (Md.Written < Shown.Written || (Md.Written == Shown.Written && Md.Path >= Shown.Path)) continue;
                 Md.Id = Shown.Id; Md.ModelTexture = Shown.ModelTexture;
                 Shown = std::move(Md);
-                if (Shown.Kind != 2) NewJobs.push_back(ScanJob{ Shown.Id, Shown.Path, Shown.Kind, Shown.Format, Shown.SizeBytes });
+                if (Shown.Kind != 2 && Shown.Kind != 6) NewJobs.push_back(ScanJob{ Shown.Id, Shown.Path, Shown.Kind, Shown.Format, Shown.SizeBytes });
                 continue;
             }
             Md.Id = NextItemId++;
-            if (Md.Kind != 2) NewJobs.push_back(ScanJob{ Md.Id, Md.Path, Md.Kind, Md.Format, Md.SizeBytes });
+            if (Md.Kind != 2 && Md.Kind != 6) NewJobs.push_back(ScanJob{ Md.Id, Md.Path, Md.Kind, Md.Format, Md.SizeBytes });
             IdToIndex[Md.Id] = Models.size();
             Models.push_back(std::move(Md));
         }

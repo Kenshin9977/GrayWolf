@@ -752,7 +752,7 @@ namespace
     int ModelSeh(const CoDModel_t* M, const std::string* Dir, const ModelTextures* T)
     {
         __try { return static_cast<int>(LiveExport::ExportModel(M, *Dir, T->ImagesDir, T->Relative, T->Extension, T->Take ? &T->Take : nullptr,
-                                                                    T->Fill ? &T->Fill : nullptr, T->PerMaterial)); }
+                                                                    T->Fill ? &T->Fill : nullptr, T->PerMaterial, T->Camo.get())); }
         __except (NoteCrash(GetExceptionInformation())) { return -1; }
     }
 

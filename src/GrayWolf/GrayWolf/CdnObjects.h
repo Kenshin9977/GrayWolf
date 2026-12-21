@@ -1,7 +1,8 @@
 #pragma once
 
 // The image mips a game streams from its CDN and does not install (MW2019, MWIII, BO6, BO7), and
-// Modern Warfare 4's cosmetic zones only its CDN holds (PackedZones.h), kept in
+// Modern Warfare 4's cosmetic zones only its CDN holds (PackedZones.h), the films' pieces only the CDN
+// holds (ZonekitZone::ExportsMovies), kept in
 // %LOCALAPPDATA%\GrayWolf\cdn. Setting cdn_images: "ask" (default: the GUI asks at the first
 // download and saves the answer; no GUI means off), "on", "off". GRAYWOLF_OFFLINE_IMAGES=1: no
 // CDN, no xpak_cache.
@@ -39,6 +40,9 @@ namespace CdnObjects
     // an object the CDN holds and this run did not fetch (counted once per key)
     void NoteSkipped(uint64_t Key);
     size_t Skipped();
+    // a film only the CDN holds that this run did not fetch (counted once per name): the report's films_not_downloaded
+    void NoteFilmSkipped(const std::string& Name);
+    size_t FilmsSkipped();
 
     // whether Key from Base was fetched before (kept in %LOCALAPPDATA%\GrayWolf\cdn)
     bool IsKept(const std::string& Base, uint64_t Key);

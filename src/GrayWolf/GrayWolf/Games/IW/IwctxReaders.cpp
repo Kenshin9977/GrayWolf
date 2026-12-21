@@ -9,11 +9,13 @@
 #include "ExportWriters.h"
 #include "Games/IW/IwEntityKeys.h"
 #include "FileSystems.h"
+#include "Languages.h"
 #include "MapLive.h"
 #include "NameDbUpdater.h"
 #include "SABSupport.h"
 #include "SettingsManager.h"
 #include "Strings.h"
+#include "WraithNameIndex.h"
 #include "ZonekitZone.h"
 
 #include <algorithm>
@@ -430,6 +432,25 @@ void IwctxReaders::LoadGameNames(const std::vector<const char*>& Packages)
     const auto Index = std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index";
     for (const char* F : Packages)
         if (Loaded.insert(F).second) CoDAssets::AssetNameCache.LoadIndex((Index / F).string());
+}
+
+std::string IwctxReaders::MovieName(uint64_t Hash)
+{
+    static const WraithNameIndex& Films = *[] {
+        auto* Index = new WraithNameIndex();
+        Index->LoadIndex((std::filesystem::path(FileSystems::GetApplicationPath()) / "package_index" / "movie_names.wni").string());
+        return Index;
+    }();
+    const auto It = Films.NameDatabase.find(Hash & 0x0FFFFFFFFFFFFFFFull);
+    return It != Films.NameDatabase.end() ? It->second : HashedName("movie", Hash);
+}
+
+bool IwctxReaders::MayHoldMovies(const std::string& Zone)
+{
+    const std::string S = ExportNaming::Lower(std::filesystem::path(Zone).stem().string());
+    if (S.ends_with("_tr") || S.find("techsets_") != std::string::npos || S.starts_with("srv_") || S.starts_with("ww_")) return false;
+    if (Zone.find(".xpak") != std::string::npos) return false;   // Modern Warfare 4's cosmetic zones, in its packages
+    return Languages::OfZone(Zone).empty();
 }
 
 DiskGame::CipherSource IwctxReaders::ScriptStringCipher(const char* Profile, const char* Exe)

@@ -4,10 +4,12 @@
 
 #include "CoDXModelBonesHelper.h"
 #include "FileSystems.h"
+#include "HalfFloats.h"
 #include "SABSupport.h"
 #include "SettingsManager.h"
 #include "Sound.h"
 
+#include <cstring>
 #include <filesystem>
 #include <format>
 
@@ -23,6 +25,11 @@ namespace MWIIIFamily
         static thread_local FlagsElsewhereFn Lookup;
         return Lookup;
     }
+    bool& ArraysAsSheets()
+    {
+        static thread_local bool Sheets = false;
+        return Sheets;
+    }
     Unpainted*& UnpaintedTally()
     {
         static thread_local Unpainted* Tally = nullptr;
@@ -36,7 +43,24 @@ namespace MWIIIFamily
         CoDXModelBonesHelper::ReadXModelBones(Model, Lod, Result);
         const MeshDecode::LodFormat Format{ { MeshDecode::PositionCodec::Packed21, MeshDecode::NormalCodec::QTangent, MeshDecode::UvCodec::Half2, Faces },
                                             { 12, 2 } };
-        if (Mesh.Data != nullptr) MeshDecode::DecodeLod(Mesh.View(), Lod, Format, Colors, *Result);
+        if (Mesh.Data == nullptr) return;
+        MeshDecode::DecodeLod(Mesh.View(), Lod, Format, Colors, *Result);
+        // a camo's UVs, when asked: the surface's second set, its first when it has none
+        if (!Lod.SecondUVs) return;
+        const auto View = Mesh.View();
+        for (size_t M = 0; M < Lod.Submeshes.size() && M < Result->Submeshes.size(); M++)
+        {
+            const auto& Sub = Lod.Submeshes[M];
+            const uint64_t At = Sub.VertexSecondUVsPtr != 0xFFFFFFFF ? Sub.VertexSecondUVsPtr : Sub.VertexUVsPtr;
+            auto& Vertices = Result->Submeshes[M].Verticies;
+            if (At + (uint64_t)Vertices.size() * 4 > View.Size) continue;
+            for (size_t V = 0; V < Vertices.size(); V++)
+            {
+                uint16_t Uv[2];
+                std::memcpy(Uv, View.Data + At + V * 4, 4);
+                Vertices[V].AddUVLayer(HalfFloats::ToFloat(Uv[0]), HalfFloats::ToFloat(Uv[1]));
+            }
+        }
     }
 
     std::unique_ptr<XSound> ReadOpus(const CoDSound_t* Sound, uint8_t Opus, int32_t PreSkip)
@@ -69,7 +93,7 @@ namespace MWIIIFamily
         GameReaders::AddImagesElsewhere(Result, ImagesElsewhere(), Key, UsageOf);
         uint8_t Surface = 0;
         // (a low byte of all ones: the word of all ones, no flags)
-        if (FlagsElsewhere() && FlagsElsewhere()(Key, Surface)) Result.NoDraw = Surface != 0xff && GameReaders::NoDrawFlags(Surface);
+        if (FlagsElsewhere() && FlagsElsewhere()(Key, Surface, Result.TakesCamo)) Result.NoDraw = Surface != 0xff && GameReaders::NoDrawFlags(Surface);
         if (!Campaign() && !Result.Images.empty() && UnpaintedTally() != nullptr) UnpaintedTally()->Headers.insert(Hash);
     }
 

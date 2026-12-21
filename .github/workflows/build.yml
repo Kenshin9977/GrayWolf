@@ -127,6 +127,11 @@ jobs:
           $missing = $libs | Where-Object { -not (Test-Path "build/lib/Release_x64/$_.lib") }
           if ($missing) { throw "OpenAssetTools libs missing: $($missing -join ', ')" }
 
+      # the pinned prebuilt FFmpeg (headers, import libs, DLLs) the video preview delay-loads; nothing compiled
+      - name: Fetch the pinned FFmpeg
+        shell: pwsh
+        run: ./tools/fetch-ffmpeg.ps1
+
       - name: Build GrayWolf.sln (${{ env.CONFIG }})
         shell: bash
         run: tools/build.sh "$CONFIG"
@@ -145,6 +150,7 @@ jobs:
             src/GrayWolf/x64/Release/*.exe
             src/GrayWolf/x64/Release/*.dll
             src/GrayWolf/x64/Release/zonekit/
+            src/GrayWolf/x64/Release/ffmpeg/
             src/GrayWolf/x64/Release/environments/
           if-no-files-found: warn
 

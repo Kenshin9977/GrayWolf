@@ -4,8 +4,8 @@
 [Command line](command-line.md) · [MCP](mcp.md) · [Maps](maps.md) · [Updates and network](updates-and-network.md)
 
 ✓ exported, ~ partly (see the notes), – not exported. Choose kinds with `--type` (`model`,
-`anim`, `image`, `sound`, `rawfile`, `data`, `localize`, `map`, `script`, `gdt`, `fx`, `camo`; the
-last four only when named; the [data dumps](data-dumps.md) too).
+`anim`, `image`, `sound`, `rawfile`, `data`, `localize`, `map`, `script`, `gdt`, `fx`, `camo`, `video`; the
+last five only when named; the [data dumps](data-dumps.md) too).
 
 | Game | `--game` | Models | Anims | Images | Sounds | Rawfiles | Data | Localize | Maps | Scripts | GDT | FX |
 |---|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
@@ -195,9 +195,53 @@ output folder, or "Open export log") is welcome.
 - **GDT**: Black Ops III Mod Tools entries: Black Ops III's own assets, Black Ops 4 and Cold War
   weapons ported.
 - **Camos** (`--type camo`, only when named): each weapon camo as JSON (its images slot by slot,
-  their sizes, its camo item) with its images, for Black Ops 4, Cold War, Modern Warfare 2019,
-  Vanguard, MWIII, Black Ops 6/7 and Modern Warfare 4. Display names come from the language zones
+  their sizes, its camo item) with its images, for Black Ops 4, Cold War, Infinite Warfare, Modern Warfare 2019,
+  Vanguard, MWII, MWIII, Black Ops 6/7 and Modern Warfare 4. Display names come from the language zones
   (kept by the install index once read), and are searched and shown in the GUI and over MCP.
+  Black Ops 6 and 7, Modern Warfare 4, MWII and MWIII also give each image's use and layer, `layers` (UV scale,
+  offset and rotation, tint, emission, mask, distortion) and, for a camo that moves, `animation`: its
+  `tracks`. Some run at a steady rate (`uv_scroll`, `uv_rotation`, `flipbook`, `distortion_scroll`, with
+  their times); those of `source` `materialanimation` (`mask_wave`, `mask_weight`, `emission_intensity`,
+  `tint`, `emission`, `uv_offset`, `distortion_amount`, `flipbook_frame`) give their `driver` (`loop`,
+  `ping_pong`, `noise`, or a value the game sets), `period_ms`, `curve`, `range` and `keys`.
+  Modern Warfare 2019 and Vanguard give each image's use and layer too, and `layers` (UV scale, offset and
+  rotation, tint, reflectance and gloss ranges, the weapon mask's channel), with `ms_per_unit` on a layer that
+  scrolls. Infinite Warfare gives each image's use, the sheet's `columns` and `rows`, and `frame` and `light` (a
+  `period` in seconds and `keys`) for a camo that moves.
+- **Camos in the viewport** (Black Ops 4, Cold War, Black Ops 6 and 7, Infinite Warfare, Modern Warfare
+  2019, MWII, MWIII, Modern Warfare 4, Vanguard): a weapon or weapon part previewed from Extract has a
+  **Camo** button; it lists the camos that weapon can wear (its own first, then the general ones by
+  display name; searchable, the animated ones marked) and shows the one picked on the weapon, moving as the game's shaders move it, with a pause. The first opening reads the weapon's zone
+  whole, and once per game version the camos of the install (up to a minute); the next camos take from
+  one to a few seconds. What the game drives itself (a kill count, the time since a kill) stays at one
+  value. In Modern Warfare 2019 a weapon is offered its own game's camos (Cold War's weapons in its
+  Warzone files, Cold War's; Vanguard's camos are there without its weapons: `--camo` by name only); its
+  Damascus and Obsidian do not move in the game. In Infinite Warfare the models that take one are those
+  named `..._camo`. The weapon parts of MWII and MWIII (a receiver, a barrel: each in a zone of its own)
+  are in Extract's list, found by the weapon's name ("M4"); an index made before them gets them once, by
+  reading those zones again (half a minute for MWII, two or three minutes for MWIII). With no camo, the
+  crystals and gems of a Black Ops 4 weapon are left out of the preview; they stay in its export.
+- **Videos** (`--type video`, only when named): the films Modern Warfare II and III, Black Ops 6 and 7 and
+  Modern Warfare 4 name in their fast files and keep in pieces in their packages (menu and bundle videos,
+  loading films, cinematics), each joined back into its Bink 2 file; `--video-mp4 on` (GUI: **Video
+  files**) adds an MP4 with its first sound track. Many are only on the game's CDN (most of the store and
+  loadout videos): Load Game lists them marked **CDN** with their size, and they are downloaded when
+  previewed or exported, under the same choice as the full-size images (`cdn_images`, `--cdn-images`:
+  [Updates and network](updates-and-network.md#full-size-images-from-the-games-cdn)); without it they are
+  listed as `absent`. Modern Warfare 4 names its films in
+  plain text; the other games name them by hash, so some are called `movie_<hash>`. A few
+  films of Black Ops 6 and 7 are encrypted and not written. Some Modern Warfare 4 films (79: most mission
+  intros, some weapon videos) are HDR; Load Game marks them **HDR**, or **HDR+SDR** for the four the game
+  also holds in SDR (the three DMZ intros and the campaign's front-end loop, in 1080p beside the HDR 4K).
+  The setting **HDR films** (`--video-hdr`, Modern Warfare 4 only) chooses: `sdr` (default) previews and
+  writes the game's SDR version when there is one, and maps the others' HDR to SDR (BT.709) for the
+  preview, frames and the MP4; `hdr` writes the HDR film as stored and its MP4 as HDR10 (HEVC Main 10,
+  BT.2020, PQ, mastering display and MaxCLL from the film's peak: 1000 or 10000 nits), for an HDR screen
+  and a player that reads HDR10 (GrayWolf's own player does not read HEVC). The HDR10 MP4 is encoded on
+  an NVIDIA graphics card (NVENC, driver 570 or newer: about 70 s for a 34 s 4K film on an RTX 3080) or
+  an AMD one (AMF) when there is one, else on the processor with x265 (about 5 minutes for the same film). The game itself has no SDR copy of the other
+  75: on a screen without HDR it tone-maps them while playing. The other games' films are loose files or in their storage:
+  [video-list, video-export](command-line.md#other-commands).
 - **FX**: each effect's elements, timings and what they draw, as JSON. Cold War's give their timings, spawn
   shape, angles, rotation, gravity, collision box, atlas, velocity graph, sounds and their colour, size,
   rotation and scale over life (read from the graphs the game samples, written as Black Ops III's visual
@@ -288,5 +332,9 @@ Black Ops and Black Ops II).
 
 `--cache <dir>` keeps what a run builds once (the install index that resolves an asset another
 zone defines, material books) for the next runs. One GrayWolf at a time builds an install's index
-(the GUI, a command line run, an MCP server's tools): another one waits, then reads it. `--languages all|auto|<lang>,...` picks the
+(the GUI, a command line run, an MCP server's tools): another one waits, then reads it. An index
+made by an older GrayWolf gets the camos, films and listed weapon parts added once by reading again
+only the zones that hold them (a zone whose own asset list names none is not opened): the GUI does
+it in the background when the game is picked (the asset list fills in when it ends), a command
+line run or an MCP tool that needs them waits for it. `--languages all|auto|<lang>,...` picks the
 languages exported (default all; `auto`: the install's, as Battle.net or Steam says).

@@ -26,14 +26,17 @@ namespace MWIIIFamily
     // hash in hex: (semantic, image name), when the caller knows them. Read by name only: they get the
     // ExportWriters::ImageElsewhere pointer. One per thread, set by the zone served (WithMaterialsElsewhere)
     GameReaders::ImagesElsewhereFn& ImagesElsewhere();
-    // The same material's surface flags, their low byte (what the material books keep of them)
-    using FlagsElsewhereFn = std::function<bool(const std::string& Hash, uint8_t& Surface)>;
+    // The same material's surface flags, their low byte, and how it takes a camo (what the material books keep of them)
+    using FlagsElsewhereFn = std::function<bool(const std::string& Hash, uint8_t& Surface, uint8_t& TakesCamo)>;
     FlagsElsewhereFn& FlagsElsewhere();
 
     // The materials (name hashes) read with a layer left unpainted: one its shader paints in a way the
     // description does not hold (LayerPaint::Mode::Other), and a header, whose constants are not read.
     // Told to the tally the zone served gives, one per thread; null: not told
     Unpainted*& UnpaintedTally();
+
+    // Whether an array image is read as a sheet of its slices (a camo's flipbook), not its first one; per thread
+    bool& ArraysAsSheets();
 
     // Whether the zone served is the campaign build's
     inline bool Campaign() { return CoDAssets::GameFlags == SupportedGameFlags::SP; }
@@ -43,6 +46,7 @@ namespace MWIIIFamily
     struct ModelTraits
     {
         int WeightsOffset = 0;
+        int SecondUvsOffset = 8;   // of its second UV set (a weapon's camo is laid by it)
         bool SkipsUnlinkedLods = false;
     };
 
@@ -82,6 +86,7 @@ namespace MWIIIFamily
                                                               Submesh.FaceCount = Info.FacesCount;
                                                               Submesh.VertexPtr = Info.Offsets[0];
                                                               Submesh.VertexUVsPtr = Info.Offsets[1];
+                                                              Submesh.VertexSecondUVsPtr = Info.Offsets[Traits.SecondUvsOffset];
                                                               Submesh.VertexNormalsPtr = Info.Offsets[2];
                                                               Submesh.FacesPtr = Info.Offsets[3];
                                                               Submesh.VertexColorPtr = Info.Offsets[6];

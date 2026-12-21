@@ -16,15 +16,24 @@
 #include "MapLive.h"
 #include "ScriptExport.h"
 #include "Strings.h"
+#include "WraithNameIndex.h"
 
+#include "Games/IW/IwCamoBook.h"
+#include "Games/IW/IwCamoItems.h"
+#include "Games/IW/IwCamoLayers.h"
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwEntityKeys.h"
+#include "Games/MWIII/MWIIICamo.h"
 #include "Games/MWIII/MWIIIFamily.h"
 
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
 
 #include <nlohmann/json.hpp>
 
@@ -55,7 +64,7 @@ namespace
             // GfxImage (0x48, MW5GfxImage)
             S.ImagePrimed = 0x38, S.ImagePixels = 0x40;
             // Material (0x60, MW5XMaterial)
-            S.MatImageCount = 0x18, S.MatTechset = 0x28, S.MatImages = 0x30, S.MatFlags = 0xc;
+            S.MatImageCount = 0x18, S.MatTechset = 0x28, S.MatImages = 0x30, S.MatFlags = 0xc, S.MatRowCount = 0x19, S.MatRows = 0x38, S.CamoWord = MWIIICamo::ModernWarfareII;
             // xanim (0xd8, MW5XAnim), vfx (0x80): the name at 8
             S.AnimFields = 8, S.AnimFxNames = true;
             S.SoundOpus = MW5SoundOpus;
@@ -115,9 +124,73 @@ namespace
             // scriptbundle (0x30): a tree of its own (ExportBundles)
             Exports(Kind::ScriptBundles, [this](const Context& C, Totals& T) { ExportBundles(C, T); });
             ExportsFamilyMaterials();
+            // camo: Modern Warfare III's (0x1d0), field for field (on the 380 of global_shared_mp, global_stream_mp and
+            // code_post_gfx: the images held are those its flags name, the matrix is its rotation's)
+            if (S.Campaign) return;
+            CamoLayout L;
+            L.ImagesFrom = 0x10, L.ImagesTo = 0x78;
+            L.Assets = { { "vfx", 0x1a0 }, { "vfx2", 0x1c0 }, { "materialanimation", 0x1c8 } };
+            L.Extra = [this](int64_t Camo, nlohmann::ordered_json& Out) {
+                const auto To = [this](int64_t Field) { return Off(PointerAt(Field)); };
+                IwCamoLayers::Describe(Image(), Camo, IwCamoLayers::ModernWarfareIII(), To, Out);
+                MWIIICamo::Grids(Image(), Camo, To, Out);
+            };
+            L.HashName = [](const std::string& Type, uint64_t Hash) {
+                return CoDAssets::GetHashedName(Type == "image" ? "ximage" : Type == "vfx2" ? "vfx" : Type.c_str(), Hash & MWIIIFamily::HashMask);
+            };
+            L.Describe = [this](const std::map<uint64_t, std::string>& Camos, std::map<uint64_t, nlohmann::ordered_json>& Out) {
+                const auto Index = Owner != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Install) : nullptr;
+                IwCamoItems::Describe(Camos, CamoItems(), MWIIIFamily::HashMask, nullptr, Index.get(), Out);
+            };
+            ExportsCamos(std::move(L));
         }
 
     protected:
+        // a weapon's camos (the multiplayer's)
+        IwCamoBook::Camos Wearable() { return { *this, Owner, Options, Install, MWIIICamo::Wears() }; }
+        std::shared_ptr<const Materials::ICamo> CamoNamed(const std::string& Name) override { return S.Campaign ? nullptr : Wearable().Named(Name); }
+        std::vector<CamoChoice> CamosOf(const std::string& Model) override
+        {
+            std::vector<CamoChoice> Out;
+            if (!S.Campaign) WithMaterialsElsewhere([&] { Out = Wearable().Of(Model, MaterialsOf(Model)); });
+            return Out;
+        }
+
+        // a camo no index names: by its camo item's ref, the name the game hashes
+        std::string AssetName(Kind K, int64_t Pos) const override
+        {
+            if (K != Kind::Camo) return FamilyZone::AssetName(K, Pos);
+            const uint64_t Id = At<uint64_t>(Image(), Pos) & MWIIIFamily::HashMask;
+            const std::string Name = CoDAssets::GetHashedName("camo", Id);
+            if (Name.rfind("camo_", 0) != 0) return Name;
+            const auto It = CamoItems().find(Id);
+            return It != CamoItems().end() ? It->second.Ref : Name;
+        }
+        // its camos' display names, their weapons' and unlocks' texts, in its language zone
+        void Labels(std::vector<LabelAsk>& Out) const override
+        {
+            const auto& Items = CamoItems();
+            const std::string Stem = fs::path(FastFilePath()).stem().string();
+            const auto NameOf = [](uint64_t H) {
+                const auto Found = CoDAssets::AssetNameCache.NameDatabase.find(H & MWIIIFamily::HashMask);
+                return Found != CoDAssets::AssetNameCache.NameDatabase.end() ? Found->second : std::format("localize_{:x}", H & MWIIIFamily::HashMask);
+            };
+            for (const auto& I : Walk().Instances)
+            {
+                if (!OwnerIs(I, "camo")) continue;
+                const auto It = Items.find(At<uint64_t>(Image(), I.Pos) & MWIIIFamily::HashMask);
+                if (It == Items.end())
+                {
+                    const std::string Name = AssetName(Kind::Camo, I.Pos);
+                    std::vector<std::string> Keys;
+                    for (const auto& K : MWIIICamo::NameKeys(Name)) Keys.push_back(NameOf(Localized(K)));
+                    Out.push_back({ { Kind::Camo, Name }, "name", std::move(Keys), MWIIICamo::NameZones() });
+                    continue;
+                }
+                IwCamoItems::Asks({ Kind::Camo, AssetName(Kind::Camo, I.Pos) }, It->second, Stem, NameOf,
+                                  [&](const std::string& W) { return IwCamoItems::WeaponKeys(W, Localized, NameOf); }, Out);
+            }
+        }
         // Plain u16 triples in the transient zone's index buffer (0x168: index count u32 0x1c, u16 indices
         // 0x30) from the surface's first index u32 4
         bool SurfaceFaces(int64_t TrZone, int64_t Surface, std::vector<MWIIIFamily::Face>& Out) const override
@@ -144,6 +217,60 @@ namespace
         }
 
     private:
+        static uint64_t Fnv(const std::string& S)
+        {
+            uint64_t H = 0xCBF29CE484222325ull;
+            for (const char C : S) H = (H ^ (uint8_t)(C >= 'A' && C <= 'Z' ? C + 0x20 : C)) * 0x100000001B3ull;
+            return H;
+        }
+        // a localize entry's hash: its key's asset hash (15 of 15 camo names of eng_global_shared_mp)
+        static uint64_t Localized(const std::string& Key) { return IwctxReaders::AssetHash(Key) & MWIIIFamily::HashMask; }
+
+        // The zone's camo items by camo hash: the bundles (ExportBundles' scriptbundle) whose "ref" is a camo's name,
+        // with its "name" and "unlockstring" (localize keys, as text) and its "weaponref"
+        const std::map<uint64_t, IwCamoItems::Item>& CamoItems() const
+        {
+            const std::lock_guard<std::mutex> G(CamoItemsLock);
+            if (CamoItemsRead) return *CamoItemsRead;
+            CamoItemsRead.emplace();
+            std::set<uint64_t> Ids;
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "camo")) Ids.insert(At<uint64_t>(Image(), I.Pos) & MWIIIFamily::HashMask);
+            if (Ids.empty()) return *CamoItemsRead;
+            const auto& Img = Image();
+            static const uint64_t Unlock = Fnv("unlockstring"), WeaponRef = Fnv("weaponref");
+            std::vector<BundleItem> Bundles;
+            for (const auto& I : Walk().Instances)
+            {
+                if (I.Parent >= 0 || !OwnerIs(I, "scriptbundle")) continue;
+                const uint32_t Count = At<uint32_t>(Img, I.Pos + 0x20);
+                const int64_t Entries = Off(PointerAt(I.Pos + 0x28)), Texts = Off(PointerAt(I.Pos + 0x18)), Size = At<int32_t>(Img, I.Pos + 0x10);
+                if (Entries < 0 || Texts < 0 || Size <= 0 || Entries + (int64_t)Count * 0x30 > (int64_t)Img.size() || Texts + Size > (int64_t)Img.size()) continue;
+                BundleItem B;
+                for (uint32_t K = 0; K < Count; K++)
+                {
+                    const int64_t P = Entries + (int64_t)K * 0x30;
+                    const uint8_t Type = At<uint8_t>(Img, P + 0x10);
+                    const uint32_t From = At<uint32_t>(Img, P + 0x18);
+                    if ((Type != 4 && Type != 5) || From >= (uint32_t)Size) continue;
+                    std::string V;
+                    for (int64_t C = Texts + From; C < Texts + Size && Img[(size_t)C] != 0; C++) V.push_back((char)Img[(size_t)C]);
+                    const uint64_t Key = At<uint64_t>(Img, P);
+                    if (Type == 4) B.Hashes[Key] = Localized(V);
+                    else if (Key != WeaponRef || (Fnv(V) != Fnv("none") && V != "unknown")) B.Strings[Key] = V;
+                    if (Type == 4 && Key == Unlock && !V.empty()) B.Labels.push_back({ Localized(V), {} });
+                }
+                if (!B.Strings.count(IwCamoItems::RefKey())) continue;
+                B.Bundle = std::format("{:016x}", At<uint64_t>(Img, I.Pos) & 0x7FFFFFFFFFFFFFFFull);
+                Bundles.push_back(std::move(B));
+            }
+            *CamoItemsRead = IwCamoItems::Find(Bundles, Ids, [](const std::string& N) { return IwctxReaders::AssetHash(N) & MWIIIFamily::HashMask; });
+            const_cast<IW9Zone*>(this)->Counter("camo_items") += CamoItemsRead->size();
+            return *CamoItemsRead;
+        }
+        mutable std::optional<std::map<uint64_t, IwCamoItems::Item>> CamoItemsRead;
+        mutable std::mutex CamoItemsLock;
+
         // scriptbundle (0x30): its hash 0, its settings type's 8, then {i32 size 0x10, its strings
         // 0x18 (each NUL-ended), u32 count 0x20, entries 0x28}. An entry (0x30): its key's FNV-1a 64
         // 0, a second hash of it 8, its value 0x10. A value (0x20, 0x7e1acc0): a type byte 0, the
@@ -299,6 +426,20 @@ namespace
                 Error = S.Campaign ? std::string("no campaign zone (") + CampaignFolder + "\\*.ff) in " + Install + ": only the Xbox app's copy has it"
                                  : "no multiplayer zone in " + Install + " (its campaign: --game mwii_sp)";
             return !Names.empty();
+        }
+
+        bool MayWearCamo(const std::string& Model) const override { return !S.Campaign && IwCamoBook::WeaponModel(Model); }
+
+        // the zones that may hold camos (global_shared_mp 377; as Modern Warfare III's), which an index of before them
+        // reads again; and the maps' own zones (mp_*, not their _tr parts): Steam's mp_delta 43, mp_saba2 26,
+        // mp_sealion 14 of 547 in a full build (11 such zones, 0.7 GB)
+        int SideVersion(Kind K) const override { return K == Kind::Camo ? 3 : IDiskGame::SideVersion(K); }   // (3: the camos, not read before; 2 another exe's without them)
+        bool IndexRereads(Kind K, const std::string& Zone) const override
+        {
+            if (K != Kind::Camo) return MWIIIFamily::Game::IndexRereads(K, Zone);   // (the films: the zones that may hold them)
+            const std::string Stem = ExportNaming::Lower(fs::path(Zone).stem().string());
+            return !S.Campaign && (Stem == "code_post_gfx" || Stem.find("global_s") != std::string::npos || Stem.rfind("ingame_", 0) == 0 ||
+                                   (Stem.rfind("mp_", 0) == 0 && !Stem.ends_with("_tr")));
         }
 
         // a folder given: the zones ListZones keeps there (the Xbox app's Content folder holds the

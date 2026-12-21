@@ -413,7 +413,7 @@ float PreviewSpecularOcclusion(float NdotV, float ao, float roughness)
 bool PreviewPost::CompilePrepass(const char* MainShaderSource)
 {
     // XeGTAO's input: the depth, and the normal in its view space (x right, y up, z away from the eye),
-    // of the opaque and cutout surfaces (the layers over them add nothing)
+    // of the opaque and cutout surfaces
     static const char* Suffix = R"(
 // ---- PreviewPost: the depth and normal prepass XeGTAO reads
 float4 PreviewPrepassPS(PSIn i) : SV_Target0
@@ -569,7 +569,9 @@ void PreviewPost::Occlusion(ID3D11DeviceContext* Ctx, const PreviewPostFrame& F,
     for (const auto& R : Mesh.Ranges)
     {
         const PreviewGpuMaterial& M = (R.Mat >= 0 && R.Mat < (int)Mesh.Mats.size()) ? Mesh.Mats[R.Mat] : Untextured;
-        if (M.Blend == 2 || R.Layer > 0) continue;
+        // (every layer: a triangle is in one above 0 as soon as another material has its plane, anywhere; left out,
+        // it would be a hole showing what is behind it)
+        if (M.Blend == 2) continue;
         Ctx->UpdateSubresource(MaterialCB, 0, nullptr, &M.C, 0, 0);
         ID3D11ShaderResourceView* Albedo[] = { M.Albedo.Get() };
         ID3D11ShaderResourceView* Alpha[] = { M.AlphaMap.Get() };

@@ -10,6 +10,9 @@
 
 #include "CoDAssets.h"
 #include "CoDAssetType.h"
+#include "CoDXModelTranslator.h"
+#include "LiveExport.h"
+#include "MaterialDescription.h"
 #include "ExportNaming.h"
 #include "ExportWriters.h"
 
@@ -110,6 +113,29 @@ std::function<void(XMaterial_t& Material)> ZonekitZone::HeaderFiller(const DiskG
     };
 }
 
+std::vector<Materials::Source> ZonekitZone::MaterialsOf(const std::string& Model)
+{
+    using DiskGame::Kind;
+    std::vector<Materials::Source> Out;
+    for (const auto& I : R.Instances)
+    {
+        if (!OwnerIs(I, ModelType())) continue;
+        const std::string Name = AssetName(Kind::Model, I.Pos);
+        if (Name != Model || IsReference(Kind::Model, Name, I.Pos)) continue;
+        CoDModel_t M;
+        M.AssetName = Name;
+        M.AssetPointer = Live().Addr((uint64_t)I.Pos);
+        const auto Read = LiveExport::ReadModel(&M);
+        const int32_t Lod = Read ? CoDXModelTranslator::CalculateBiggestLodIndex(Read) : -1;
+        if (Lod < 0) return Out;
+        for (const auto& Mat : Read->ModelLods[(size_t)Lod].Materials)
+            if (Materials::Source S = LiveExport::SourceOf(Mat);
+                std::none_of(Out.begin(), Out.end(), [&](const auto& O) { return O.Name == S.Name; })) Out.push_back(std::move(S));
+        break;
+    }
+    return Out;
+}
+
 void ZonekitZone::ExportsCamos(CamoLayout L)
 {
     CamoType = L.Type;
@@ -137,7 +163,7 @@ void ZonekitZone::ExportsCamos(CamoLayout L)
         if (Found.empty()) return;
         std::map<uint64_t, Json> Facts;
         if (L.Describe) L.Describe(Ids, Facts);
-        const fs::path Dir = C.KindDir(Kind::Camo);
+        const fs::path Dir = C.OnTree ? fs::path() : fs::path(C.KindDir(Kind::Camo));
         std::set<std::string> Images;
         for (size_t N = 0; N < Found.size(); N++)
         {
@@ -240,12 +266,18 @@ void ZonekitZone::ExportsCamos(CamoLayout L)
             if (L.Extra) L.Extra(Pos, J);
             if (const auto It = Facts.find(Id); It != Facts.end())
                 for (const auto& [K, V] : It->second.items()) J[K] = V;
+            if (C.OnTree)
+            {
+                C.OnTree(Name, J);
+                continue;
+            }
             const std::string Text = J.dump(1, '\t', false, nlohmann::json::error_handler_t::replace) + "\n";
             if (ExportWriters::WriteBytes(Dir / (ExportNaming::SafeFileName(Name) + ".json"), reinterpret_cast<const uint8_t*>(Text.data()), Text.size()))
                 Kt.Written++;
             else T.Fail(ZoneName, Kind::Camo, Name, "write failed");
         }
         C.Advance(Found.size(), Found.size());
+        if (C.OnTree) return;
         Counter("camo_images") += Images.size();
         // their images, as a material's: this zone's, the others needed from where they are
         ExportMaterialImages(std::move(Images), C, T);

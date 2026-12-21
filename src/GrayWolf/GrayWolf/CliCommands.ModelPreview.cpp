@@ -1108,7 +1108,7 @@ int RunRenderModelCli(const CliOptions& Options)
     const int Size = Options.RenderSize > 0 ? std::clamp(Options.RenderSize, 16, 8192) : Options.Turntable > 0 ? 256 : 512;
     const bool Ok = (Options.Turntable > 0 && Options.Gpu) ? RenderModelGPU(Parts, OutPath, Size, Lighting, Options.Turntable, &Quality)
                   : (Options.Turntable > 0) ? RenderModelTurntable(Parts, OutPath, Size, Options.Turntable)
-                  : Options.Gpu             ? RenderModelGPU(Parts, OutPath, Size, Lighting, 0, &Quality)
+                  : Options.Gpu             ? RenderModelGPU(Parts, OutPath, Size, Lighting, 0, &Quality, Options.RenderTimes)
                   : (Parts.size() == 1)     ? RenderModelToPNG(Parts[0], OutPath, Size)
                                             : RenderModelsToPNG(Parts, OutPath, Size);
     CliReport(Options, std::format("result={}\nout={}\nparts={}\nrenderer={}\n",
@@ -1250,6 +1250,7 @@ void AddModelPreviewCommands(CliCommandBuilders& B)
         Sub->add_flag("--no-ground", Options.NoGround, "--gpu: without the ground (the shadow catcher under the model)");
         Sub->add_option("--shadow-softness", Options.ShadowSoftness, "--gpu: the key light's size, 0 (sharp) to 1 (soft)")->check(CLI::Range(0.0f, 1.0f));
         Sub->add_option("--turntable", Options.Turntable, "Render N views around the model into one contact sheet (with --gpu: the D3D11 renderer)");
+        Sub->add_option("--time", Options.RenderTimes, "--gpu: seconds, the view at each of them on one sheet (0,1,2: a moving camo's)")->delimiter(',');
         Sub->add_option("--quality", Options.RenderQuality,
                         "--gpu only, over the viewport's settings: ao=0|1,ao_strength=X,ao_radius=X,msaa=1|2|4|8,smaa=0|1,still_samples=N");
         Sub->add_option("--render-size", Options.RenderSize, "The image's side in pixels (512; a turntable view's: 256)");

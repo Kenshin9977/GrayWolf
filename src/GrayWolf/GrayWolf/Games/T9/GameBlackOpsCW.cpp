@@ -594,6 +594,14 @@ void GameBlackOpsCW::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_p
 
         for (uint32_t i = 0; HasShapes && i < Submesh.VertexCount && Submesh.VertexPtr + i < MeshInfo.VertexCount; i++)
             Mesh.Verticies[i].BlendShapeDeltas = Vertices[Submesh.VertexPtr + i];
+        // a camo's UVs, when asked: the extended records' last 8 bytes start with them, as Black Ops 4's
+        if (ModelLOD.SecondUVs && Regions.RecordSize == 24)
+            for (uint32_t i = 0; i < Submesh.VertexCount; i++)
+            {
+                uint16_t Uv[2];
+                std::memcpy(Uv, MeshData.Data.get() + Regions.Records + (uint64_t)(Submesh.VertexPtr + i) * 24 + 16, 4);
+                Mesh.Verticies[i].AddUVLayer(HalfFloats::ToFloat(Uv[0]), HalfFloats::ToFloat(Uv[1]));
+            }
     }
 }
 

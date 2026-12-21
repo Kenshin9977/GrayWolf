@@ -89,6 +89,8 @@ namespace ShellUi
         if (!V.Vrt.Resize(Dev, W, H)) return;
         V.Renderer.SetLighting(V.Lighting);
         V.Renderer.SetQuality(V.Quality);
+        if (V.Mesh.CamoMoves && V.CamoPlaying) V.CamoTime += ImGui::GetIO().DeltaTime;
+        V.Renderer.SetTime(V.CamoTime);
         const float* const Bg = kPreviewBackground;   // under the backdrop, or the background without it
         const PreviewCamera Cam = OrbitPreviewCamera(V.Mesh, V.Yaw, V.Pitch, V.DistScale, V.Pan);
         V.Renderer.Render(Ctx, V.Mesh.Valid ? &V.Mesh : nullptr, Cam, V.Vrt, Bg);

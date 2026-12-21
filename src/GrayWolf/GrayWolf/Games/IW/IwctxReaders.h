@@ -147,6 +147,12 @@ namespace IwctxReaders
     // a game's own name packages of package_index (bo6_names.wni, bo7_names.wni: names cod-hash-recovery
     // found for that game's FNV-1a 64 asset hashes), each file loaded once whichever game asks for it
     void LoadGameNames(const std::vector<const char*>& Packages);
+    // A movie asset's name by its hash: movie_names.wni's (the films Modern Warfare 4 names in plain text,
+    // most of the other games' too), else HashedName's; its own index, so that no other kind is renamed
+    std::string MovieName(uint64_t Hash);
+    // Whether a zone may define movie assets (IDiskGame::IndexRereads), by its name: never a transient (_tr)
+    // zone, a techset one, a language's, the server's (none of those walked holds one) or a cosmetic one held in a package
+    bool MayHoldMovies(const std::string& Zone);
     // the string cipher's strings of a profile's zones (DiskGame::EnsureStringCipher): every zone's
     // script strings but the transient ones' (its list's size the profile's zone_load.asset_list_size);
     // Exe: the one whose build names the published table (CipherSource::Exe)

@@ -33,6 +33,8 @@ void AddBo4StringCommands(CliCommandBuilders& B);      // Games/T8/CliCommands.B
 void AddGameCommands(CliCommandBuilders& B);           // GameCommand.cpp: the games' own (GameCommand.h)
 void AddDiskExportCommands(CliCommandBuilders& B);     // DiskGame.Cli.cpp: disk-export and its aliases
 void AddMcpCommands(CliCommandBuilders& B);            // CliCommands.Mcp.cpp: mcp
+void AddVideoCommands(CliCommandBuilders& B);          // CliCommands.Video.cpp: video-list, video-probe, video-export
+int RunVideo(const CliOptions& Options);               // the one the options name
 
 // mcp: GrayWolf's tools served to an AI agent over stdio (Model Context Protocol, McpServer.h).
 int RunMcp(const CliOptions& Options);

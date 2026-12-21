@@ -51,6 +51,9 @@ LoadGamePanel::LoadGamePanel()
 LoadGamePanel::~LoadGamePanel()
 {
     if (Worker.joinable()) Worker.join();
+    // (the side file's catch-up stopped: its zones read so far kept in its partial file, resumed next time)
+    CatchUpCancel.store(true);
+    if (CatchUp.joinable()) CatchUp.join();
 }
 
 void LoadGamePanel::Persist()
@@ -104,7 +107,12 @@ void LoadGamePanel::StartWork(const char* Label, void (LoadGamePanel::*Fn)())
     BusyLabel = Label;
     Busy.store(true);
     Done.store(false);
-    Worker = std::thread([this, Fn] { (this->*Fn)(); Busy.store(false); Done.store(true); });
+    Worker = std::thread([this, Fn] {
+        if (Fn != &LoadGamePanel::DoPreview && Fn != &LoadGamePanel::DoListCamos) CamoZone.reset();
+        (this->*Fn)();
+        Busy.store(false);
+        Done.store(true);
+    });
 }
 
 void LoadGamePanel::JoinIfDone()
@@ -365,6 +373,12 @@ void LoadGamePanel::DrawGameCard(ID3D11Device* Dev)
 void LoadGamePanel::Draw(ID3D11Device* Dev)
 {
     JoinIfDone();
+    // the side file caught up behind (StartCatchUp): its counts and rows read again once no worker runs
+    if (CaughtUp.load() && !Busy.load())
+    {
+        CaughtUp.store(false);
+        StartWork("counts", &LoadGamePanel::DoRecount);
+    }
     std::string Picked;
     if (UiAsync::Picked("loadgame.folder", Picked)) { SetBuf(GameBuf, sizeof(GameBuf), Picked); Persist(); }
     if (UiAsync::Picked("loadgame.output", Picked)) { SetBuf(DiskOutBuf, sizeof(DiskOutBuf), Picked); Persist(); }
@@ -397,7 +411,8 @@ void LoadGamePanel::Draw(ID3D11Device* Dev)
     }
     ImGui::Separator();
 
-    // the two ways to pick, above the export bar (its height: last frame's)
+    // the two ways to pick, above the export bar (its height: last frame's), and the films
+    OnFilms = false;
     if (ImGui::BeginTabBar("##pickby"))
     {
         const auto Tab = [&](const char* Label, int Which, bool ByAsset, void (LoadGamePanel::*Body)()) {
@@ -417,7 +432,20 @@ void LoadGamePanel::Draw(ID3D11Device* Dev)
         };
         Tab("By asset", 0, true, &LoadGamePanel::DrawAssetTab);
         Tab("By zone / map", 1, false, &LoadGamePanel::DrawZoneTab);
+        if (ImGui::BeginTabItem("Films", nullptr, WantTab == 2 ? ImGuiTabItemFlags_SetSelected : 0))
+        {
+            OnFilms = true;
+            Films.Draw(GameBuf);
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
+    }
+    if (WantTab == 2) WantTab = -1;
+    if (OnFilms)
+    {
+        if (Films.Listing()) DrewIndicator = true;
+        ImGui::End();
+        return;
     }
     if (WantTab >= 0)
     {

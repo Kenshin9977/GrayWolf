@@ -8,6 +8,7 @@
 #include "GameModernWarfare5Structures.h"
 
 #include "CoDAssets.h"
+#include "Games/MWIII/MWIIICamo.h"
 #include "Games/MWIII/MWIIIReaders.h"
 #include "ModernIwReaders.h"
 #include "PackedXAnim.h"
@@ -38,7 +39,7 @@ namespace
 
 std::unique_ptr<XModel_t> GameModernWarfare5::ReadXModel(const CoDModel_t* Model)
 {
-    auto Asset = MWIIIFamily::ReadModel<MW5XModelSurface>(Model, { .WeightsOffset = 10, .SkipsUnlinkedLods = true }, ModelOf, ReadXMaterial);
+    auto Asset = MWIIIFamily::ReadModel<MW5XModelSurface>(Model, { .WeightsOffset = 10, .SecondUvsOffset = 7, .SkipsUnlinkedLods = true }, ModelOf, ReadXMaterial);
     // the campaign build's bones' ids are 8-byte slots {u32 script string, u32 name hash}, read by the
     // hash as Black Ops 6's
     if (Asset != nullptr && MWIIIFamily::Campaign()) Asset->BoneIndexSize = 8;
@@ -74,6 +75,8 @@ const XMaterial_t GameModernWarfare5::ReadXMaterial(uint64_t MaterialPointer)
     {
         const auto C = CoDAssets::GameInstance->Read<MW5XMaterialConstant>(M.ConstantsPtr + K * sizeof(MW5XMaterialConstant));
         Rows.emplace_back(C.Semantic, C.Value[0]);
+        constexpr auto Camo = MWIIICamo::ModernWarfareII;
+        if (C.Semantic == Camo.Semantic) Result.TakesCamo = Camo.Takes(C.Value[Camo.Component]);
     }
     MWIIIFamily::AddPaints(Result, M.Hash, Rows, { .Curve = 0x2000000, .Overlay = 0x8000000 });
     return Result;
@@ -81,7 +84,7 @@ const XMaterial_t GameModernWarfare5::ReadXMaterial(uint64_t MaterialPointer)
 
 std::unique_ptr<XImageDDS> GameModernWarfare5::LoadXImage(const XImage_t& Image)
 {
-    return ModernIwReaders::LoadMipImage<MW5GfxImage, MWIIIFamily::GfxMipArray<32>>(Image, MWIIIFamily::DxgiFormats);
+    return ModernIwReaders::LoadMipImage<MW5GfxImage, MWIIIFamily::GfxMipArray<32>>(Image, MWIIIFamily::DxgiFormats, MWIIIFamily::ArraysAsSheets());
 }
 
 void GameModernWarfare5::LoadXModel(const std::unique_ptr<XModel_t>& Model, const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel)

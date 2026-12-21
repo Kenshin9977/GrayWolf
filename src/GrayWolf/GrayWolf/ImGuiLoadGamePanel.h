@@ -12,9 +12,24 @@
 #include "GameInstalls.h"
 #include "DiskGame.h"
 #include "DiskGameSizes.h"
+#include "ImGuiFilmList.h"
 #include "UiAsync.h"
 
 struct ID3D11Device;
+
+// The camos of the model previewed from Load Game, between the panel, which reads and exports them, and
+// the viewport, which offers them (LoadGamePanel::SyncCamos, each frame)
+struct PreviewCamos
+{
+    std::string Model;      // the model previewed, when its game has camos for it; "" none
+    std::string Worn;       // the camo it was last written with, "" none
+    std::vector<DiskGame::IDiskZone::CamoChoice> List;
+    bool Listed = false;    // List read (empty: the model wears none)
+    bool Busy = false;      // a worker is reading them, or writing the model with one
+    // asked by the viewport, taken by the panel
+    bool WantList = false, WantWear = false;
+    std::string Wear;
+};
 
 // The shell's "Load Game" window: the game (a detected install or a folder, and the disk reader it
 // is read with) at the top, then what to export, picked by asset from the install index
@@ -39,9 +54,14 @@ public:
     // True exactly once, when an asset's preview export is written: the caller lists Dir and shows
     // the asset whose file names Name
     bool ConsumePreview(std::string& Dir, std::string& Name);
+    // The previewed model's camos told to C, and what C asks for started
+    void SyncCamos(PreviewCamos& C);
+    // The films clicked in the "Films" tab, read from where the game keeps them: the caller lists and shows them
+    bool ConsumeFilms(std::vector<FilmList::Film>& Out) { return Films.Consume(Out); }
+    const char* GameId() const { return Disk != nullptr ? Disk->Id() : ""; }
     // "Show in Assets": true once after the button, the caller brings its Assets window forward
     bool ConsumeShowAssets() { return ShowAssets.exchange(false); }
-    // ui-record's "loadgame" step (JSON): tab ("asset"/"zone"), query, zonefilter, focus (an asset's name), pick
+    // ui-record's "loadgame" step (JSON): film (a film's name, opened from the "Films" tab), tab ("asset"/"zone"/"films"), query, zonefilter, focus (an asset's name), pick
     // (names), zones (zone names ticked), preview (a name), export, index, options (the popup
     // opened), dismiss (each true), languages (the languages exported: "auto", "all", "auto,en"),
     // languages_open (true: their list dropped down, in the options popup)
@@ -98,6 +118,8 @@ private:
     void Search();
     // Worker: one asset exported alone to the preview folder (PreviewWanted)
     void DoPreview();
+    // Worker: the camos the previewed model can wear, its zone read whole and kept for the next one
+    void DoListCamos();
     void StartPreview(const DiskGame::AssetId& A, const std::string& Zone = {});
     // The export of what the tab shown picks, on the worker
     void StartExport();
@@ -111,6 +133,18 @@ private:
     void DoIndexDiskZones();
     // Worker: the asset counts of each listed zone from the kept install index, if any
     void ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGame::ExportOptions& Options, const std::string& Install);
+    // The install index's side file (camos, films, listed weapon parts) caught up behind the panel:
+    // ZoneIndex::Kept's upgrade on a thread of its own at background priority, started when a game's
+    // counts find it stale (on game select), once per game and install a session, never by a search;
+    // the counts read again (DoRecount, by the frame when no worker runs) once it is caught up
+    void StartCatchUp(const DiskGame::IDiskGame& Game, const DiskGame::ExportOptions& Options, const std::string& Install);
+    void DoRecount();
+    std::thread CatchUp;
+    std::atomic<bool> CatchingUp{false};
+    std::atomic<bool> CaughtUp{false};      // ended with the side file made: the counts to read again
+    std::atomic<bool> CatchUpCancel{false};
+    std::set<std::string> CatchUpTried;     // "<game>|<install>", under Mutex
+    std::string CatchUpStep;                // what it is doing, under Mutex
     // The zone list's table: a zone's tick, its level name, its asset count; sortable, filtered
     void DrawZoneTable(std::vector<uint32_t>& Visible);
     // Worker: a sample of each kind exported and measured (DiskGame::Sizes)
@@ -216,6 +250,14 @@ private:
             const auto [Z, I] = Rows[R];
             return Z == OnCdn ? Cdn[I].Id : Ix.Defined(Z)[I];
         }
+        // what the index keeps of its weight (a film's size and place), none for a CDN zone's asset
+        DiskGame::Weight WeightOf(const DiskGame::ZoneIndex& Ix, uint32_t R) const
+        {
+            const auto [Z, I] = Rows[R];
+            if (Z == OnCdn) return {};
+            const auto& W = Ix.Weights(Z);
+            return I < W.size() ? W[I] : DiskGame::Weight();
+        }
         const std::string& Zone(const DiskGame::ZoneIndex& Ix, uint32_t R) const
         {
             const auto [Z, I] = Rows[R];
@@ -260,7 +302,9 @@ private:
     RowPicks AssetPicks;
     int AssetFocus = -1;                         // the row shown in the side pane (index into Rows)
     bool ExportByAsset = true;                   // the tab shown: what the bar exports
-    int WantTab = -1;                            // a tab to select on the next frame (0 asset, 1 zone)
+    int WantTab = -1;                            // a tab to select on the next frame (0 asset, 1 zone, 2 films)
+    bool OnFilms = false;                        // it is shown: no zone list to wait for
+    FilmList Films;                              // the "Films" tab, which the bar has nothing to do with
     int ZoneGroup = 0;                           // 0 all, 1 maps, 2 shared, 3 languages
     float BarHeight = 120.0f;                    // the export bar's height, last frame's
     bool OpenOptions = false;
@@ -274,6 +318,12 @@ private:
     DiskGame::AssetId PreviewWanted;
     std::string PreviewZone;   // its zone when the index does not hold it (a zone only the game's CDN holds)
     std::string PreviewDir, PreviewName;
+    // the previewed model's camos (under Mutex), the one its next preview wears, and its zone kept read
+    // from one camo to the next (the worker's; dropped by any other job)
+    PreviewCamos Camos;
+    std::string CamoWanted;
+    bool CamoListing = false;   // DoPreview only to have the zone read: nothing to show
+    std::shared_ptr<DiskGame::Context::HeldZone> CamoZone;
     std::atomic<bool> PreviewReady{false};
     // the last export's result, for the banners above the bar (under Mutex)
     struct LastRunInfo

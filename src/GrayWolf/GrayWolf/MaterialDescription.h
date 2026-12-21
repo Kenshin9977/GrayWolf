@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -488,6 +489,7 @@ namespace Materials
         bool AddsTarget = false;                        // XMaterial_t::AddsTarget
         bool BlendsTarget = false;                      // XMaterial_t::BlendsTarget
         bool LiesOnOthers = false;                      // XMaterial_t::LiesOnOthers
+        uint8_t TakesCamo = 0;                          // XMaterial_t::TakesCamo
         const Image* BySemantic(uint32_t Semantic) const;
     };
 
@@ -601,11 +603,13 @@ namespace Materials
     // of 0x20, its name at +4 (char[12]), its float4 at +0x10) by name: false when it has none
     bool IwConstant(const Source& M, const char* Name, float Out[4]);
 
+    struct CamoSet;
     struct Sidecar
     {
         std::string Game, Adapter;
         std::vector<Description> Materials;
         std::vector<Source> Sources;    // the raw inputs, parallel to Materials
+        std::shared_ptr<CamoSet> Camo;  // the camo the model wears (CamoDescription.h); null: none asked
     };
     std::string SidecarPath(const std::string& ModelPath);  // <dir>/<stem>.materials.json
     // A sidecar as WriteSidecar writes it at Path: a metalness read from the colour map's alpha

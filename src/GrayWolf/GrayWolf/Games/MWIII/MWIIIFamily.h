@@ -11,7 +11,10 @@
 #include "MapLive.h"
 #include "Games/Common/BakedPages.h"
 #include "Games/IW/IWZone.h"
+#include "Games/IW/IwctxReaders.h"
+#include "Games/IW/IwHeadList.h"
 #include "Games/IW/IwBesideZones.h"
+#include "Games/MWIII/MWIIICamo.h"
 #include "Games/MWIII/MWIIIFamilyStructures.h"
 #include "Games/Treyarch/TreyarchEffects.h"
 
@@ -83,6 +86,11 @@ namespace MWIIIFamily
         int64_t MatImageCount = 0x18, MatTechset = 0, MatImages = 0x30, MatSlots = -1, MatTableCount = -1;
         // its surface flags, u32 (-1: not checked in this build, every material is drawn)
         int64_t MatFlags = -1;
+        // its constants (its camo word, CamoWord, among them): {u8 semantic, u8 row} slots at MatRowSlots picking from
+        // 16-byte rows at MatRows, or (MatRowSlots -1) {u32 semantic, 16 bytes} records there; the slots' or records'
+        // count u8 (-1: not read in this build)
+        int64_t MatRowSlots = -1, MatRowCount = -1, MatRows = 0;
+        MWIIICamo::Place CamoWord = MWIIICamo::ModernWarfareIII;
         // xanim: its fields after the hash, moved by a name pointer at 8 (8), or not (0)
         int64_t AnimFields = 0;
         bool AnimFxNames = false;     // an xanim and a vfx hold their name at 8, as an xmodel
@@ -127,6 +135,8 @@ namespace MWIIIFamily
         void DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const override;
         std::string IndexKey() const override;
         void Parts(std::vector<std::pair<std::string, uint64_t>>& Out) const override;
+        // a weapon part's zone (WeaponPartZone): the models it defines, listed (never a reference's zone)
+        void Listed(std::vector<DiskGame::AssetId>& Out) const override;
         void LocalizeEntry(int64_t Pos, std::string& Key, std::string& Text) const override;
         void Served(bool On) override;
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
@@ -197,6 +207,9 @@ namespace MWIIIFamily
     // A title's game: its multiplayer's zones, or its campaign's (another build, its own profile). A zone
     // in the campaign's folder reads as the campaign's whichever is asked; the game picks the install
     // index (each indexes its own zones)
+    // a weapon part's transient zone (mp_av_, mp_aw_, mp_ww_, mp_wv_ ... _tr), whose models the index lists
+    bool WeaponPartZone(const std::string& Zone);
+
     class Game : public DiskGame::IDiskGame
     {
     public:
@@ -207,6 +220,14 @@ namespace MWIIIFamily
         std::vector<std::string> Aliases() const override { return S.Aliases; }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return MakeZone(std::string(), S); }
         bool ImagesFromCdn() const override { return true; }
+        // its weapon parts' zones list their models beside the index (1: mp_av_, mp_aw_, mp_ww_, mp_wv_)
+        bool IndexLists(const std::string& Zone) const override { return WeaponPartZone(Zone); }
+        int ListedVersion() const override { return 1; }
+        // a zone's camos, films and models counted by its own asset list (IwHeadList)
+        bool HeadCounts(const std::string& Path, std::map<DiskGame::Kind, size_t>& Out) const override
+        {
+            return IwHeadList::Counts(S.Profile, Path, IwHeadList::SideTypes(), Out);
+        }
         // the index opens the zones that define shared assets: not the localized or server ones, nor the
         // techsets_ ones (no material there); the transient (_tr) zones for their LOD meshes (MeshesBeside)
         bool IndexedZones(const std::string& Install, const DiskGame::ExportOptions& Options, std::vector<std::string>& Names,
@@ -214,6 +235,10 @@ namespace MWIIIFamily
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }
+        bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
+        {
+            return K != DiskGame::Kind::Video || IwctxReaders::MayHoldMovies(Zone);
+        }
         // the string cipher's strings (DiskGame::EnsureStringCipher): every zone's script strings but
         // the transient ones', and the localize texts of a language's zones
         const DiskGame::CipherSource* CipherStrings() const override { return &Cipher; }

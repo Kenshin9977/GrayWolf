@@ -19,6 +19,20 @@ vcpkg install opus directxtex[dx11] directxtk spdlog casclib libflac libogg mini
 overlay port at the commit it pins. To build from a local checkout instead, set `WOLFF_SOURCE_DIR`
 and `VCPKG_KEEP_ENV_VARS=WOLFF_SOURCE_DIR` (`vcpkg-overlay-ports/wolff/portfile.cmake`).
 
+FFmpeg (the video preview) is librempeg, an FFmpeg fork with the Bink 2 decoder, as a pinned
+prebuilt build from github.com/Kenshin9977/librempeg-windows-builds, not compiled here:
+`pwsh tools/fetch-ffmpeg.ps1` downloads it, checks its SHA-256 and unpacks its headers, import libs
+and DLLs into `x64\ffmpeg`.
+GrayWolf delay-loads the DLLs and runs without them (video then unavailable). The build copies them
+into an `ffmpeg` folder beside the exe; `GRAYWOLF_FFMPEG_DIR` names another folder to load them from.
+
+Those DLLs are under the GNU GPL, version 3 or later (librempeg's Bink 2 decoder is).
+`LIBREMPEG-LICENSE.txt` (the licence) and `LIBREMPEG-SOURCE.txt` (the commit they were built from
+and the configure line) are copied beside them, with `LIBREMPEG-LICENSE-x265.txt` (x265, linked in) and
+`LIBREMPEG-LICENSE-nv-codec-headers.txt` / `LIBREMPEG-LICENSE-AMF.txt` (the MIT headers of the NVIDIA and AMD
+GPU encoders; their runtimes are the graphics driver's): keep them in anything you distribute. A new pin
+changes the tag, the name and the SHA-256 in `tools/fetch-ffmpeg.ps1` together.
+
 ## Sources
 
 ```

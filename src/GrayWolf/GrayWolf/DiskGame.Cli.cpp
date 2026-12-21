@@ -58,6 +58,8 @@ namespace
         { "bo3_usermap_debug", "--bo3-usermap-debug", &CliOptions::Bo3UsermapDebug },
         { "map_collision", "--map-collision", &CliOptions::MapCollision },
         { "map_navmesh", "--map-navmesh", &CliOptions::MapNavmesh },
+        { "video_mp4", "--video-mp4", &CliOptions::VideosAsMp4 },
+        { "video_hdr", "--video-hdr", &CliOptions::VideosHdr },
         { "map_lighting", "--map-lighting", &CliOptions::MapLighting },
         { "map_lighting_state", "--map-lighting-state", &CliOptions::MapLightingState },
         { "map_effects", "--map-effects", &CliOptions::MapEffects },
@@ -146,6 +148,7 @@ int Run(const IDiskGame& Game, const CliOptions& Options, const std::string& Inp
     Context C;
     C.OutRoot = (fs::path(Options.Out) / Game.Id()).string();
     C.NameFilter = Options.NameFilter;
+    C.Camo = Options.Camo;
     C.Limit = Options.Limit;
     // --assets kind:name,...: only those (as the Load Game panel's picks and previews ask)
     if (!Options.Assets.empty())
@@ -170,7 +173,7 @@ int Run(const IDiskGame& Game, const CliOptions& Options, const std::string& Inp
         O.Settings["mod_tools_root"] = ModToolsTree::Resolve(O.Settings["mod_tools_root"], Error);
         if (O.Settings["mod_tools_root"].empty()) return Fail("--mod-tools: " + Error);
     }
-    O.ZoneAlone = std::all_of(C.Kinds.begin(), C.Kinds.end(), [](Kind K) { return K == Kind::MaterialLinks || K == Kind::SoundLinks || K == Kind::AssetRefs || K == Kind::Techsets || K == Kind::ScriptBundles || K == Kind::Weapons || K == Kind::WeaponStats || K == Kind::MapInfo || K == Kind::Scriptables || K == Kind::MapEnts || K == Kind::AiTypes || K == Kind::Perks; }) && !C.Kinds.empty();
+    O.ZoneAlone = std::all_of(C.Kinds.begin(), C.Kinds.end(), [](Kind K) { return K == Kind::MaterialLinks || K == Kind::SoundLinks || K == Kind::AssetRefs || K == Kind::Techsets || K == Kind::ScriptBundles || K == Kind::Weapons || K == Kind::WeaponStats || K == Kind::MapInfo || K == Kind::Scriptables || K == Kind::MapEnts || K == Kind::AiTypes || K == Kind::Perks || K == Kind::Video; }) && !C.Kinds.empty();
     std::vector<std::string> Zones;
     const auto Start = std::chrono::steady_clock::now();
     if (!Game.Zones(Input, O, Zones, Error))
@@ -284,6 +287,7 @@ namespace
                                 : Game.DefaultImageFormat() ? Game.DefaultImageFormat() : ExportFormats::ImageDefault);
             }
             else if (K.Id == Kind::Map) Formats = nlohmann::json::array({ "glb" }), Default = "glb";
+            else if (K.Id == Kind::Video) Formats = nlohmann::json::array({ "bk2", "mp4" }), Default = "bk2";
             nlohmann::json Row = { { "kind", K.Name }, { "folder", K.Folder }, { "label", K.Label }, { "by_default", K.ByDefault },
                                    { "research", K.Research } };
             if (!Formats.is_null()) Row["formats"] = Formats, Row["default_format"] = Default;
@@ -565,11 +569,13 @@ namespace
             const int Weapon = Weapons.Find(Name);
             return Weapon != WeaponNames::None && Any(Weapon);
         };
-        // each asset asked for: its zones (an asset defined in several zones: each)
+        // each asset asked for: its zones (an asset defined in several zones: each); a film's size and place
         std::map<AssetId, std::vector<size_t>> Found;
+        std::map<AssetId, Weight> Films;
         for (size_t Z = 0; Z < Ix->Zones().size(); Z++)
-            for (const auto& A : Ix->Defined(Z))
+            for (size_t I = 0; I < Ix->Defined(Z).size(); I++)
             {
+                const AssetId& A = Ix->Defined(Z)[I];
                 if (!Kinds.empty() && !Kinds.count(A.K)) continue;
                 const std::string N = ExportNaming::Lower(A.Name);
                 bool Wanted = std::find(Names.begin(), Names.end(), N) != Names.end();
@@ -578,19 +584,33 @@ namespace
                     const std::string L = Ix->Labelled() ? Ix->Label(A) : std::string();
                     Wanted = Searched(L.empty() ? N : ExportNaming::Lower(A.Name + " (" + L + ")"), A.Name);
                 }
-                if (Wanted) Found[A].push_back(Z);
+                if (!Wanted) continue;
+                Found[A].push_back(Z);
+                if (A.K == Kind::Video && I < Ix->Weights(Z).size() && Ix->Weights(Z)[I].Bytes) Films[A] = Ix->Weights(Z)[I];
             }
         std::string Lines;
         std::set<std::string> Seen;
         size_t Rows = 0;
+        size_t FilmsOnCdn = 0;
         for (auto& [A, Zones] : Found)
         {
             std::stable_sort(Zones.begin(), Zones.end(), [&](size_t L, size_t R) { return Ix->Footprint(L) < Ix->Footprint(R); });
             Seen.insert(ExportNaming::Lower(A.Name));
             const std::string Display = Ix->DisplayName(A);
+            // a film: a sixth column "film <bytes>", "film_cdn <bytes>" when only the game's CDN holds it
+            // (downloaded when exported), "film_elsewhere <bytes>" when in no package nor on the CDN
+            std::string Film;
+            if (const auto F = Films.find(A); F != Films.end())
+            {
+                const FilmPlace P = PlaceOf(F->second.A);
+                Film = std::string(P == FilmPlace::OnCdn ? "film_cdn " : P == FilmPlace::Elsewhere ? "film_elsewhere " : "film ") + std::to_string(F->second.Bytes);
+                // (an HDR film: " hdr", " hdr_sdr_twin" when its other encoding is the same film in SDR)
+                if (F->second.A & FilmHdr) Film += F->second.A & FilmSdrTwin ? " hdr_sdr_twin" : " hdr";
+                FilmsOnCdn += P == FilmPlace::OnCdn;
+            }
             for (const size_t Z : Zones)
                 Lines += std::string("asset=") + KindName(A.K) + "\t" + A.Name + "\t" + Ix->Zones()[Z] + "\t" + std::to_string(Ix->Footprint(Z)) +
-                         (Display.empty() ? std::string() : "\t" + Display) + "\n",
+                         (Display.empty() && Film.empty() ? std::string() : "\t" + Display) + (Film.empty() ? std::string() : "\t" + Film) + "\n",
                     Rows++;
         }
         // then those of the zones only the game's CDN holds, as their names tell (never indexed:
@@ -618,9 +638,9 @@ namespace
         for (const auto& N : Names)
             if (!Seen.count(N)) Lines += "missing=" + N + "\n";
         CliReport(Options, std::string("result=ok\ngame=") + Game->Id() + "\nassets=" + std::to_string(Found.size() + OnCdn) + "\nrows=" +
-                               std::to_string(Rows) + (OnCdn ? "\nassets_on_cdn=" + std::to_string(OnCdn) : std::string()) + "\nindex=" + Ix->File +
-                               "\nbuilt=" + (Ix->Built ? "1" : "0") +
-                               "\n# asset=<kind>\\t<name>\\t<zone>\\t<zone footprint, bytes>[\\t<display name>[\\tcdn|cdn_cut]], the smallest zone first, "
+                               std::to_string(Rows) + (OnCdn ? "\nassets_on_cdn=" + std::to_string(OnCdn) : std::string()) + (FilmsOnCdn ? "\nfilms_on_cdn=" + std::to_string(FilmsOnCdn) : std::string()) + "\nindex=" + Ix->File +
+                               "\nbuilt=" + (Ix->Built ? "1" : "0") + "\nside_kept=" + (Ix->SideKept() ? "1" : "0") + "\n" + Ix->BuildTimes +
+                               "# asset=<kind>\\t<name>\\t<zone>\\t<zone footprint, bytes>[\\t<display name>[\\tcdn|cdn_cut|film <bytes>|film_cdn <bytes>|film_elsewhere <bytes>, then hdr or hdr_sdr_twin for an HDR film]], the smallest zone first, "
                                "then those only the game's CDN holds (downloaded when exported)\n" + Lines);
         return 0;
     }

@@ -23,6 +23,10 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
 - The output does not reach a pipe: use `--report <file>` to read a run's result from a script.
   `result=ok` says the run ended: `failures=` counts what was not written, one `failure` line each,
   and `models_without_mesh=` the model files written with bones only, the first ones named on a `warning` line.
+- `--camo <name>` with `--type model`: the weapon camo the models wear, by its name or its display name,
+  as `render-model --gpu` and the viewport draw it; `--camo list` writes each model's camos (name,
+  display name, `animated`) in its `camos.txt` instead. The games (Black Ops 4, Cold War, Black Ops 6 and 7,
+  Infinite Warfare, Modern Warfare 2019, II, III and 4, Vanguard): [Camos in the viewport](games.md).
 - Without `--install`, a game that keeps data in its install's packages is exported without it: a
   `warning` line says so, and each texture or sound left out has an `absent` line.
 - A map's geometry alone, fast (no image read or written), for top-down and navigation tools:
@@ -52,8 +56,30 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   the name shown is the fifth column).
 - Containers: `casc-list`, `casc-extract`, `xpak-index`, `xsub-index`, `xsub-extract`,
   `ifs-extract`, `zone-decompress`, `decompress-ff`, `oat-extract`.
-- Rendering: `render-model` (software, `--gpu`, `--turntable N`), `render-anim`,
+- Rendering: `render-model` (software, `--gpu`, `--turntable N`; `--gpu --time 0,1,2`: an animated
+  camo at those seconds, side by side), `render-anim`,
   `render-glb-png`, `render-fx`, `preview-window`.
+- Videos (the games' films, menu and loading videos: Bink 1 and 2, WebM, Matroska, MP4, RoQ):
+  `video-list --install <dir>` lists an install's videos, loose, in its CASC storage or in CoD 1
+  and 2's zips; `video-export --install <dir> --out <dir> [--mp4 [--hdr10 [--hdr10-encoder <name>]]] [--audio-track n]`
+  writes them as stored to `<out>/videos/`, and with `--mp4` an H.264 / AAC copy beside each (`--name-filter`,
+  `--limit` apply; an HDR film's copy is mapped to SDR, or with `--hdr10` kept HDR: HEVC Main 10, BT.2020,
+  PQ, encoded on the graphics card when it can (NVIDIA NVENC `hevc_nvenc`, driver 570 or newer; AMD AMF
+  `hevc_amf`), else on the processor with x265 (`libx265`, much slower); `--hdr10-encoder` names one to use
+  alone; the report's `video_encoder` says which one wrote it, `hdr10_skipped` those that did not open); `video-probe <file or name> [--install <dir>]
+  [--frame-png <png> --at <s>] [--frame-hdr10 <base>] [--decode-all]` reports its streams (and an HDR film's
+  peak), writes a frame (`--frame-hdr10`: an HDR film's frame as the HDR10 MP4 gets it, `<base>.yuv` in
+  yuv420p10le, and the decoder's planes, `<base>.src`), decodes it whole; `--play <s>` and
+  `--seek-to <s,s,...>` run the preview's player and time it (frames shown, dropped, how late; each
+  seek). In the interface, **Load Game** lists a game's films under its **Films** tab, wherever the
+  game keeps them, and a click plays one from there, nothing extracted; a folder's loose videos are
+  under Videos in the Library. Both play with their sound; Save original and Save MP4 write them (an
+  HDR film's MP4: SDR or HDR10, a choice beside the button).
+  Modern Warfare II, III and 4 and Black Ops 6 and 7 keep their films in their packages, named by their fast
+  files: `disk-export --game bo6 <zone.ff> --install <dir> --type video [--video-mp4 on]` writes them to
+  `<out>/<game>/videos/` ([Videos](games.md)); `--video-hdr sdr|hdr` picks how Modern Warfare 4's HDR
+  films are written (the game's SDR version or SDR MP4, or as stored with an HDR10 MP4). `disk-where`
+  marks an HDR film's `film` column with `hdr` (`hdr_sdr_twin` when the game holds it in SDR too).
 - `ui <dir>`: the asset browser on a folder of exports. `index-assets` / `query-assets`: a
   searchable index of an export and saved filters.
 - `open-map`: a map in Blender ([Maps](maps.md#opening-a-map-in-blender)).

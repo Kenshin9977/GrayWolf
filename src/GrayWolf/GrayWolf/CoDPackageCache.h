@@ -55,6 +55,10 @@ public:
         PackageCacheObject O;
         return Find(CacheID, O);
     }
+    // Whether the game's CDN alone lists it (nothing downloaded; XSUBCache's *_cdn.xpak indexes)
+    virtual bool OnCdn(uint64_t CacheID) { return false; }
+    // Whether an object only the CDN holds was fetched before (GrayWolf's cache: read without a download)
+    virtual bool FetchedFromCdn(uint64_t CacheID) { return false; }
     // Where an object lies (package file, offset in it): lets a caller issue its reads in disk order.
     bool Locate(uint64_t CacheID, uint32_t& Package, uint64_t& Offset) const
     {

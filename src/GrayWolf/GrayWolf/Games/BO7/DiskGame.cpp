@@ -26,6 +26,7 @@
 #include "Games/Common/StringCipher.h"
 #include "Games/IW/IWZone.h"
 #include "Games/IW/IwBesideZones.h"
+#include "Games/IW/IwCamoBook.h"
 #include "Games/IW/IwCamoItems.h"
 #include "Games/IW/IwctxAnimOwners.h"
 #include "Games/IW/IwctxReaders.h"
@@ -190,6 +191,7 @@ namespace
             });
             ExportsAssetRefs(Decrypted);
             ExportsCamos(Camos());
+            ExportsMovies(Family.Movies);
             ExportsColumnTables(ColumnTypes::Bo6, Decrypted);
             // the weapon assets as struct dumps, a weapon's name at 8, an attachment's at 0x248, its
             // tunables, accuracy, blueprints named after it; the fields proven so far named (WeaponFields)
@@ -222,6 +224,14 @@ namespace
         void ExportsPerks(const ScriptBundleLayout& Bundles, const std::function<std::string(const std::string&)>& Decrypted);
         // ---- the camo kind (below, after the perks)
         ZonekitZone::CamoLayout Camos();
+        std::shared_ptr<const Materials::ICamo> CamoNamed(const std::string& Name) override
+        {
+            return IwCamoBook::Camos(*this, Owner, Options, Install, Family.CamoSlots).Named(Name);
+        }
+        std::vector<CamoChoice> CamosOf(const std::string& Model) override
+        {
+            return IwCamoBook::Camos(*this, Owner, Options, Install, Family.CamoSlots).Of(Model, MaterialsOf(Model));
+        }
         // the zone's camo items by camo hash: the script bundles whose "ref" names a camo of the zone
         // (IwCamoItems), found once by that field alone
         const std::map<uint64_t, IwCamoItems::Item>& CamoItems() const;
@@ -592,6 +602,11 @@ namespace
                 return Strings::Replace(N, "::", "_");
             }
             if (K == DiskGame::Kind::Image) return GameBlackOps7::HashName("ximage", Get<uint64_t>(Address));
+            if (K == DiskGame::Kind::Video)
+            {
+                std::string N = Family.Movies.Name < 0 ? std::string() : CString(Get<uint64_t>(Address + Family.Movies.Name));
+                return N.empty() ? IwctxReaders::MovieName(Get<uint64_t>(Address)) : N;
+            }
             if (K == DiskGame::Kind::Anim) return GameBlackOps7::HashName("xanim", Get<uint64_t>(Address));
             if (K == DiskGame::Kind::Script) return GameBlackOps7::HashName("script", Get<uint64_t>(Address)) + ".gsc";
             if (K == DiskGame::Kind::Rawfile) return GameBlackOps7::HashName("rawfile", Get<uint64_t>(Address));
@@ -2319,9 +2334,10 @@ namespace
         });
     }
 
-    // camo (0x4f8, Black Ops 6's 0x4e0 and Modern Warfare 4's alike): its name hash at 0, 35 image
-    // pointers from 8 to 0x118 (a slot it does not use null; one naming an image of another zone by
-    // its hash: the engine's 1x1 fill-ins), a materialanimation at 0x120 (an animated camo's).
+    // camo (0x4f8, Black Ops 6's 0x4e0 and Modern Warfare 4's alike): its name hash at 0, 36 image
+    // pointers from 8 to 0x120 (a slot it does not use null; one naming an image of another zone by
+    // its hash: the engine's 1x1 fill-ins): 5 kinds of 7 layers, then the UV distortion map; a
+    // materialanimation at 0x128 (an animated camo's); its layers IwCamoLayers'.
     // Rosette (sat_camo_prestige_183, the REV-46's prestige master camo) holds four images of its own
     // (0x48 a normal map and 0x80 a spot mask, 2048 square; 0xb0 a starfield, 1024; 0xb8 the spots'
     // outline, 2048) and five fill-ins; its camo item (a scriptbundle, IwCamoItems) names its display
@@ -2331,6 +2347,10 @@ namespace
         ZonekitZone::CamoLayout L;
         L.ImagesFrom = 8, L.ImagesTo = Family.CamoImagesTo;
         L.Assets = Family.CamoAssets;
+        if (Family.CamoLayers != nullptr)
+            L.Extra = [this](int64_t Camo, nlohmann::ordered_json& Out) {
+                IwCamoLayers::Describe(Image(), Camo, Family.CamoLayers(), [this](int64_t Field) { return Off(PointerAt(Field)); }, Out);
+            };
         L.HashName = [](const std::string& Type, uint64_t Hash) { return GameBlackOps7::HashName(Type == "image" ? "ximage" : Type.c_str(), Hash); };
         L.Describe = [this](const std::map<uint64_t, std::string>& Camos, std::map<uint64_t, nlohmann::ordered_json>& Out) {
             // (the display names as the install index kept them, in the install's language)

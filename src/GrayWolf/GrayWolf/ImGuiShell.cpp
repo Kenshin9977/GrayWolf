@@ -186,7 +186,7 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
         if (S.Shot) S.Shot->FrameBegin();
         S.Catalog.DrainScanResults();
         PollListing(S);
-        { GpuMesh Ready; double LoadMs = 0; if (S.Viewport.Loader.Poll(Ready, LoadMs)) { S.Viewport.Mesh = std::move(Ready); ResetCamera(S.Viewport); } }
+        { GpuMesh Ready; double LoadMs = 0; if (S.Viewport.Loader.Poll(Ready, LoadMs)) { S.Viewport.Mesh = std::move(Ready); ShowMesh(S.Viewport); } }
 
         if (State.Resized) { BackRTV.Reset(); Swap->ResizeBuffers(0, State.W, State.H, DXGI_FORMAT_UNKNOWN, 0); CreateBackRTV(); State.Resized = false; }
 
@@ -212,6 +212,7 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
         }
         if (!S.LoadGameScript.empty()) { LoadGame.Script(S.LoadGameScript); S.LoadGameScript.clear(); }
         LoadGame.Draw(Dev.Get());
+        LoadGame.SyncCamos(S.Camos);
         S.LoadGameWorking = S.Recorder && LoadGame.Working();
         S.LoadGameIndicator = LoadGame.ShowedProgress();
 
@@ -229,6 +230,7 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
             S.SelectWhenListedDir = Dir;
             S.SelectWhenListedFrames = 600;
         }
+        if (std::vector<FilmList::Film> Films; LoadGame.ConsumeFilms(Films)) ListFilms(S, Films, LoadGame.GameId());
         if (LoadGame.ConsumeShowAssets()) ImGui::SetWindowFocus(Theme::LibraryWindow);
 
         UiAsync::DrawOverlay();   // a dialog's dimmed layer, the notices

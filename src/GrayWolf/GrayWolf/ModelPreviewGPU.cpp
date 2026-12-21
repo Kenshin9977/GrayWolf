@@ -7,6 +7,8 @@
 #include "PreviewBloom.h"         // bloom (hook marked "bloom")
 #include "PreviewShadows.h"   // the key light's shadow, the ground
 #include "PreviewD3D.h"
+#include "PreviewCamo.h"     // a weapon camo's pass
+#include "PreviewCamoStack.h"
 #include "DirectXTex.h"       // CaptureTexture, SaveToWICFile
 
 #include <directxtk/CommonStates.h>
@@ -614,6 +616,8 @@ namespace
     }
 }
 
+PreviewGpuMaterial UploadPreviewMaterial(ID3D11Device* Dev, const PreviewMaterial& S, int MaxSize) { return GpuMaterial(Dev, S, MaxSize); }
+
 // Each triangle's layer: 0, or one more than the highest layer an earlier material has on its plane
 // (same facing, within Radius * 1e-4), up to MaxLayer. A decal or a blend layer lies on the surface it
 // covers (BO4's xmodel_f8983b06e342392: a rust blend surface on the painted hull, a drip decal on the
@@ -725,10 +729,27 @@ PreviewGpuMesh UploadPreviewMesh(ID3D11Device* Dev, const PreviewGeometry& Geo, 
     M.IB = MakeBuffer(SortedIdx.data(), (UINT)(SortedIdx.size() * sizeof(uint32_t)), D3D11_BIND_INDEX_BUFFER);
 
     M.Mats.resize(MatCount);
+    PreviewSrvCache CamoTextures;
     for (int m = 0; m < MatCount; m++)
     {
         if (m < (int)Geo.MaterialMaps.size())
+        {
             M.Mats[m] = GpuMaterial(Dev, Geo.MaterialMaps[m], MaxTextureSize);
+            const bool Shown = std::any_of(M.Ranges.begin(), M.Ranges.end(), [m](const auto& R) { return R.Mat == m; });
+            if (auto Stack = UploadPreviewCamoStack(Dev, Geo.MaterialMaps[m].Camo, MaxTextureSize, CamoTextures))
+            {
+                M.CamoMoves = M.CamoMoves || (Shown && Stack->Moves);
+                M.CamoStacks.resize(MatCount);
+                M.CamoStacks[m] = std::move(Stack);
+            }
+            for (const auto& Layer : Geo.MaterialMaps[m].Camo)
+            {
+                if (Layer->Look.Stacked) continue;
+                M.Camos.resize(MatCount);
+                M.Camos[m].push_back(UploadPreviewCamo(Dev, *Layer, M.Mats[m], MaxTextureSize));
+                M.CamoMoves = M.CamoMoves || (Shown && M.Camos[m].back()->Moves);
+            }
+        }
         else
         {
             const auto& T = Geo.Materials[m];
@@ -737,6 +758,11 @@ PreviewGpuMesh UploadPreviewMesh(ID3D11Device* Dev, const PreviewGeometry& Geo, 
             M.Mats[m] = GpuMaterial(Dev, Plain, MaxTextureSize);
         }
         if (M.Mats[m].Albedo) M.TexCount++;
+    }
+    if (!M.Camos.empty() || !M.CamoStacks.empty())
+    {
+        const std::vector<float>& Second = Geo.UV2.size() == Geo.UV.size() ? Geo.UV2 : Geo.UV;
+        M.SecondUV = MakeBuffer(Second.data(), (UINT)(Second.size() * sizeof(float)), D3D11_BIND_VERTEX_BUFFER);
     }
 
     M.FrameDist = (M.Radius / std::tan(XMConvertToRadians(35.0f) * 0.5f)) * 1.15f;
@@ -952,6 +978,9 @@ struct PreviewRenderer::Impl
     uint64_t LightingGeneration = 0;   // one more each time Lighting changes
     std::unique_ptr<PreviewShadows> Shadows;
     std::unique_ptr<PreviewPost> Post;   // PreviewPost: ambient occlusion, SMAA, still accumulation
+    std::unique_ptr<PreviewCamoPass> Camo;   // made for the first mesh wearing one
+    std::string PixelSource;                 // the pixel shader's whole source, the camo's is compiled after
+    float Time = 0.0f;
     bool Ok = false;
 
     explicit Impl(ID3D11Device* D) : Dev(D)
@@ -978,6 +1007,7 @@ struct PreviewRenderer::Impl
             if (Err) OutputDebugStringA((const char*)Err->GetBufferPointer());
             return;
         }
+        PixelSource = Source;
         if (FAILED(D->CreatePixelShader(Blob->GetBufferPointer(), Blob->GetBufferSize(), nullptr, &PS))) return;
         ComPtr<ID3DBlob> VsBlob, PsBlob;
         if (FAILED(D3DCompile(kUnpremultiplyShader, std::strlen(kUnpremultiplyShader), "Unpremultiply", nullptr, nullptr, "VSMain", "vs_5_0",
@@ -1074,6 +1104,7 @@ void PreviewRenderer::SetLighting(const PreviewLighting& L)
     P->Lighting = L;
     P->LightingGeneration++;   // the still frames' key (PreviewPost::Begin): not the struct's bytes, it holds a string
 }
+void PreviewRenderer::SetTime(float Seconds) { P->Time = Seconds; }
 void PreviewRenderer::SetQuality(const PreviewQuality& Q) { if (P->Post) P->Post->SetQuality(Q); }
 const PreviewQuality& PreviewRenderer::Quality() const
 {
@@ -1094,7 +1125,9 @@ void PreviewRenderer::Render(ID3D11DeviceContext* Ctx, const PreviewGpuMesh* Mes
 {
     if (!P->Ok || !T.HdrRTV) return;
     // PreviewPost hook 1: the target's MSAA, the still's next frame (none when it is whole)
-    const PreviewPostFrame Frame = P->Post->Begin(Ctx, Mesh, Cam, T, Background, &P->LightingGeneration, sizeof(P->LightingGeneration));
+    // (and a moving camo's time: frames of two times are never one still)
+    const struct { uint64_t Lighting; double Time; } Shown{ P->LightingGeneration, Mesh && Mesh->CamoMoves ? P->Time : 0.0 };
+    const PreviewPostFrame Frame = P->Post->Begin(Ctx, Mesh, Cam, T, Background, &Shown, sizeof(Shown));
     if (Frame.Skip) return;
     // The HDR target holds linear light: the background is cleared to what the display transform
     // (exposure included) turns back into the colour asked for.
@@ -1165,6 +1198,11 @@ void PreviewRenderer::Render(ID3D11DeviceContext* Ctx, const PreviewGpuMesh* Mes
         for (int Pass = 0; Pass < 3; Pass++)
         {
             if (Pass == 0) { Ctx->OMSetBlendState(P->States->Opaque(), nullptr, 0xFFFFFFFF); Ctx->OMSetDepthStencilState(P->States->DepthDefault(), 0); }
+            if (Pass == 2 && Mesh->SecondUV)
+            {
+                if (!P->Camo) P->Camo = std::make_unique<PreviewCamoPass>(P->Dev.Get(), P->PixelSource);
+                P->Camo->Draw(Ctx, *Mesh, P->Time, P->MaterialCB.Get());   // over the opaque surfaces and the cutouts
+            }
             if (Pass == 2) { Ctx->OMSetBlendState(P->States->NonPremultiplied(), nullptr, 0xFFFFFFFF); Ctx->OMSetDepthStencilState(P->States->DepthRead(), 0); }
             int Layer = 0;
             for (const auto& R : Mesh->Ranges)
@@ -1254,7 +1292,7 @@ bool SavePreviewTargetPng(ID3D11Device* Dev, ID3D11DeviceContext* Ctx, const Pre
 }
 
 bool RenderModelGPU(const std::vector<std::string>& SemodelPaths, const std::string& OutPngPath, int Size,
-                    const PreviewLighting& Lighting, int Turntable, const PreviewQuality* Quality)
+                    const PreviewLighting& Lighting, int Turntable, const PreviewQuality* Quality, const std::vector<float>& Times)
 {
     if (Size < 16) Size = 16;
 
@@ -1357,20 +1395,23 @@ bool RenderModelGPU(const std::vector<std::string>& SemodelPaths, const std::str
 
     // transparent, unless the environment is to be behind the model (--backdrop: an opaque image)
     const float Back[4] = { 0, 0, 0, Lighting.Backdrop ? 1.0f : 0.0f };
-    if (Turntable <= 0)
+    const int Views = Turntable > 0 ? Turntable : (int)Times.size();
+    if (Views <= 1)
     {
+        Renderer.SetTime(Times.empty() || Turntable > 0 ? 0.0f : Times.front());
         Renderer.RenderStill(Ctx.Get(), &Mesh, CameraAt(0.0f), Target, Back);
         return SavePreviewTargetPng(Dev.Get(), Ctx.Get(), Target, OutPngPath);
     }
     // the views tiled into a near-square sheet, as the software turntable's (RenderModelTurntable)
-    const int Cols = std::max(1, (int)std::ceil(std::sqrt((double)Turntable))), Rows = (Turntable + Cols - 1) / Cols, Pad = 6;
+    const int Cols = std::max(1, (int)std::ceil(std::sqrt((double)Views))), Rows = (Views + Cols - 1) / Cols, Pad = 6;
     ScratchImage Sheet;
     if (FAILED(Sheet.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, Cols * Size + (Cols + 1) * Pad, Rows * Size + (Rows + 1) * Pad, 1, 1))) return false;
     std::memset(Sheet.GetPixels(), 0, Sheet.GetPixelsSize());
     const Image& To = *Sheet.GetImage(0, 0, 0);
-    for (int f = 0; f < Turntable; f++)
+    for (int f = 0; f < Views; f++)
     {
-        Renderer.RenderStill(Ctx.Get(), &Mesh, CameraAt(XM_2PI * f / Turntable), Target, Back);
+        if (Turntable <= 0) Renderer.SetTime(Times[f]);
+        Renderer.RenderStill(Ctx.Get(), &Mesh, CameraAt(Turntable > 0 ? XM_2PI * f / Turntable : 0.0f), Target, Back);
         ScratchImage Shot;
         if (FAILED(CaptureTexture(Dev.Get(), Ctx.Get(), Target.Output.Get(), Shot))) return false;
         const Image& From = *Shot.GetImage(0, 0, 0);

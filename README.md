@@ -102,7 +102,9 @@ It uses [OpenAssetTools](https://github.com/Laupetin/OpenAssetTools) for the `*-
 [acts](https://github.com/ate47/atian-cod-tools) and [gsc-tool](https://github.com/xensik/gsc-tool)
 to decompile scripts, [cod-luajit-decompiler](https://github.com/Nico-Posada/cod-luajit-decompiler)
 and [CoDLuaDecompiler](https://github.com/Nico-Posada/CoDLuaDecompiler) to decompile Lua files,
-and [FFmpeg](https://ffmpeg.org) to decode WMA sounds. The names of hashed assets come from the
+and [FFmpeg](https://ffmpeg.org) to decode WMA sounds. Films are decoded by
+[librempeg](https://github.com/librempeg/librempeg) (an FFmpeg fork, GPL-3.0 or later; its license and
+source reference are beside its DLLs in `ffmpeg/`). The names of hashed assets come from the
 community's [cod-name-db](https://github.com/echo000/cod-name-db) (echo000) and
 [hash-slinging-slasher](https://github.com/KingslayerKyle/hash-slinging-slasher) (KingslayerKyle and
 its contributors). The weapons' in-game names come from SadSlothXL's

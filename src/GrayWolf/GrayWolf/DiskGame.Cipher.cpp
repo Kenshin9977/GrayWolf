@@ -711,7 +711,7 @@ bool EnsureStringCipher(const IDiskGame& Game, const ExportOptions& Options, con
 bool NeedsStringCipher(const std::set<Kind>& Kinds)
 {
     // the kinds whose names or texts never come from the zone's strings
-    static const std::set<Kind> Without = { Kind::Image, Kind::Sound, Kind::SoundLinks, Kind::MaterialLinks, Kind::Techsets };
+    static const std::set<Kind> Without = { Kind::Image, Kind::Sound, Kind::SoundLinks, Kind::MaterialLinks, Kind::Techsets, Kind::Video };
     return std::any_of(Kinds.begin(), Kinds.end(), [](Kind K) { return !Without.count(K); });
 }
 }

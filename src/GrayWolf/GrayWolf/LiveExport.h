@@ -14,7 +14,7 @@
 
 class WraithAnim;
 class WraithModel;
-namespace Materials { struct Sidecar; }   // MaterialDescription.h
+namespace Materials { struct Sidecar; struct Source; class ICamo; }   // MaterialDescription.h, CamoDescription.h
 
 enum class ExportGameResult
 {
@@ -34,12 +34,16 @@ namespace LiveExport
     // (ModelImages::MaterialRelative, model_images=material).
     // FillMaterials, when given, receives each material the reader read without an image (a name-only
     // header another zone defines whole) before its textures are taken, to give it that one's.
+    // Camo, when given: the model wears it (its largest LOD's sidecar says what it looks like, its
+    // materials' textures beside the model's, the mesh with its second UV set).
     using ImageTaker = std::function<bool(XImage_t& Image)>;
     using MaterialFiller = std::function<void(XMaterial_t& Material)>;
     ExportGameResult ExportModel(const CoDModel_t* Model, const std::string& ExportPath, const std::string& ImagesPath,
                                  const std::string& ImageRelativePath, const std::string& ImageExtension,
                                  const ImageTaker* TakeImages = nullptr, const MaterialFiller* FillMaterials = nullptr,
-                                 bool MaterialFolders = false);
+                                 bool MaterialFolders = false, const Materials::ICamo* Camo = nullptr);
+    // A material as its game's reader gives it, for the adapter that describes it
+    Materials::Source SourceOf(const XMaterial_t& Material);
     // A composite model (WWII's: a list of part models; a character's body and head) as one model,
     // <Name>_LOD0: each part's largest LOD in place, the bones of the same name joined (WraithModel::Join);
     // Rebind: the last part (a head) is bound in its own space, moved onto the joined bind pose;

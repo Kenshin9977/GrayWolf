@@ -106,10 +106,32 @@ namespace IWMaterialBooks
                         Extra E;
                         if (const int64_t T = L.Techset >= 0 ? Ptr(I.Pos + L.Techset) : -1; T >= 0) E.Techset = Hex(T);
                         if (L.SortKey >= 0) E.SortKey = ExportNaming::At<uint8_t>(Z, I.Pos + L.SortKey);
+                        if (L.RowState)
+                        {
+                            const int64_t Table0 = L.RowSlots >= 0 ? Ptr(I.Pos + L.RowSlots) : -1, Rows = Ptr(I.Pos + L.Rows);
+                            const uint8_t N = ExportNaming::At<uint8_t>(Z, I.Pos + L.RowCount);
+                            for (int64_t K = 0; Rows >= 0 && K < N; K++)
+                            {
+                                const bool Slotted = L.RowSlots >= 0;
+                                if (Slotted && Table0 < 0) break;
+                                const uint32_t Semantic = Slotted ? ExportNaming::At<uint8_t>(Z, Table0 + K * 2) : ExportNaming::At<uint32_t>(Z, Rows + K * 20);
+                                if (Semantic != L.RowSemantic) continue;
+                                E.State = L.RowState(ExportNaming::At<uint32_t>(Z, Slotted ? Rows + ExportNaming::At<uint8_t>(Z, Table0 + K * 2 + 1) * 16 + L.RowAt : Rows + K * 20 + 4 + L.RowAt));
+                                break;
+                            }
+                        }
                         if (L.WithAtlas()) E.Rows = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasRows), E.Cols = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasCols);
                         More.emplace(Name, std::move(E));
                     }
                     Out.emplace(std::move(Name), std::move(Images));
+                    continue;
+                }
+                if (L.Note)
+                {
+                    std::string Name = Str(I.Pos);
+                    if (Name.empty() || Name[0] == ',') continue;
+                    Name.erase(0, Name.find_last_of('/') + 1);
+                    if (Extra E; !Out.count(Name) && !(E.Techset = L.Note(Z, I.Pos, Ptr)).empty()) More.emplace(Name, std::move(E)), Out.emplace(std::move(Name), ImageList());
                     continue;
                 }
                 const int64_t Table = Ptr(I.Pos + L.Images);
@@ -379,9 +401,10 @@ namespace IWMaterialBooks
         const auto Size = fs::file_size(Ff, Ec);
         if (Loaded == nullptr || Ec) return nullptr;
         const auto Time = fs::last_write_time(Ff, Ec).time_since_epoch().count();
-        const std::string Stem = std::format("{}_{:x}_{:x}_{}{}", Ff.stem().string().c_str(), (unsigned long long)Size, (unsigned long long)Time,
+        const std::string Stem = std::format("{}_{:x}_{:x}_{}{}{}", Ff.stem().string().c_str(), (unsigned long long)Size, (unsigned long long)Time,
                                              ProfileKey(*Loaded).c_str(),
-                                             L.Hashed ? (L.WithAtlas() ? "_h5" : L.WithExtras() ? "_h3" : "_h2") : !L.WithExtras() ? "" : L.State ? "_x3" : L.SortKey >= 0 ? "_x2" : "_x1");
+                                             L.Note ? L.NoteKey : L.Hashed ? (L.WithAtlas() ? "_h5" : L.WithExtras() ? "_h3" : "_h2") : !L.WithExtras() ? "" : L.State ? "_x3" : L.SortKey >= 0 ? "_x2" : "_x1",
+                                             L.RowState ? "_r1" : "");
         const fs::path File = fs::path(CacheDir) / (Stem + ".gwb");
         if (const auto It = Read.find(File.string()); It != Read.end()) return It->second;
         if (auto B = Book::Open(File)) return Read[File.string()] = B;

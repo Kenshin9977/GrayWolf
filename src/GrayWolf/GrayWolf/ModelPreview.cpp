@@ -146,6 +146,7 @@ namespace
         std::vector<Vec3> Pos;
         std::vector<Vec3> Nrm;
         std::vector<Vec2> UV;
+        std::vector<Vec2> UV2;       // the second layer, parallel to UV; empty when there is none
         std::vector<uint32_t> Idx;   // 3 indices per triangle
         std::vector<int32_t> TriMat; // material index per triangle (into MatName), -1 if none
         std::vector<std::string> MatName;
@@ -225,8 +226,9 @@ namespace
 
             for (uint32_t v = 0; v < VtxCount; v++) Out.Pos.push_back(C.V3());
 
-            // UV layers: MeshMatCount sets per vertex; keep layer 0.
+            // UV layers: MeshMatCount sets per vertex; keep the first two.
             Out.UV.resize(Out.Pos.size());
+            if (!Out.UV2.empty() || ((MeshFlags & MESH_UV) && MeshMatCount > 1)) Out.UV2.resize(Out.Pos.size());
             if (MeshFlags & MESH_UV)
             {
                 for (uint32_t v = 0; v < VtxCount; v++)
@@ -235,6 +237,7 @@ namespace
                     {
                         Vec2 uv = C.V2();
                         if (l == 0) Out.UV[Base + v] = uv;
+                        else if (l == 1) Out.UV2[Base + v] = uv;
                     }
                 }
             }
@@ -455,6 +458,7 @@ namespace
             const auto* Vp = Mesh.Find("vp");
             const auto* Vn = Mesh.Find("vn");
             const auto* U0 = Mesh.Find("u0");
+            const auto* U1 = Mesh.Find("u1");
             const auto* F = Mesh.Find("f");
             const auto* Wb = Mesh.Find("wb");
             const auto* Wv = Mesh.Find("wv");
@@ -469,6 +473,12 @@ namespace
                 Out.Nrm.push_back(V3(Vn, V));
                 Out.UV.push_back((U0 && U0->Floats() >= (V + 1) * 2) ? Vec2{ U0->Float(V * 2), U0->Float(V * 2 + 1) } : Vec2{});
             }
+            if (U1 && U1->Floats() >= Count * 2)
+            {
+                Out.UV2.resize(Base);
+                for (size_t V = 0; V < Count; V++) Out.UV2.push_back({ U1->Float(V * 2), U1->Float(V * 2 + 1) });
+            }
+            if (!Out.UV2.empty()) Out.UV2.resize(Out.Pos.size());
 
             Out.VtxBoneIdx.resize(Out.Pos.size() * PREVIEW_MAX_BONE_INFLUENCES, -1);
             Out.VtxBoneWeight.resize(Out.Pos.size() * PREVIEW_MAX_BONE_INFLUENCES, 0.0f);
@@ -811,9 +821,13 @@ namespace
         void ReadSidecar(const std::string& ModelPath)
         {
             Described.clear();
+            Worn.reset();
             Materials::Sidecar S;
             if (!Materials::ReadSidecar(Materials::SidecarPath(ModelPath), S)) return;
             const std::filesystem::path Dir = std::filesystem::path(ModelPath).parent_path();
+            if (S.Camo)
+                Materials::ForEachPath(*S.Camo, [&](std::string& P) { P = (Dir / P).lexically_normal().string(); });
+            Worn = S.Camo;
             for (auto& D : S.Materials)
             {
                 std::vector<Materials::Map*> Maps = { &D.Albedo, &D.Normal, &D.Roughness, &D.Metalness, &D.Specular, &D.Occlusion,
@@ -844,6 +858,18 @@ namespace
             const auto Known = Described.find(Name);
             M.Desc = Known != Described.end() ? Known->second
                    : Materials::DefaultAdapter().Describe(SourceOf(ModelDir, Name, Diffuse, Normal, Specular));
+            if (Worn)
+                for (const Materials::CamoMaterial* Layer : Worn->On(Name))
+                {
+                    M.Camo.push_back(std::make_shared<PreviewCamoMaps>());
+                    M.Camo.back()->Look = *Layer;
+                    M.Camo.back()->Surface.Desc = Layer->Surface;
+                    // (a stacked layer's normal, gloss and occlusion are one map, read whole as its gloss; OwnSpecular: its
+                    // normal's is, its gloss in its specular's alpha)
+                    if (Layer->OwnSpecular) M.Camo.back()->Surface.Desc.Roughness = Layer->Surface.Normal;
+                    if (Layer->Stacked) M.Camo.back()->Surface.Desc.Normal = {};
+                    if (Layer->Stacked && !Layer->OwnSpecular) M.Camo.back()->Surface.Desc.Occlusion = {};
+                }
             return M;
         }
 
@@ -861,6 +887,24 @@ namespace
                 if (It == Index.end()) { It = Index.emplace(Key, Jobs.size()).first; Jobs.push_back({ M.Path, Use, Cutoff }); }
                 return (int)It->second;
             };
+            // the camos' surfaces read as materials of their own, at the list's end meanwhile; their other maps
+            const size_t Models = List.size();
+            std::vector<std::pair<PreviewImage*, int>> CamoMaps;
+            std::vector<std::shared_ptr<PreviewCamoMaps>> Camos;
+            for (const PreviewMaterial& M : List) Camos.insert(Camos.end(), M.Camo.begin(), M.Camo.end());
+            for (const auto& Camo : Camos)
+            {
+                PreviewCamoMaps& C = *Camo;
+                const Materials::CamoMaterial& L = C.Look;
+                const auto Take = [&](const Materials::Map& M, PreviewImage& To, PreviewTexUse Use) { CamoMaps.emplace_back(&To, Want(M, Use, -1)); };
+                Take(L.Mask, C.Mask, PreviewTexUse::Data), Take(L.Flow.Image, C.Flow, PreviewTexUse::Data), Take(L.Shade, C.Shade, PreviewTexUse::Data);
+                Take(L.Cover.Rise, C.Rise, PreviewTexUse::Data), Take(L.Cover.Fall, C.Fall, PreviewTexUse::Data), Take(L.Cover.Reveal, C.Reveal, PreviewTexUse::Data);
+                Take(L.Stack.Through, C.Through, PreviewTexUse::Data), Take(L.Stack.Worn, C.Worn, PreviewTexUse::Data);
+                C.Glow.resize(L.Glow.size()), C.Flicker.resize(L.Glow.size());
+                for (size_t g = 0; g < L.Glow.size(); g++)
+                    Take(L.Glow[g].Image, C.Glow[g], PreviewTexUse::Color), Take(L.Glow[g].Flick.Image, C.Flicker[g], PreviewTexUse::Data);
+            }
+            for (const auto& Camo : Camos) List.push_back(Camo->Surface);
             struct Slots { int Albedo, Normal, Roughness, Metalness, Specular, Occlusion, Emissive, Tint, TintOffset, Layer[2][3], Mask, ColorMask, Transmission, AlphaMap; };
             std::vector<Slots> Of(List.size());
             for (size_t i = 0; i < List.size(); i++)
@@ -935,13 +979,42 @@ namespace
                     if (Used) PreserveAlphaCoverage(M.Albedo, D.AlphaCutoff);
                 }
             }
+            for (auto& [To, Slot] : CamoMaps) *To = Img(Slot);
+            for (size_t c = 0; c < Camos.size(); c++) Camos[c]->Surface = std::move(List[Models + c]);
+            List.resize(Models);
             return true;
+        }
+
+        // the pieces the part's camo does not show taken out of it
+        void HidePieces(Geo& G) const
+        {
+            if (!Worn || Worn->PieceBones.empty() || G.VtxBoneIdx.size() != G.Pos.size() * PREVIEW_MAX_BONE_INFLUENCES) return;
+            std::vector<bool> Hidden(G.Bones.size());
+            for (size_t B = 0; B < G.Bones.size(); B++) Hidden[B] = Worn->Hides(G.Bones[B].Name);
+            // (such a piece previewed alone stays)
+            if (std::find(Hidden.begin(), Hidden.end(), false) == Hidden.end()) return;
+            const auto Out = [&](uint32_t V) {
+                for (size_t K = (size_t)V * PREVIEW_MAX_BONE_INFLUENCES, E = K + PREVIEW_MAX_BONE_INFLUENCES; K < E; K++)
+                    if (const int32_t B = G.VtxBoneIdx[K]; G.VtxBoneWeight[K] > 0.5f && B >= 0 && (size_t)B < Hidden.size() && Hidden[B]) return true;
+                return false;
+            };
+            size_t Kept = 0;
+            for (size_t T = 0; T * 3 + 2 < G.Idx.size(); T++)
+            {
+                if (Out(G.Idx[T * 3])) continue;
+                std::copy_n(G.Idx.begin() + T * 3, 3, G.Idx.begin() + Kept * 3);
+                if (T < G.TriMat.size()) G.TriMat[Kept] = G.TriMat[T];
+                Kept++;
+            }
+            G.Idx.resize(Kept * 3);
+            if (G.TriMat.size() > Kept) G.TriMat.resize(Kept);
         }
 
         std::vector<std::string> Missing;   // Load's: the maps whose files are not on disk
 
     private:
         std::map<std::string, Materials::Description> Described;
+        std::shared_ptr<Materials::CamoSet> Worn;   // the camo the part was exported with
         std::map<std::string, std::vector<std::string>> Dirs;
 
         const std::vector<std::string>& Listing(const std::filesystem::path& Dir)
@@ -1067,6 +1140,8 @@ namespace
             if (!Ok) return false;
         }
 
+        if (Maps) Maps->ReadSidecar(SemodelPath), Maps->HidePieces(G);
+
         const bool WasFirstPart = Combined.Pos.empty(); // only this part's bones become Combined.Bones (below)
         const uint32_t VtxBase = (uint32_t)Combined.Pos.size();
         const int32_t MatBase = (int32_t)Textures.size();
@@ -1126,6 +1201,12 @@ namespace
             Combined.Nrm.insert(Combined.Nrm.end(), G.Nrm.begin(), G.Nrm.end());
         }
         Combined.UV.insert(Combined.UV.end(), G.UV.begin(), G.UV.end());
+        if (!Combined.UV2.empty() || !G.UV2.empty())
+        {
+            Combined.UV2.resize(VtxBase);
+            Combined.UV2.insert(Combined.UV2.end(), G.UV2.begin(), G.UV2.end());
+            Combined.UV2.resize(Combined.UV.size());
+        }
         for (uint32_t i : G.Idx) Combined.Idx.push_back(VtxBase + i);
         for (int32_t m : G.TriMat) Combined.TriMat.push_back(m < 0 ? -1 : MatBase + m);
 
@@ -1171,7 +1252,6 @@ namespace
 
         // Resolve + load each material's diffuse texture, appended so indices line up with MatBase.
         const std::filesystem::path ModelDir = std::filesystem::path(SemodelPath).parent_path();
-        if (Maps) Maps->ReadSidecar(SemodelPath);
         size_t Found = 0, Loaded = 0;
         for (size_t m = 0; m < G.MatName.size(); m++)
         {
@@ -1511,6 +1591,9 @@ namespace
         Out.Nrm.push_back(G.Nrm[i].x); Out.Nrm.push_back(G.Nrm[i].y); Out.Nrm.push_back(G.Nrm[i].z);
         Out.UV.push_back(G.UV[i].u);   Out.UV.push_back(G.UV[i].v);
     }
+
+    Out.UV2.reserve(G.UV2.size() * 2);
+    for (const Vec2& T : G.UV2) Out.UV2.push_back(T.u), Out.UV2.push_back(T.v);
 
     // Per-vertex material, derived from each triangle's material (a vertex belongs to one mesh).
     Out.VtxMat.assign(G.Pos.size(), -1);

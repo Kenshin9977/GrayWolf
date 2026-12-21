@@ -186,6 +186,7 @@ struct XModelSubmesh_t
     uint64_t VertexPtr;
     uint64_t VertexNormalsPtr;
     uint64_t VertexUVsPtr;
+    uint64_t VertexSecondUVsPtr = 0xFFFFFFFF;   // its second UV set, when its reader knows (XModelLod_t::SecondUVs)
     uint64_t VertexColorPtr;
     uint64_t PackedIndexTablePtr;
     uint64_t PackedIndexBufferPtr;
@@ -292,6 +293,8 @@ struct XMaterial_t
     bool BlendsTarget = false;
     // It is laid on other surfaces (a decal's camera region), when its reader knows.
     bool LiesOnOthers = false;
+    // How its shader takes a weapon camo, when its reader knows (the game's own bits: MWIIICamo::Takes), 0 none
+    uint8_t TakesCamo = 0;
 };
 
 struct XModelLod_t
@@ -310,6 +313,9 @@ struct XModelLod_t
     float LodDistance;
     // The max distance this lod displays at
     float LodMaxDistance;
+
+    // Its mesh read with its second UV set, where its format holds one (a camo is laid by it)
+    bool SecondUVs = false;
 };
 
 struct XModel_t

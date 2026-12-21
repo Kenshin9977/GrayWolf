@@ -681,7 +681,7 @@ namespace
     CdnPlan PlanCdn(const std::string& Game, const std::vector<std::string>& Kinds, Mcp::Call& C, bool MayAsk)
     {
         CdnPlan P;
-        static const std::set<std::string> WithImages = { "image", "model", "map", "material", "camo" };
+        static const std::set<std::string> WithImages = { "image", "model", "map", "material", "camo", "video" };   // (video: the films only the CDN holds)
         if (std::none_of(Kinds.begin(), Kinds.end(), [](const std::string& K) { return WithImages.count(K) > 0; })) return P;
         const Json Info = GameInfoOf(Game, C.Cancel);
         if (!Info.value("cdn_images", false)) return P;

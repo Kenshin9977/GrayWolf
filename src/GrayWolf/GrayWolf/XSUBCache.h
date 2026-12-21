@@ -56,6 +56,8 @@ public:
     // in the install's packages, the game's xpak_cache, GrayWolf's kept CDN copies, or on the
     // game's CDN when cdn_images allows it (looked up in that order; the game's files only read)
     bool Exists(uint64_t CacheID) override;
+    bool OnCdn(uint64_t CacheID) override;
+    bool FetchedFromCdn(uint64_t CacheID) override;
     // the CDN objects among Keys, downloaded together (two at a time per host) before the reads
     void Prefetch(const std::vector<uint64_t>& Keys, const std::function<bool(size_t, size_t)>& Progress) override;
     virtual std::unique_ptr<uint8_t[]> ExtractPackageObjectRaw(uint64_t CacheID, uint32_t& ResultSize);

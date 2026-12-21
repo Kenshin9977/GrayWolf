@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <functional>
 
-#include "MaterialDescription.h"
+#include "CamoDescription.h"
 #include "PreviewTextures.h"
 
 namespace DirectX { class ScratchImage; struct TexMetadata; struct Image; }
@@ -26,6 +26,16 @@ struct PreviewMaterial
     PreviewImage Tint, TintOffset, ColorMask, LayerAlbedo[2], LayerNormal[2], LayerRoughness[2], LayerMask;
     PreviewImage Transmission, AlphaMap;
     Materials::AlphaMode Alpha = Materials::AlphaMode::Opaque;
+    std::vector<std::shared_ptr<struct PreviewCamoMaps>> Camo;   // the camo it wears, its lowest layer first, when the model was exported with one
+};
+
+// A camo's layer on a material, its maps read as the material's (PreviewCamo.h draws it)
+struct PreviewCamoMaps
+{
+    Materials::CamoMaterial Look;
+    PreviewMaterial Surface;
+    PreviewImage Mask, Flow, Shade, Rise, Fall, Reveal, Through, Worn;
+    std::vector<PreviewImage> Glow, Flicker;   // parallel to Look.Glow
 };
 
 // One skeleton bone in BIND POSE, in GLOBAL (model-space, not parent-relative) transform - the same
@@ -51,6 +61,7 @@ struct PreviewGeometry
     std::vector<float> Pos;      // 3 per vertex (x,y,z) - bind pose
     std::vector<float> Nrm;      // 3 per vertex - bind pose
     std::vector<float> UV;       // 2 per vertex
+    std::vector<float> UV2;      // the second set, 2 per vertex; empty when no part has one
     std::vector<int32_t> VtxMat; // material index per vertex (-1 = none)
     std::vector<uint32_t> Idx;   // 3 per triangle
     std::vector<PreviewTexture> Materials; // indexed by material id

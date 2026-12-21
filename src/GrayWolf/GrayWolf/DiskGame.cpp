@@ -144,6 +144,10 @@ const Setting MapCollision{ "map_collision", "Map collision", { { "off", "None" 
 const Setting MapNavmesh{ "map_navmesh", "Map navmesh", { { "off", "None" }, { "on", "+ navmesh .json (AI navigation)" } },
                           "off", { Kind::Map } };
 
+const Setting VideoMp4{ "video_mp4", "Video files", { { "off", "Bink 2 (as stored)" }, { "on", "+ MP4 (H.264)" } }, "off", { Kind::Video } };
+const Setting VideoHdr{ "video_hdr", "HDR films", { { "sdr", "SDR (the game's SDR version, else mapped)" }, { "hdr", "HDR (as stored; MP4 in HDR10)" } },
+                        "sdr", { Kind::Video } };
+
 const Setting MapLighting{ "map_lighting", "Map baked lighting",
                            { { "off", "None" }, { "on", "+ baked light (vertices, models)" }, { "raw", "+ baked light and the game's volumes (DDS)" } },
                            "on", { Kind::Map } };
@@ -193,7 +197,7 @@ const Setting CharacterHeads{ "char_heads", "Character heads",
 
 const std::vector<Setting>& CommonSettings()
 {
-    static const std::vector<Setting> All = { MapPng, MapTextures, MapCast, MapRadiant, MapSurfaces, MapProps, MapFit, GdtMaterials, SoundAliases, ModToolsOutput, Bo3Usermap, Bo3UsermapDebug, MapCollision, MapNavmesh, MapContent, ScriptDecompile, SplitMaps, ModelImagesFolder };
+    static const std::vector<Setting> All = { MapPng, MapTextures, MapCast, MapRadiant, MapSurfaces, MapProps, MapFit, GdtMaterials, SoundAliases, ModToolsOutput, Bo3Usermap, Bo3UsermapDebug, MapCollision, MapNavmesh, MapContent, ScriptDecompile, SplitMaps, ModelImagesFolder, VideoMp4 };
     return All;
 }
 
@@ -337,6 +341,14 @@ std::string Inconsistent(const std::map<std::string, std::string>& Values)
     if (Off.empty()) return std::string();
     return "bo3_usermap " + Usermap + " asked with " + Off + " off: no usermap is made (it needs the map's Radiant source in a "
            "Black Ops III Mod Tools tree; --target bo3-usermap, or \"Map format: Black Ops III usermap\", sets them together)";
+}
+
+bool IDiskZone::CamoChoice::Before(const CamoChoice& A, const CamoChoice& B)
+{
+    if (A.Own != B.Own) return A.Own;
+    if (A.Display.empty() != B.Display.empty()) return B.Display.empty();
+    const std::string X = ExportNaming::Lower(A.Display.empty() ? A.Name : A.Display), Y = ExportNaming::Lower(B.Display.empty() ? B.Name : B.Display);
+    return X != Y ? X < Y : A.Name < B.Name;
 }
 
 bool IDiskZone::Export(Kind K, const Context& C, Totals& T) const
@@ -695,6 +707,10 @@ std::string Report(const Totals& T)
     if (const size_t Skipped = CdnObjects::Skipped())
         Os << "cdn_images_skipped=" << Skipped << "\nwarning " << Skipped
            << " image mips are only on the game's CDN: --cdn-images (or the setting cdn_images=on) downloads them\n";
+    // the films only the game's CDN holds, not fetched (ZonekitZone::ExportsMovies)
+    if (const size_t Films = CdnObjects::FilmsSkipped())
+        Os << "films_not_downloaded=" << Films << "\nwarning " << Films << (Films == 1 ? " film is" : " films are")
+           << " only on the game's CDN and need a download: --cdn-images (or the setting cdn_images=on) downloads them\n";
     // the zones only the game's CDN holds, not fetched (PackedZones: Warzone's cosmetic zones)
     if (const size_t Zones = PackedZones::NotDownloaded())
         Os << "zones_not_downloaded=" << Zones << "\nwarning " << Zones << (Zones == 1 ? " zone is" : " zones are")
@@ -1561,7 +1577,7 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     size_t Stopped = 0;
     std::string FirstStop;
     bool ToldNoPackages = false;
-    static const std::set<Kind> StreamedKinds{ Kind::Model, Kind::Anim, Kind::Image, Kind::Sound, Kind::Map };
+    static const std::set<Kind> StreamedKinds{ Kind::Model, Kind::Anim, Kind::Image, Kind::Sound, Kind::Map, Kind::Video };
     for (size_t I = 0; Any && I < Zones.size() && !Cancelled(); I++)
     {
         const auto& Path = Zones[I];
@@ -1574,7 +1590,19 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         const auto Start = std::chrono::steady_clock::now();
         // a run asking for a few assets walks only them where the zone can (its resume index)
         double FirstS = 0;
-        std::unique_ptr<IDiskZone> Zone = OpenZone(Game, Path, Options, C.Only, Error, FirstS);
+        const bool Hold = I == 0 && C.Held != nullptr;
+        std::unique_ptr<IDiskZone> Zone;
+        if (Hold && C.Held->Zone && C.Held->Path == Path)
+        {
+            Zone = std::move(C.Held->Zone);
+            Zone->Resume();
+        }
+        else
+        {
+            if (Hold) C.Held->Zone.reset();
+            // (a camo is in no resume index: the zone whole)
+            Zone = OpenZone(Game, Path, Options, Hold || (!C.Camo.empty() && C.Camo != "none") ? nullptr : C.Only, Error, FirstS);
+        }
         if (FirstS > 0)
         {
             Mon.Log("zone " + P.ZoneName + " opened whole in " + Ms(FirstS) + " (its resume index written again), then again for the assets asked");
@@ -1631,6 +1659,7 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         const auto Closing = std::chrono::steady_clock::now();
         // a partial open's needs may be its own assets it did not walk: it may be asked them
         const bool AskAgain = Zone->OpenedPartially();
+        if (Hold && Zone->Park()) C.Held->Path = Path, C.Held->Zone = std::move(Zone);
         Zone.reset();        // one zone open at a time
         Mon.AddTime("close", Seconds(Closing));
         for (const auto& A : L.Settle())

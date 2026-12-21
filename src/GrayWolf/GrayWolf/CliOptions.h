@@ -12,6 +12,17 @@ struct CliOptions
     bool SelfTest = false;
     bool ListInstalls = false;     // list-installs
     bool Mcp = false;              // mcp: the MCP server over stdio (CliCommands.Mcp.cpp)
+    // video-list / video-probe / video-export (CliCommands.Video.cpp): the games' films
+    bool VideoList = false, VideoExport = false, VideoMp4 = false, VideoDecodeAll = false;
+    bool VideoHdr10 = false;      // video-export --hdr10: an HDR film's MP4 kept HDR (HEVC Main 10, PQ)
+    std::string VideoHdr10Encoder;  // video-export --hdr10-encoder: that 10-bit HEVC encoder alone (empty: the first that opens)
+    std::string VideoFrameHdr10;  // video-probe --frame-hdr10 <base>: an HDR film's frame as the HDR10 MP4 gets it (<base>.yuv, <base>.src)
+    std::string VideoProbe;       // video-probe <file or install video name>
+    std::string VideoFramePng;    // --frame-png <png>: the frame at --at written as a PNG
+    double VideoAt = 0;           // --at <seconds>
+    double VideoPlay = 0, VideoSeekAfter = 0;   // --play <s>, --seek-after <s>
+    std::vector<double> VideoSeeks;             // --seek-to <s,s,...>
+    int VideoAudioTrack = 0;      // --audio-track <n>: the n-th sound track (0: the first)
     std::string DecompressFF;
     std::string Identify;
     std::string Bo4DecryptHex;   // hex bytes, e.g. "bd07feccafb0b4a900" (ID+Size+ciphertext+NUL)
@@ -80,10 +91,13 @@ struct CliOptions
     std::string SplitMaps;   // --split-maps: auto|on|off, the packed maps also split into standard files beside them (auto: for Cast)
     std::string MapRadiant;  // --map-radiant: on|off, the map also as a Radiant .map for the mod tools (off)
     std::string ModTools;      // --mod-tools: on|off, the mod tools files written into a BO3 Mod Tools tree (off)
+    std::string Camo;        // --camo: the camo the exported weapon models wear, by name (none)
     std::string ModToolsRoot;  // --mod-tools-root: that tree (default: the BO3 install found with the mod tools)
     std::string SoundAliases;  // --sound-aliases: on|off, the sound kind also writes the zone's aliases as a BO3 mod tools CSV (off)
     std::string MapContent;  // --map-content: all|terrain, the map's terrain alone (all)
     std::string MapCollision;// --map-collision: on|off, the map's collision also as <map>_collision.json (off)
+    std::string VideosHdr;   // --video-hdr: sdr|hdr, MW4's HDR films: the game's SDR version and SDR MP4 (sdr), or as stored and an HDR10 MP4
+    std::string VideosAsMp4; // --video-mp4: on|off, disk-export's films also as MP4 beside their Bink file (off)
     std::string MapNavmesh;  // --map-navmesh: on|off, the map's AI navigation mesh also as <map>_navmesh.json (off)
     std::string MapLighting; // --map-lighting: off|on|raw, the map's baked lighting in the .glb (BO3), raw: also its volumes (on)
     std::string MapEffects;  // --map-effects: off|on|scripted, the map's placed effects as lights, scripted: also its scripted state (on)
@@ -105,6 +119,7 @@ struct CliOptions
     bool NoShadows = false, NoGround = false;   // render-model --gpu: --no-shadows, --no-ground
     float ShadowSoftness = -1;  // --shadow-softness 0..1 (< 0: the default)
     std::string RenderQuality; // render-model --quality ao=0,msaa=8,smaa=1,still_samples=32: over the viewport's settings (--gpu)
+    std::vector<float> RenderTimes; // render-model --gpu --time 0,1,2: the view at each of these times (a camo's movement), on one sheet
     int RenderSize = 0;        // render-model --render-size N: the image's (a turntable view's) side in pixels (512, 256)
     std::string PreviewWindow; // --preview-window <parts>: open an interactive D3D11 orbit viewer
     std::string Ui;            // --ui <models-dir>: open the ImGui+D3D11 asset browser shell

@@ -41,7 +41,7 @@ namespace Bo4Camos
                     if (Bases >= 0)
                         if (const int64_t P = Z.Off(Z.Pointer(Bases + 8 * B)); P >= 0) C.Base = Z.MaterialName(P);
                     if (Masks >= 0)
-                        if (const int64_t P = Z.Off(Z.Pointer(Masks + 8 * B)); P >= 0) C.Mask = Z.ImageName(P);
+                        if (const uint64_t A = Z.Pointer(Masks + 8 * B); Z.Off(A) >= 0) C.Mask = Z.ImageName(Z.Off(A)), C.MaskAddress = A;
                     if (Channels >= 0)
                     {
                         const int64_t Ch = Channels + 0x40 * (int64_t)B;

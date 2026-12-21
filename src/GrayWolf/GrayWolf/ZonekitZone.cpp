@@ -982,6 +982,10 @@ void ZonekitZone::ExportLive(DiskGame::Kind K, const char* Type, const DiskGame:
     std::unordered_set<int64_t> Images;
     size_t NotImage = 0;
     ExportWriters::ModelTextures Tex = Textures(C);
+    const bool ListCamos = K == DiskGame::Kind::Model && C.Camo == "list";
+    if (K == DiskGame::Kind::Model && C.Camo == "none") Tex.Camo = Undressed();
+    else if (K == DiskGame::Kind::Model && !C.Camo.empty() && !ListCamos)
+        if (Tex.Camo = CamoNamed(C.Camo); !Tex.Camo) T.Warnings.push_back(ZoneName + ": no camo " + C.Camo + " here, its models written without it");
     if (K == DiskGame::Kind::Model && ExporterOf(DiskGame::Kind::Image) != nullptr)
     {
         // first: another zone may be opened meanwhile, this one parked
@@ -1057,6 +1061,12 @@ void ZonekitZone::ExportLive(DiskGame::Kind K, const char* Type, const DiskGame:
             Files->Owner(N);
             Code = ExportWriters::ExportModel(Model, Dir, Tex, Crash);
             Counted[N] = Code == static_cast<int>(ExportGameResult::Success);
+            if (ListCamos)
+            {
+                std::string Text;
+                for (const auto& Camo : CamosOf(Name)) Text += Camo.Name + "\t" + Camo.Display + (Camo.Moves ? "\tanimated\n" : "\t\n");
+                ExportWriters::WriteBytes(fs::path(Dir) / "camos.txt", reinterpret_cast<const uint8_t*>(Text.data()), Text.size());
+            }
         }
         else
         {
@@ -1969,7 +1979,9 @@ void ZonekitZone::Weighs(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weig
     {
         DiskGame::Weight W;
         if (const auto It = InstanceAt.find(Pos); It != InstanceAt.end()) W.Bytes = Bytes[It->second];
-        Weigh(Id.K, Pos, W);
+        // (a film: its file's size and where its pieces are, not its record's bytes)
+        if (Id.K == DiskGame::Kind::Video && Movie) WeighMovie(Pos, W);
+        else Weigh(Id.K, Pos, W);
         Out.push_back({ std::move(Id), W });
     }
 }
@@ -2004,12 +2016,22 @@ void ZonekitZone::DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& 
             if (!Name.empty() && !IsReference(Kind::Camo, Name, I.Pos) && Camos.insert(ExportNaming::Lower(Name)).second)
                 Out.push_back({ { Kind::Camo, std::move(Name) }, I.Pos });
         }
+    // its films, for a game that exports them (each name once)
+    std::set<std::string> Movies;
+    if (MovieType)
+        for (const auto& I : R.Instances)
+        {
+            if (!OwnerIs(I, MovieType)) continue;
+            std::string Name = AssetName(Kind::Video, I.Pos);
+            if (!Name.empty() && !IsReference(Kind::Video, Name, I.Pos) && Movies.insert(ExportNaming::Lower(Name)).second)
+                Out.push_back({ { Kind::Video, std::move(Name) }, I.Pos });
+        }
 }
 
 std::string ZonekitZone::IndexKey() const
 {
     // an index made before the zones listed their materials is made again (one made before their
-    // camos is not: the camos are kept beside it, ZoneIndex's side kinds)
+    // camos or films is not: those are kept beside it, ZoneIndex's side kinds)
     return ProfileKey(*Loaded) + (MaterialType ? "+materials2" : "");
 }
 

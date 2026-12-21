@@ -22,6 +22,7 @@
 #include "Games/IW8/VfxLayout.h"
 #include "Games/IW/IWMaterialBooks.h"
 #include "Games/IW/IwAnimOwners.h"
+#include "Games/IW/IwCamoRecord.h"
 #include "Games/IW/IwCamoTable.h"
 #include "Games/IW/IwWeaponStats.h"
 #include "Games/IW/IWZone.h"
@@ -98,6 +99,13 @@ namespace
         L.Profile = "iw8";
         L.ImageCount = 0x1c, L.Images = 0x48, L.ImageName = ImageNameAt;
         L.AtlasRows = 0x22, L.AtlasCols = 0x23, L.Techset = 0x40;
+        return L;
+    }
+    // how those zones' materials lay a camo's layers (IwCamoRecord), a book of their own
+    IWMaterialBooks::Layout PlaceLayout()
+    {
+        IWMaterialBooks::Layout L;
+        L.Profile = "iw8", L.Note = &IwCamoRecord::PlacesModernWarfare2019, L.NoteKey = "_camo1";
         return L;
     }
 
@@ -256,7 +264,8 @@ namespace
     {
     public:
         IW8Zone(const std::string& Path, std::string CacheDir, std::shared_ptr<CoDPackageCache> Packages, const std::string& Install)
-            : IWZone(Path), Books(MaterialLayout(), std::move(CacheDir), [Path, Packages, Install] { return BookZones(Path, Packages.get(), Install); })
+            : IWZone(Path), CamoPlaces(PlaceLayout(), CacheDir, [Path, Packages, Install] { return BookZones(Path, Packages.get(), Install); }),
+              Books(MaterialLayout(), std::move(CacheDir), [Path, Packages, Install] { return BookZones(Path, Packages.get(), Install); })
         {
             using namespace DiskGame;
             CamoPackages = Packages;
@@ -316,6 +325,13 @@ namespace
                 for (const auto& [K, V] : N.Named()) Counter(K) += V;
             });
             ExportsCamos(Camos());
+            // the install index their display names are in, read once for all of them
+            if (const auto* Written = ExporterOf(Kind::Camo))
+                Exports(Kind::Camo, [this, Read = *Written](const Context& C, Totals& T) {
+                    if (Owner != nullptr && !this->Install.empty()) CamoLabels = DiskGame::ZoneIndex::Kept(*Owner, Options, this->Install);
+                    Read(C, T);
+                    CamoLabels.reset();
+                });
             // a model's LODs may be another zone's xmodelsurfs (common_mp's viewhands_base_iw8, its
             // mesh in global_stream_mp): those zones are loaded beside first
             if (const auto* Models = ExporterOf(Kind::Model))
@@ -349,11 +365,11 @@ namespace
             // which game it is of (Warzone's global_mp holds Modern Warfare 2019's camos, Vanguard's
             // s4_ and Cold War's t9 ones), what code_post_gfx's camo table says of it (IwCamoTable)
             // (its display name, category's and unlock text as the install index kept them)
-            L.Extra = [this](int64_t, nlohmann::ordered_json& J) {
+            L.Extra = [this](int64_t Camo, nlohmann::ordered_json& J) {
+                IwCamoRecord::Describe(Image(), Camo, IwCamoRecord::ModernWarfare2019(), J);
                 J["game"] = IwCamoTable::GameOf(J.value("name", std::string()), "Modern Warfare (2019)");
                 const auto& Facts = CamoTable();
-                const auto Index = Owner != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Install) : nullptr;
-                IwCamoTable::Describe(Facts, Index.get(), J);
+                IwCamoTable::Describe(Facts, CamoLabels.get(), J);
                 if (!CamoTableCounted)
                 {
                     CamoTableCounted = true;
@@ -362,6 +378,18 @@ namespace
             };
             return L;
         }
+        // a preview's camos, the install's (global_mp's)
+        std::unique_ptr<DiskGame::ZoneIndex> CamoLabels;   // while its camos are written
+        IwCamoBook::Camos Wearable()
+        {
+            return { *this, Owner, Options, Install,
+                     IwCamoRecord::Wears(IwCamoRecord::ModernWarfare2019(), true, [this](const std::string& Material) {
+                         IWMaterialBooks::Extra Own;
+                         return CamoPlaces.Details(Material, Own) ? Own.Techset : std::string();
+                     }) };
+        }
+        std::shared_ptr<const Materials::ICamo> CamoNamed(const std::string& Name) override { return Wearable().Named(Name); }
+        std::vector<CamoChoice> CamosOf(const std::string& Model) override { return Wearable().Of(Model, MaterialsOf(Model)); }
         // code_post_gfx's camo table (IwCamoTable), pulled beside the zone from the packages
         const IwCamoTable::Facts& CamoTable() const
         {
@@ -627,6 +655,7 @@ namespace
             ExportImageList(C, T, L);
         }
 
+        IWMaterialBooks::Lookup CamoPlaces;   // (before Books, which takes the cache folder's name)
         IWMaterialBooks::Lookup Books;
         std::shared_ptr<CoDPackageCache> CamoPackages;   // where Camos() pulls the camo table's zones from
         bool CamoTableCounted = false;
@@ -1188,6 +1217,8 @@ namespace
         {
             return K != DiskGame::Kind::Camo || ExportNaming::Lower(std::filesystem::path(Zone).stem().string()).ends_with("global_mp");
         }
+
+        bool MayWearCamo(const std::string& Model) const override { return IwCamoBook::WeaponModel(Model); }
 
         // the string cipher's table published for the install's build (DiskGame::EnsureStringCipher),
         // taken on the exe's build alone: b1 is no hash of the text here, as on Cold War (0 of 86

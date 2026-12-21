@@ -11,11 +11,14 @@
 #include "SeAnimReader.h"      // SeAnimClip
 #include "AudioPlayer.h"       // real audio playback (miniaudio) with cursor + waveform
 #include "FxPreviewPanel.h"    // an effect (fx JSON) playing in 3D
+#include "ImGuiLoadGamePanel.h" // PreviewCamos
 #include "ImGuiTheme.h"         // the look, the tabs' names
 #include "AssetGrid/AssetGrid.h" // the Assets tab's grid view
 #include "AssetGrid/GridShot.h" // ui-grid-shot
 #include "AssetGrid/AnimRigs.h" // the model each anim plays on
 #include "UiRecord.h"          // ui-record
+#include "VideoMedia.h"        // the games' films (Kind 6)
+#include "ImGuiFilmList.h"
 
 #include <d3d11.h>
 #include <dxgi.h>
@@ -40,7 +43,7 @@ namespace ShellUi
     // GPU resources for one loaded model; copies share them.
     using GpuMesh = PreviewGpuMesh;
 
-    // Kind: 0 model · 1 image · 2 audio · 3 anim · 4 map · 5 fx.
+    // Kind: 0 model · 1 image · 2 audio · 3 anim · 4 map · 5 fx · 6 video.
     // Root: the listed folder the file was found under; Written: its last write time (the newer of two
     // copies of one asset is the one shown); Game: the export's game folder (<out>/<game>/models/..., GameOfPath),
     // empty when the path has none
@@ -140,7 +143,7 @@ namespace ShellUi
         int SortCol = 0; bool SortAsc = true;
         // Numeric filters (0 = unbounded on that side).
         int fMinBones=0, fMaxBones=0, fMinMeshes=0, fMaxMeshes=0, fMinMats=0, fMaxMats=0, fMinKB=0, fMaxKB=0;
-        int TypeFilter = 0; // 0 all · 1 models · 2 images · 3 audio · 4 anims · 5 maps · 6 fx (driven by the tabs)
+        int TypeFilter = 0; // 0 all · 1 models · 2 images · 3 audio · 4 anims · 5 maps · 6 fx · 7 videos (driven by the tabs)
         // The game shown (empty: every game) and the rows grouped by game (sorted by it first). Games:
         // the games listed, rebuilt when Models changes.
         std::string GameFilter;
@@ -190,7 +193,8 @@ namespace ShellUi
         // The shown image's zoom, reset to 100% when the shown SRV changes.
         float ImageZoom = 1.0f;
         void* LastZoomedImage = nullptr;
-        AudioPlayer Audio; // real playback (decode -> PCM -> device) with cursor + waveform
+        AudioPlayer Audio; // real playback (decode -> PCM -> device) with cursor + waveform; a video's sound too
+        std::shared_ptr<struct VideoView> Video;   // the selected video playing (ImGuiShell.Video.cpp), null when none
 
         // Anim playback state: an anim (Kind==3) previews against a separately-picked rigged model, since
         // an anim file carries no mesh of its own. AnimClip/AnimClipOk are the currently-selected anim;
@@ -210,6 +214,10 @@ namespace ShellUi
         // the sidebar beside the view: the selection's every field, an anim's model picker (kept in the settings)
         bool ShowDetails = false;
 
+        // a moving camo (PreviewGpuMesh::CamoMoves): its clock, in seconds; the camera kept as it is when
+        // the next model comes in, the same one in another camo
+        bool CamoPlaying = true, KeepCamera = false; float CamoTime = 0;
+        char CamoFilter[96] = ""; bool CamoMovingOnly = false, CamoOpen = false;   // CamoOpen: the list opened on the next frame
         ShotRequest PendingShot;
         int ShotScale = 1;
         const std::shared_ptr<ShotResult> LastShot = std::make_shared<ShotResult>();
@@ -253,12 +261,15 @@ namespace ShellUi
         const GridShotOptions* const ShotMode;   // ui-grid-shot, else null
 
         AssetCatalog Catalog;
+        // the films listed from a game's own storage (Load Game's "Films"): Item::Path -> how it is read
+        std::unordered_map<std::string, Video::Source> Films;
         bool SelectFirstModel = true;   // the startup folder's first model is shown once listed
         // Load Game's preview: the asset whose file names this, under that folder, shown once listed
         std::string SelectWhenListed, SelectWhenListedDir;
         int SelectWhenListedFrames = 0;   // given up after this many frames without it
         // ui-record: a window brought forward, a Load Game step (JSON), both applied in the next frame
         std::string FocusWindow, LoadGameScript;
+        PreviewCamos Camos;             // the camos of the model Load Game previewed last, offered in the viewport
         bool LoadGameWorking = false;   // Load Game's worker runs: ui-record holds its frames
         bool LoadGameIndicator = false; // and shows a spinner or progress bar for it (else a silent wait)
         size_t ShotSelected = 0; int ShotSelectWait = 0;   // ui-grid-shot --select: the names selected so far, frames left before the next
@@ -295,6 +306,8 @@ namespace ShellUi
 
     // ImGuiShell.Viewport.cpp
     void ResetCamera(ViewportState& V);
+    // V.Mesh, just replaced, framed: anew, or as the one before it (ViewportState::KeepCamera)
+    void ShowMesh(ViewportState& V);
     // The listed models handed to S.Rigs when they changed and no walk is under way.
     void SyncAnimRigs(ShellState& S, bool Walking);
     void LoadSelection(ShellState& S, int i);
@@ -307,6 +320,18 @@ namespace ShellUi
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> LoadImageSRV(ID3D11Device* Dev, const std::string& Path, const std::string& Ext, int& OutW, int& OutH);
     void DrawZoomableImage(ID3D11ShaderResourceView* SRV, int W, int H, float& Zoom);
     void DrawAudioPlayer(AudioPlayer& Audio, const std::string& FormatLabel);
+
+    // ImGuiShell.Video.cpp
+    // Films picked in Load Game join the Library (Game: the folder they are grouped under); the last one to show is shown.
+    void ListFilms(ShellState& S, const std::vector<FilmList::Film>& Films, const std::string& Game);
+    // Opens the selection's video (its frames decoded ahead, its first sound track decoded off the frame).
+    void LoadVideo(ShellState& S, const Item& Sel);
+    void UnloadVideo(ViewportState& V);
+    // ui-record: the video's clock set or its play button pressed, and whether its picture or sound is still coming
+    void ScriptVideo(ViewportState& V, double SeekSeconds, int Play);   // SeekSeconds < 0: none; Play: 1, 0, or -1 as it is
+    bool VideoSettling(const ViewportState& V);
+    // The video, its controls (play, seek, sound track), Save original / Save MP4.
+    void DrawVideoView(ShellState& S);
 
     // ImGuiShell.Screenshots.cpp
     std::string ScreenshotDir();

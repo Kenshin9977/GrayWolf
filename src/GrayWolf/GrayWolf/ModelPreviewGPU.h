@@ -13,6 +13,9 @@
 #include "PreviewPost/PreviewPost.h"   // PreviewQuality (ambient occlusion, SMAA, still accumulation)
 
 struct PreviewGeometry;
+struct PreviewMaterial;
+struct PreviewGpuCamo;   // PreviewCamo.h
+struct PreviewGpuCamoStack;   // PreviewCamoStack.h
 namespace DirectX { class ScratchImage; }
 
 // What one material draws with: its maps (null when absent) and the constants the pixel shader
@@ -59,6 +62,9 @@ struct PreviewGpuMaterial
     int Blend = 0;                              // 0 opaque, 1 cutout, 2 blend
 };
 
+// S's maps and constants; MaxSize as UploadPreviewMesh's
+PreviewGpuMaterial UploadPreviewMaterial(ID3D11Device* Dev, const PreviewMaterial& S, int MaxSize);
+
 enum PreviewMaterialFlags : uint32_t
 {
     PreviewHasAlbedo = 1, PreviewHasNormal = 2, PreviewHasRoughness = 4, PreviewHasMetalness = 8,
@@ -82,6 +88,13 @@ struct PreviewGpuMesh
     static constexpr int MaxLayer = 3;
     std::vector<Range> Ranges;
     std::vector<PreviewGpuMaterial> Mats;
+    // The camo the model wears: one per material (null: that material wears none), the second UV set
+    // laying them; empty without one. CamoMoves: something of it moves with the renderer's time
+    std::vector<std::vector<std::shared_ptr<PreviewGpuCamo>>> Camos;
+    // and its stacked layers, one set a material (null: none)
+    std::vector<std::shared_ptr<PreviewGpuCamoStack>> CamoStacks;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> SecondUV;
+    bool CamoMoves = false;
 
     // Framing for an orbit camera, and the counts a viewer shows.
     DirectX::XMVECTOR Center{};
@@ -193,6 +206,9 @@ public:
     PreviewRenderer& operator=(const PreviewRenderer&) = delete;
     bool Ok() const;
     void SetLighting(const PreviewLighting& L);
+    // The time a mesh's camo is drawn at (PreviewGpuMesh::CamoMoves), in seconds. A still is made of
+    // frames of one time: moving on starts it again
+    void SetTime(float Seconds);
     // PreviewPost: ambient occlusion, anti-aliasing, still accumulation (PreviewQuality::Legacy() until set).
     // Invalidate: the mesh changed in a way the still cannot see (its vertex buffer rewritten in place).
     void SetQuality(const PreviewQuality& Q);
@@ -226,5 +242,7 @@ bool SavePreviewTargetPng(ID3D11Device* Dev, ID3D11DeviceContext* Ctx, const Pre
 // (hardware, else WARP so it runs headless). False if the model can't be loaded or the render fails.
 // Requires WraithX::InitializeAPI first (WIC, for the PNG encode). Turntable > 0: that many views around
 // the model, Size each, on one sheet. Quality: the settings' (LoadPreviewQuality) when null.
+// Times: the same view at each of these times (a camo's movement), on one sheet; not with Turntable.
 bool RenderModelGPU(const std::vector<std::string>& SemodelPaths, const std::string& OutPngPath, int Size = 512,
-                    const PreviewLighting& Lighting = {}, int Turntable = 0, const PreviewQuality* Quality = nullptr);
+                    const PreviewLighting& Lighting = {}, int Turntable = 0, const PreviewQuality* Quality = nullptr,
+                    const std::vector<float>& Times = {});

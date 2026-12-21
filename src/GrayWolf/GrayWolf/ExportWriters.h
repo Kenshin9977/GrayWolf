@@ -29,6 +29,7 @@ class CoDAnim_t;
 class CoDSound_t;
 class WraithModel;
 struct XModel_t;
+namespace Materials { class ICamo; }   // CamoDescription.h
 
 namespace ExportWriters
 {
@@ -358,6 +359,8 @@ namespace ExportWriters
         std::function<void(XMaterial_t& Material)> Fill;
         // each material's textures named below Relative's <material>/ folder (model_images=material)
         bool PerMaterial = false;
+        // the camo the models wear (LiveExport::ExportModel)
+        std::shared_ptr<const Materials::ICamo> Camo;
     };
     // The pointer of a texture known by name only: a material another zone defines named it, and
     // this zone holds no image for it (Take hands it on, the zone that defines it writes it).

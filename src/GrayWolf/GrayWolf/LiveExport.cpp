@@ -30,6 +30,7 @@
 #include "AppLog.h"
 #include "GLTFExport.h"
 #include "CastExport.h"
+#include "CamoDescription.h"
 #include "MaterialDescription.h"
 #include "MaterialGdt.h"
 #include "CastMaterials.h"
@@ -602,7 +603,8 @@ namespace
     // The LOD's materials as the game's adapter describes them: written as <model file>.materials.json
     // so a preview or another tool reads them without knowing the game (MaterialDescription.h), and
     // handed to the .cast writer as its material slots.
-    Materials::Sidecar DescribeMaterials(const XModelLod_t& Lod)
+    // Camo, CamoMaterials: the camo it wears and that camo's materials on it (Dress)
+    Materials::Sidecar DescribeMaterials(const XModelLod_t& Lod, const Materials::ICamo* Camo, const std::vector<XMaterial_t>& CamoMaterials)
     {
         const Materials::IAdapter& Adapter = Materials::AdapterFor(CoDAssets::Game != nullptr ? CoDAssets::Game->Engine() : "");
         Materials::Sidecar S;
@@ -610,33 +612,16 @@ namespace
         std::set<std::string> Seen;
         for (const auto& Mat : Lod.Materials)
         {
-            Materials::Source Src;
-            Src.Name = Strings::Replace(Mat.MaterialName, "@", "_");   // as the model file names it
+            Materials::Source Src = LiveExport::SourceOf(Mat);
             if (!Seen.insert(Src.Name).second) continue;
-            Src.Techset = Mat.TechsetName;
-            Src.Constants = Mat.Constants;
-            Src.Paints = Mat.Paints;
-            Src.SortKey = Mat.SortKey;
-            Src.MultipliesTarget = Mat.MultipliesTarget;
-            Src.AlphaTested = Mat.AlphaTested;
-            Src.AddsTarget = Mat.AddsTarget;
-            Src.BlendsTarget = Mat.BlendsTarget;
-            Src.LiesOnOthers = Mat.LiesOnOthers;
-            for (const auto& Image : Mat.Images)
-            {
-                Materials::Role Hint = Materials::Role::Unknown;
-                switch (Image.ImageUsage)
-                {
-                case ImageUsageType::DiffuseMap:  Hint = Materials::Role::Albedo; break;
-                case ImageUsageType::NormalMap:   Hint = Materials::Role::Normal; break;
-                case ImageUsageType::SpecularMap: Hint = Materials::Role::Specular; break;
-                case ImageUsageType::GlossMap:    Hint = Materials::Role::Gloss; break;
-                default: break;
-                }
-                Src.Images.push_back({ Image.ImageName, Hint, Image.SemanticHash });
-            }
             S.Materials.push_back(Adapter.Describe(Src));
             S.Sources.push_back(std::move(Src));
+        }
+        if (Camo != nullptr)
+        {
+            std::vector<Materials::Source> Worn;
+            for (const auto& Mat : CamoMaterials) Worn.push_back(LiveExport::SourceOf(Mat));
+            S.Camo = Camo->Describe(S.Sources, Worn);
         }
         return S;
     }
@@ -649,12 +634,12 @@ namespace
         bool Ok = false;
         const std::vector<CastMaterialSlots>* CastSlots() const { return Ok ? &Slots : nullptr; }
     };
-    DescribedLod DescribeLod(const XModelLod_t& Lod)
+    DescribedLod DescribeLod(const XModelLod_t& Lod, const Materials::ICamo* Camo = nullptr, const std::vector<XMaterial_t>& CamoMaterials = {})
     {
         DescribedLod D;
         try
         {
-            D.Sidecar = DescribeMaterials(Lod);
+            D.Sidecar = DescribeMaterials(Lod, Camo, CamoMaterials);
             D.Slots = Materials::CastSlots(D.Sidecar.Materials);
             D.Ok = true;
         }
@@ -892,8 +877,38 @@ namespace
                          const LiveExport::MaterialFiller* FillMaterials, bool MaterialFolders);
 }
 
+Materials::Source LiveExport::SourceOf(const XMaterial_t& Mat)
+{
+    Materials::Source Src;
+    Src.Name = Strings::Replace(Mat.MaterialName, "@", "_");   // as the model file names it
+    Src.Techset = Mat.TechsetName;
+    Src.Constants = Mat.Constants;
+    Src.Paints = Mat.Paints;
+    Src.SortKey = Mat.SortKey;
+    Src.MultipliesTarget = Mat.MultipliesTarget;
+    Src.AlphaTested = Mat.AlphaTested;
+    Src.AddsTarget = Mat.AddsTarget;
+    Src.BlendsTarget = Mat.BlendsTarget;
+    Src.LiesOnOthers = Mat.LiesOnOthers;
+    Src.TakesCamo = Mat.TakesCamo;
+    for (const auto& Image : Mat.Images)
+    {
+        Materials::Role Hint = Materials::Role::Unknown;
+        switch (Image.ImageUsage)
+        {
+        case ImageUsageType::DiffuseMap:  Hint = Materials::Role::Albedo; break;
+        case ImageUsageType::NormalMap:   Hint = Materials::Role::Normal; break;
+        case ImageUsageType::SpecularMap: Hint = Materials::Role::Specular; break;
+        case ImageUsageType::GlossMap:    Hint = Materials::Role::Gloss; break;
+        default: break;
+        }
+        Src.Images.push_back({ Image.ImageName, Hint, Image.SemanticHash });
+    }
+    return Src;
+}
+
 ExportGameResult LiveExport::ExportModel(const CoDModel_t* Model, const std::string& ExportPath, const std::string& ImagesPath, const std::string& ImageRelativePath, const std::string& ImageExtension,
-                                             const ImageTaker* TakeImages, const MaterialFiller* FillMaterials, bool MaterialFolders)
+                                             const ImageTaker* TakeImages, const MaterialFiller* FillMaterials, bool MaterialFolders, const Materials::ICamo* Camo)
 {
     auto& Times = ExportWriters::Times();
     auto Mark = std::chrono::steady_clock::now();
@@ -905,6 +920,21 @@ ExportGameResult LiveExport::ExportModel(const CoDModel_t* Model, const std::str
     std::unique_ptr<XModel_t> GenericModel = ReadModel(Model);
     Lap(Times.ModelReadUs);
     if (GenericModel != nullptr) PrepareTextures(*GenericModel, ExportPath, ImagesPath, ImageRelativePath, ImageExtension, TakeImages, FillMaterials, MaterialFolders);
+    // the camo's materials on the largest LOD's, their textures written as the model's own
+    const int32_t Dressed = Camo != nullptr && GenericModel != nullptr ? CoDXModelTranslator::CalculateBiggestLodIndex(GenericModel) : -1;
+    std::vector<XMaterial_t> CamoMaterials;
+    if (Dressed >= 0)
+    {
+        std::vector<std::string> Bases;
+        for (const auto& Mat : GenericModel->ModelLods[(size_t)Dressed].Materials)
+            if (std::string Base = SourceOf(Mat).Name; std::find(Bases.begin(), Bases.end(), Base) == Bases.end()) Bases.push_back(std::move(Base));
+        XModel_t Worn(1);
+        Worn.ModelLods.emplace_back((uint16_t)0);
+        Worn.ModelLods[0].Materials = Camo->MaterialsFor(Bases);
+        PrepareTextures(Worn, ExportPath, ImagesPath, ImageRelativePath, ImageExtension, TakeImages, FillMaterials, MaterialFolders);
+        CamoMaterials = std::move(Worn.ModelLods[0].Materials);
+        GenericModel->ModelLods[(size_t)Dressed].SecondUVs = !CamoMaterials.empty();
+    }
     Lap(Times.ModelTexturesUs);
     // the translation and the files' hand-over (to the pool, or written here without one)
     const struct Translated
@@ -924,7 +954,7 @@ ExportGameResult LiveExport::ExportModel(const CoDModel_t* Model, const std::str
 
             for (uint32_t i = 0; i < LodCount; i++)
             {
-                DescribedLod Described = DescribeLod(GenericModel->ModelLods[i]);
+                DescribedLod Described = (int32_t)i == Dressed ? DescribeLod(GenericModel->ModelLods[i], Camo, CamoMaterials) : DescribeLod(GenericModel->ModelLods[i]);
                 if (ShouldExportModel((std::filesystem::path(ExportPath) / (Model->AssetName + std::format("_LOD{}", i))).string(),
                                       Described.Ok ? &Described.Sidecar : nullptr))
                 {
@@ -946,7 +976,7 @@ ExportGameResult LiveExport::ExportModel(const CoDModel_t* Model, const std::str
                     LodIndexSuffix = std::format("_LOD{}", BiggestLodIndex);
                 }
 
-                DescribedLod Described = DescribeLod(GenericModel->ModelLods[BiggestLodIndex]);
+                DescribedLod Described = DescribeLod(GenericModel->ModelLods[BiggestLodIndex], Camo, CamoMaterials);
                 if (ShouldExportModel((std::filesystem::path(ExportPath) / (Model->AssetName + LodIndexSuffix)).string(),
                                       Described.Ok ? &Described.Sidecar : nullptr))
                 {

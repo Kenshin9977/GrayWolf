@@ -58,6 +58,7 @@ namespace Theme
         inline constexpr const char* Anim         = "\xEE\x9C\x94";   // U+E714
         inline constexpr const char* Map          = "\xEE\x9C\x87";   // U+E707
         inline constexpr const char* Fx           = "\xEE\xA5\x85";   // U+E945
+        inline constexpr const char* Video        = "\xEE\xA2\xB2";   // U+E8B2
         inline constexpr const char* Game         = "\xEE\x9F\xBC";   // U+E7FC
         inline constexpr const char* Copy         = "\xEE\xA3\x88";   // U+E8C8
         inline constexpr const char* Library      = "\xEE\xA3\xB1";   // U+E8F1

@@ -36,7 +36,7 @@ namespace DiskGame
 {
     // The asset kinds, one row each in Kinds below. A new kind is a row there (and here) plus its
     // exporter in the readers that support it: --type, the report and the GUI read the table.
-    enum class Kind { Model, Anim, Image, Sound, Rawfile, Data, Localize, Map, Script, Gdt, Fx, MaterialLinks, SoundLinks, AssetRefs, Techsets, ScriptBundles, Weapons, WeaponStats, MapInfo, Scriptables, MapEnts, AiTypes, Material, Perks, Camo };
+    enum class Kind { Model, Anim, Image, Sound, Rawfile, Data, Localize, Map, Script, Gdt, Fx, MaterialLinks, SoundLinks, AssetRefs, Techsets, ScriptBundles, Weapons, WeaponStats, MapInfo, Scriptables, MapEnts, AiTypes, Material, Perks, Camo, Video };
 
     struct KindInfo
     {
@@ -115,6 +115,10 @@ namespace DiskGame
         // (ZonekitZone::ExportsCamos, Bo4Camos, ColdWarZone::ExportCamos); by name only. The install
         // index keeps them beside its file with their display names (a side kind, ZoneIndex)
         { Kind::Camo, "camo", "camos", "Camos (JSON + images)", false },
+        // the films the fast files name and the packages hold in pieces (Modern Warfare II and III, Black
+        // Ops 6 and 7, Modern Warfare 4: ZonekitZone::ExportsMovies), each joined back into its Bink 2
+        // file, with video_mp4 also an MP4; by name only (tens of GB). A side kind of the install index
+        { Kind::Video, "video", "videos", "Videos (Bink 2)", false },
     };
     constexpr bool KindsInOrder()
     {
@@ -180,7 +184,13 @@ namespace DiskGame
     // - a sound: Bytes its data as stored (SoundHeader::Stored), A its frames, B its rate, C its
     //   channels | its SoundHeader::Form << 8 | KeptUnderWav << 12 | its bits << 16
     // - a model: A its vertices, B its triangles; an anim: A its frames, B its bones
+    // - a video (a film of the packages): Bytes the file's size, A where it is (FilmPlace, its low byte)
+    //   with FilmHdr / FilmSdrTwin above it (PlaceOf takes the place alone)
     using Weight = wolff::AssetWeight;
+    enum class FilmPlace : uint32_t { Unknown = 0, OnDisk = 1, OnCdn = 2, Elsewhere = 3 };
+    // the film is HDR (Modern Warfare 4's Bink 2 header flag 0x4); its other encoding is the same film in SDR
+    constexpr uint32_t FilmHdr = 1u << 8, FilmSdrTwin = 1u << 9;
+    inline FilmPlace PlaceOf(uint32_t A) { return (FilmPlace)(A & 0xff); }
 
     // A choice a game takes, shown in the GUI only while one of its kinds is ticked; the CLI maps
     // its own flag onto the same key. Of() is the value a run asked for, or the default.
@@ -213,6 +223,9 @@ namespace DiskGame
         // set on what the install index opens a zone with: only its Defines, Parts and Footprint are
         // asked, so a game may leave out what only an export reads (Black Ops 7: the zones beside a map)
         bool Indexing = false;
+        // the install index's side file caught up behind the GUI (ZoneIndex::Kept's upgrade): its
+        // workers at background priority (CPU and disk), the machine and the GUI first
+        bool IndexInBackground = false;
         // set by a run whose kinds read each zone alone (material links): a game may then leave out
         // the zones it loads beside a map
         bool ZoneAlone = false;
@@ -271,6 +284,11 @@ namespace DiskGame
     // map_navmesh: also the map's AI navigation mesh as JSON (MapNavmeshWriter.h): <map>_navmesh.json,
     // its faces, edges, adjacency and per-face data, when the game's reader keeps its navigation assets
     extern const Setting MapNavmesh;
+    // video_mp4: also each film as an MP4 (H.264, AAC) beside its Bink file
+    extern const Setting VideoMp4;
+    // video_hdr (a game whose films may be HDR: its Settings()): sdr (the film's SDR encoding when it has
+    // one, else the HDR one mapped to SDR in the MP4) or hdr (the HDR encoding, its MP4 HDR10)
+    extern const Setting VideoHdr;
     // map_lighting: the level's baked lighting (MapScene::Lighting, the games that read it: Black
     // Ops III's probe volumes) baked into the .glb: each world vertex's light (_BAKED_LIGHT), each
     // placed model's ambient cube (extras.baked_light_cube); raw also writes the game's volumes.
@@ -465,6 +483,19 @@ namespace DiskGame
         // Only these assets when set, whatever NameFilter says: the dependencies a run pulls from
         // the zone that defines them, or the assets a user picked.
         std::shared_ptr<const Selection> Only;
+        // The camo the run's models wear, by its asset's name or its display name: what a camo's preview
+        // exports. "" none. Read by the zones that know camos (ZonekitZone::CamoNamed). "list": none, the
+        // camos each model can wear written beside it (camos.txt). "none": none, but the pieces of a model only
+        // some camos show said beside it, for a preview to leave out (ZonekitZone::Undressed)
+        std::string Camo;
+        // Set: the run's first zone, read whole and kept from one run to the next (a weapon's camos
+        // previewed one after the other): taken from it, or opened and left in it, parked
+        struct HeldZone
+        {
+            std::string Path;
+            std::unique_ptr<IDiskZone> Zone;
+        };
+        std::shared_ptr<HeldZone> Held;
         // --limit: at most this many assets of each kind, the first ones Wants accepts in the run
         // (all its zones); 0 for all. Not applied to Only (the dependencies those assets pull).
         size_t Limit = 0;
@@ -512,7 +543,7 @@ namespace DiskGame
         // install index says define them read them (IDiskZone::MaterialImages), into Out by name:
         // Export's own, the asking zone parked meanwhile; unset, none is looked up.
         std::function<void(IDiskZone& Asking, const std::set<std::string>& Names, MaterialBook& Out)> MaterialsElsewhere;
-        // Set: a JSON tree kind (script bundles, AI types: ZonekitZone::ExportsBundleTrees) hands
+        // Set: a JSON tree kind (script bundles, AI types: ZonekitZone::ExportsBundleTrees; the camos) hands
         // each asset's tree here, (file stem, tree), and writes nothing: a game's anim owners read
         // the trees of a zone it holds open
         std::function<void(const std::string& Stem, nlohmann::ordered_json& Tree)> OnTree;
@@ -634,6 +665,10 @@ namespace DiskGame
             bool English = false;
         };
         virtual void Labels(std::vector<LabelAsk>&) const {}
+        // The models it holds that the install index lists without their being defined there (kept
+        // beside it, ZoneIndex::ListedIn): a weapon part's transient zone (Modern Warfare II's and III's
+        // mp_av_<part>_tr), which shows its models and exports them; a reference is never pulled from it
+        virtual void Listed(std::vector<AssetId>&) const {}
         // Whether what the install index asked of it (its sounds' dry run) waited on a table the
         // build is still gathering from the zones it opens (IDiskGame::IndexRides): the zone is read
         // again once every zone is read
@@ -654,6 +689,17 @@ namespace DiskGame
         virtual uint64_t Footprint() const { return 0; }
         // How long opening it took, step by step ("load", "walk"...), in seconds: the run log's.
         virtual void OpenTimes(std::vector<std::pair<std::string, double>>&) const {}
+        // The camos the model of that name can wear, for a preview to offer (Context::Camo takes a
+        // Name): Moves when something of it moves on this model. Asked of a zone in use, read whole.
+        struct CamoChoice
+        {
+            std::string Name, Display;
+            bool Moves = false;
+            bool Own = false;   // of the model's weapon alone
+            // the order they are offered in: the weapon's own, then those with a display name, by it
+            static bool Before(const CamoChoice& A, const CamoChoice& B);
+        };
+        virtual std::vector<CamoChoice> CamosOf(const std::string& Model) { (void)Model; return {}; }
         // Set aside, read but not in use, for a later round of dependencies to ask again without
         // reading it anew; Resume before its next Export. False when the reader cannot (the zone is
         // then closed). Only one zone is in use at a time.
@@ -792,6 +838,23 @@ namespace DiskGame
         // made before the kind (or before its version) reads those zones alone again, rather than
         // being made again whole. All of them by default; a game names the few that hold it.
         virtual bool IndexRereads(Kind K, const std::string& Zone) const { return true; }
+        // The version of what the index keeps beside it of such a kind: another one has them read again
+        // (camos 2: the labels of the language zones in a folder below the game's, a Steam MW2019's;
+        // films 2: each film's size and place in its package)
+        virtual int SideVersion(Kind K) const { (void)K; return 2; }
+        // The zones whose models the index lists beside it (IDiskZone::Listed), and the version of
+        // that list: another one has them read again; 0, none (no zone lists any)
+        virtual bool IndexLists(const std::string& Zone) const { (void)Zone; return false; }
+        virtual int ListedVersion() const { return 0; }
+        // A zone's own asset list (its head, the decompressed zone not walked), counted by the kinds an
+        // upgrade of the side file reads zones again for (the side kinds; Kind::Model: IndexLists' models):
+        // an upgrade skips a zone where every kind it would read the zone for counts 0. False when the
+        // game reads no head or it does not parse (the zone is walked). Called on the index's workers.
+        virtual bool HeadCounts(const std::string& Path, std::map<Kind, size_t>& Out) const
+        {
+            (void)Path, (void)Out;
+            return false;
+        }
         // What an install index build gathers from the zones it opens besides their entries, so that
         // no reader opens them all again for it (Black Ops III's sound name tables): told each zone
         // the build has open (Opened, on its workers), then that every zone is read (Finished), before
@@ -825,6 +888,9 @@ namespace DiskGame
 
         // Whether its readers honour Context::NameFilter; false for one that writes a kind whole.
         virtual bool FiltersByName() const { return true; }
+        // Whether a model of that name may wear a camo, told without reading a zone: one whose camos a
+        // preview offers (IDiskZone::CamosOf, the zone read then)
+        virtual bool MayWearCamo(const std::string& Model) const { (void)Model; return false; }
 
         // The image format when --image-format is not given (nullptr: the saved setting).
         virtual const char* DefaultImageFormat() const { return nullptr; }
@@ -1045,9 +1111,12 @@ namespace DiskGame
         // The index kept for this install whatever the reader's key (counts to show, possibly
         // from older tables), nullptr when none was built for its current zone list. Upgrade: one
         // kept before a side kind (the camos) gets it, the zones holding it read again (a caller
-        // that may take that time: a command's, a worker's; not an export's zone)
+        // that may take that time: a command's, a worker's; not an export's zone), stepped by Step and
+        // stopped by Cancel when given (else the run's Reporter's)
         static std::unique_ptr<ZoneIndex> Kept(const IDiskGame& Game, const ExportOptions& Options,
-                                               const std::string& Install, bool Upgrade = false);
+                                               const std::string& Install, bool Upgrade = false,
+                                               const std::function<void(size_t Done, size_t Count)>& Step = nullptr,
+                                               const std::atomic<bool>* Cancel = nullptr);
         // For, the reader's key taken from the first zone that opens (as Export does): the install
         // indexed (the Load Game panel's count, disk-index), one kept before weights built again
         static std::unique_ptr<ZoneIndex> Build(const IDiskGame& Game, const ExportOptions& Options,
@@ -1079,6 +1148,10 @@ namespace DiskGame
         const std::vector<Weight>& Weights(size_t Zone) const;
         // the zones that define A, in ListZones order
         std::vector<size_t> DefinedIn(const AssetId& A) const;
+        // the zones that list A without defining it (IDiskZone::Listed: never a dependency's); HeldIn:
+        // DefinedIn, else those (where a picked or previewed asset is exported from)
+        std::vector<size_t> ListedIn(const AssetId& A) const;
+        std::vector<size_t> HeldIn(const AssetId& A) const;
         // the zones holding the part (IDiskZone::Parts), in ListZones order
         std::vector<size_t> PartIn(const std::string& Type, uint64_t Hash) const;
         // an asset's text for Role as the install's language says it (IDiskZone::Labels), "" for none;
@@ -1109,6 +1182,9 @@ namespace DiskGame
         std::vector<std::string> Renamed;
         double Seconds = 0;                // how long building or reading it took
         size_t Entries = 0;
+        // whether what is kept beside it (the camos, films, listed models, labels) was read, made for
+        // this file and the side kinds' versions; false: Kept's upgrade has to catch up
+        bool SideKept() const { return SideRead; }
 
     private:
         // Wolff's index (wolff/InstallIndex.h), its types the kinds' names in Kinds' order (a type's
@@ -1121,11 +1197,13 @@ namespace DiskGame
         mutable std::vector<std::vector<AssetId>> Assets;   // each zone's, read from Ix when asked
         mutable std::vector<std::vector<Weight>> AssetWeights;   // beside Assets, read with them
         // what is kept beside File (<File>.side, DiskGame.Index.cpp): the side kinds' assets (the
-        // camos), each zone's and where each is, and the labels (IDiskZone::Labels): kind,
+        // camos) and the listed ones (IDiskZone::Listed), each zone's and where each is, and the labels (IDiskZone::Labels): kind,
         // lower-case name -> role -> text
         std::vector<std::vector<AssetId>> SideAssets;
+        std::vector<std::vector<Weight>> SideWeights;   // beside SideAssets (a film's size and place)
         std::map<std::pair<Kind, std::string>, std::vector<size_t>> SideWhere;
         std::map<std::pair<Kind, std::string>, std::map<std::string, std::string>> Labels;
+        bool SideRead = false;
         std::shared_ptr<std::mutex> Lock = std::make_shared<std::mutex>();   // Defined's reads of Ix
         const IDiskGame* Owner = nullptr;   // its IndexAliases, for DefinedIn
         mutable std::shared_ptr<std::once_flag> CdnOnce = std::make_shared<std::once_flag>();

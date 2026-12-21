@@ -74,7 +74,15 @@ namespace
         // 0x68, 0x74, 0x8c (November 0x68, 0x70, 0x88: the same values in ingame_mp's characters)
         S.CharacterStrings = { 0x68, 0x74, 0x8c };
         // camo (0x510 since the update): image slots 8 to 0x128, its materialanimation 0x138
-        S.CamoImagesTo = 0x130, S.CamoAssets = { { "materialanimation", 0x138 } };
+        S.CamoImagesTo = 0x130, S.CamoAssets = { { "materialanimation", 0x138 } }, S.CamoLayers = &IwCamoLayers::ModernWarfare4;
+        S.CamoSlots.FlagsMoved = true;
+        // movie (0xe0): its name at 8, its two encodings inline at 0x10 and 0x40 {u32 width 8, height 0xc, the
+        // file's u64 size 0x10, f32 seconds 0x18, its stream's pointer 0x20}, the stream (0x10) as Black Ops 7's
+        // without the size; the second the smaller
+        S.Movies = { "movie", { { 0x30, 0, 8, 0xc, 0x20 }, { 0x60, 0, 8, 0xc, 0x50 } }, 8, 8 };
+        // 79 of its films are HDR (Bink 2 header flag 0x4), 4 of them with an SDR 1080p encoding beside
+        // the HDR 4K one (graywolf-tools docs/films/playback.md)
+        S.Movies.MayBeHdr = true;
         S.Terrain = &IwTerrain::ModernWarfare4;
         // col_map (0x2220, 0x2122860): its shape list's size u32 0xe8 (Black Ops 7: 0xd8)
         S.ClipShapeListSize = 0xe8;
@@ -114,7 +122,8 @@ namespace
             {
                 const BO7Family::Spec Base;
                 S.Material = Base.Material, S.CharacterStrings = Base.CharacterStrings;
-                S.CamoImagesTo = Base.CamoImagesTo, S.CamoAssets = Base.CamoAssets;
+                // (its camo's layers not held against its zones: none written)
+                S.CamoImagesTo = Base.CamoImagesTo, S.CamoAssets = Base.CamoAssets, S.CamoLayers = nullptr;
                 S.VfxLayout = &MW4::CampaignVfxLayout;
             }
             // techsets: not compared against the campaign's tables yet
@@ -152,6 +161,14 @@ namespace
     {
     public:
         explicit ModernWarfare4Game(const BO7Family::Spec& S = ModernWarfare4()) : Game(S) {}
+        // char_heads, and video_hdr (its HDR films)
+        const std::vector<DiskGame::Setting>& Settings() const override
+        {
+            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::VideoHdr };
+            return Own;
+        }
+        // video:3, the films' HDR and SDR-twin bits in their weight (read again from an index of video:2)
+        int SideVersion(DiskGame::Kind K) const override { return K == DiskGame::Kind::Video ? 3 : Game::SideVersion(K); }
         // its maps by the presence strings (code_post_gfx's map table names mp_rex_nautical
         // PRESENCE/MP_REX_NAUTICAL, "Nautical"), in English (eng_code_post_gfx), a key as the zones
         // name it hashed (localize_<FNV-1a 64 of the key>, Black Ops 7's asset hash); a level the strings

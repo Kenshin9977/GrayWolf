@@ -20,6 +20,10 @@ GAMES = {"cod1": "IW CoD", "cod2": "IW2 CoD2", "cod4": "IW3 CoD4", "waw": "T4 Wa
 # a campaign read under its own id
 SAME = {"bo6sp": "bo6", "mw4sp": "mw4", "mwii_sp": "mwii", "mwiii_sp": "mwiii"}
 
+# a game that carries over another's weapons (Modern Warfare III all of II's, its M4 in its mp_av_ zones),
+# the names it does not have itself, with their code names no weapon of its own holds
+CARRIED = {"mwiii": "mwii"}
+
 # words that say an asset is a weapon's: what a weak code name needs beside it
 CONTEXT = ("vm wm va npc wpn wpns weapon weapons weap wep viewmodel viewmodels worldmodel attach attachment attachments "
            "reticle weaponicon").split()
@@ -150,6 +154,27 @@ def gh(path, raw=False):
     return subprocess.run(cmd, check=True, capture_output=True).stdout.decode("utf-8")
 
 
+def carry(games):
+    for game, From in CARRIED.items():
+        if game not in games or From not in games:
+            continue
+        own = {w["name"] for w in games[game]}
+        taken = {c for w in games[game] for c in w.get("codes", []) + w.get("weak", [])}
+        for w in games[From]:
+            if w["name"] in own:
+                continue
+            entry = {k: [c for c in w.get(k, []) if c not in taken] for k in ("codes", "weak")}
+            if entry["codes"] or entry["weak"]:
+                games[game].append({"name": w["name"], **{k: v for k, v in entry.items() if v}})
+
+
+def write(out, head, games):
+    lines = [f" {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}," for k, v in head.items()]
+    body = ",\n".join(f"  {json.dumps(g)}: [\n" + ",\n".join("   " + json.dumps(w, ensure_ascii=False) for w in ws) + "\n  ]" for g, ws in games.items())
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write("{\n" + "\n".join(lines) + '\n "games": {\n' + body + "\n }\n}\n")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -174,10 +199,8 @@ def main():
     head = {"about": "Call of Duty weapons: in-game names and the code names their assets hold. Written by tools/weapon-names/weapon_names.py: change it there.",
             "credits": "SadSlothXL's COD-Weapon-codenames, with the author's agreement, and the sources it credits; corrections and aliases by GrayWolf.",
             "source": f"https://github.com/{REPO}", "commit": commit, "context": CONTEXT, "same": SAME}
-    lines = [f" {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}," for k, v in head.items()]
-    body = ",\n".join(f"  {json.dumps(g)}: [\n" + ",\n".join("   " + json.dumps(w, ensure_ascii=False) for w in ws) + "\n  ]" for g, ws in games.items())
-    with open(a.out, "w", encoding="utf-8", newline="\n") as f:
-        f.write("{\n" + "\n".join(lines) + '\n "games": {\n' + body + "\n }\n}\n")
+    carry(games)
+    write(a.out, head, games)
     print(f"{a.out}: {sum(map(len, games.values()))} weapons, {len(games)} games, commit {commit}")
 
 

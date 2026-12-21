@@ -6,6 +6,7 @@
 #include "GameModernWarfare6Structures.h"
 
 #include "CoDAssets.h"
+#include "Games/MWIII/MWIIICamo.h"
 #include "Games/MWIII/MWIIIReaders.h"
 #include "ModernIwReaders.h"
 #include "NameDbUpdater.h"
@@ -99,6 +100,8 @@ const XMaterial_t GameModernWarfare6::ReadXMaterial(uint64_t MaterialPointer)
         const uint8_t Row = (uint8_t)(Slot >> 8);
         if (Row < MaterialData.ConstantCount) Rows.emplace_back((uint32_t)(Slot & 0xff), CoDAssets::GameInstance->Read<uint32_t>(MaterialData.ConstantsPtr + (uint64_t)Row * 16));
     }
+    for (const auto& [Semantic, Word] : Rows)
+        if (Semantic == MWIIICamo::ModernWarfareIII.Semantic) Result.TakesCamo = MWIIICamo::ModernWarfareIII.Takes(Word);
     MWIIIFamily::AddPaints(Result, MaterialData.Hash, Rows, { .Curve = 0x4000000, .Overlay = 0x10000000 });
     for (uint32_t m = 0; m < MaterialData.ImageCount; m++)
     {
@@ -115,7 +118,7 @@ const XMaterial_t GameModernWarfare6::ReadXMaterial(uint64_t MaterialPointer)
 
 std::unique_ptr<XImageDDS> GameModernWarfare6::LoadXImage(const XImage_t& Image)
 {
-    return ModernIwReaders::LoadMipImage<MW6GfxImage, MWIIIFamily::GfxMipArray<32>>(Image, MWIIIFamily::DxgiFormats);
+    return ModernIwReaders::LoadMipImage<MW6GfxImage, MWIIIFamily::GfxMipArray<32>>(Image, MWIIIFamily::DxgiFormats, MWIIIFamily::ArraysAsSheets());
 }
 
 void GameModernWarfare6::LoadXModel(const std::unique_ptr<XModel_t>& Model, const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel)

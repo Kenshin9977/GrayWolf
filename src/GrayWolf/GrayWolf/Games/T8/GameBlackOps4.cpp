@@ -822,6 +822,14 @@ void GameBlackOps4::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_pt
         MeshDecode::DecodeVertices(MeshData.View(), Streams, MeshDecode::RegionEncoding, Weighted ? Weights.data() : nullptr, Mesh);
         for (uint32_t i = 0; HasShapes && i < VertexCount && VertexPtr + i < MeshInfo.VertexCount; i++)
             Mesh.Verticies[i].BlendShapeDeltas = Vertices[VertexPtr + i];
+        // a camo's UVs, when asked: the extended records' last 8 bytes start with them
+        if (ModelLOD.SecondUVs && Regions.RecordSize == 24)
+            for (uint32_t i = 0; i < VertexCount; i++)
+            {
+                uint16_t Uv[2];
+                std::memcpy(Uv, MeshData.Data.get() + Regions.Records + (uint64_t)(VertexPtr + i) * 24 + 16, 4);
+                Mesh.Verticies[i].AddUVLayer(HalfFloats::ToFloat(Uv[0]), HalfFloats::ToFloat(Uv[1]));
+            }
 
         for (size_t F = 0; F + 2 < Corners.size(); F += 3)
             Mesh.AddFace(Corners[F] - First, Corners[F + 1] - First, Corners[F + 2] - First);

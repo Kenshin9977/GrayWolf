@@ -13,6 +13,7 @@
 #include "ICoDGame.h"
 #include "MapCollision.h"
 #include "MapScene.h"
+#include "MovieLayout.h"
 #include "ScriptExport.h"
 #include "SoundAliasCsv.h"
 #include "VirtualGameSession.h"
@@ -229,6 +230,13 @@ protected:
     // Whether a texture slot's address is an image of a zone served beside this one (its pixels
     // then pulled by name from the zone that defines it, as any texture this zone lacks)
     virtual bool ImageBeside(uint64_t Address) const { return false; }
+    // The camo of that name (its asset's or its display name) as the zone's models may wear it; null:
+    // none of it here (CamoDescription.h)
+    virtual std::shared_ptr<const Materials::ICamo> CamoNamed(const std::string& Name) { (void)Name; return nullptr; }
+    // what its models wear without a camo: their pieces that only some camos show (CamoSet::PieceBones); null: none
+    virtual std::shared_ptr<const Materials::ICamo> Undressed() { return nullptr; }
+    // a model of the zone: its largest LOD's materials, as an adapter describes them
+    std::vector<Materials::Source> MaterialsOf(const std::string& Model);
     // localized strings: the zone-level type, and an entry's key and text (value at +0, name at
     // +8 by default); an empty key is a reference, defined in another zone
     virtual const char* LocalizeType() const { return "localize"; }
@@ -539,6 +547,11 @@ protected:
         std::function<void(int64_t Camo, nlohmann::ordered_json& Out)> Extra;
     };
     void ExportsCamos(CamoLayout L);
+    // The video kind (ZonekitZone.Movies.cpp), for Modern Warfare II, III and 4, Black Ops 6 and 7: each
+    // movie asset's film, named by AssetName(Kind::Video), its pieces read from the packages one at a time,
+    // written as videos/<name>.bk2 (.bik) and with video_mp4 an .mp4. One whose pieces only the CDN holds is
+    // told absent, never downloaded. The install index lists the zone's films
+    void ExportsMovies(MovieLayout L);
 
     // The rawfile kind (ZonekitZone.Data.cpp), for a game whose zones hold rawfiles or Lua files
     // (Exports(Kind::Rawfile, ...)): each top-level asset of a type of Readers, its name first
@@ -854,6 +867,12 @@ private:
     std::map<std::string, std::vector<int64_t>> WholeRanked;   // a partial open's: Ranked's instances
     const char* MaterialType = nullptr;   // ExportsMaterials' type: Defines lists those materials
     const char* CamoType = nullptr;       // ExportsCamos' type: Defines lists those camos
+    const char* MovieType = nullptr;      // ExportsMovies' type: Defines lists those films
+    std::optional<MovieLayout> Movie;      // ExportsMovies' layout: Weighs tells each film's size and place
+    // a movie asset's encodings, the largest first, each with where its pieces are; Why when one does not read
+    std::vector<MovieFilm> MovieFilms(int64_t Pos, std::string& Why) const;
+    // what the install index keeps of a film: its size and place (DiskGame::FilmPlace)
+    void WeighMovie(int64_t Pos, DiskGame::Weight& W) const;
     std::function<XMaterial_t(uint64_t Address)> MaterialOf;   // ReadsMaterials'
     // the model kind's: the images of the material headers this zone names (MaterialImages, its
     // own or Context::MaterialsElsewhere's), for ModelTextures::Fill; empty when none is
