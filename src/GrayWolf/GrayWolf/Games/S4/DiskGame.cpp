@@ -274,6 +274,7 @@ namespace
             for (auto& S : Slots)
                 if (std::string Text; CipherDecrypt(S, Text)) S = std::move(Text);
                 else S.clear(), Counter("strings_not_decrypted")++;
+            LinkDriftedSlots();
         }
         // localize (0x10): the key at 0, the text at 8, encrypted with the same cipher
         void LocalizeEntry(int64_t Pos, std::string& Key, std::string& Text) const override
@@ -333,6 +334,17 @@ namespace
         // <level>_<part>_tr.ff, those of a level whose name goes on from this one's left out
         // (sp_rus_summer_post's for sp_rus_summer): beside the .ff, else pulled from the storage
         std::vector<std::string> LevelTransients() const;
+
+        // The walk's resident block can fall behind the game's: in sp_rus_summer by 0x3980 bytes,
+        // somewhere between its ai anim sets and its sound banks (no reference lands between), so
+        // that 29 014 of the 29 073 asset references naming a resident slot (insert_ptr's -3: a
+        // material's techset, which the first material using it streams) name one 0x3980 past a
+        // slot the walk reserved, and resolve to nothing or to what the walk placed there; so do
+        // the materials' references to the image slots and constants an earlier material streamed.
+        // The zone's own references measure that distance (one putting three in four of them on a
+        // slot, 64 at least); each slot reference is linked to its slot's data when it is of the
+        // type its field's other slots give, and each material's reference to the read that far back
+        void LinkDriftedSlots();
 
     private:
         // The largest level below Below the install holds, or the game's CDN when cdn_images allows it
@@ -755,6 +767,166 @@ namespace
         LodLayout L;
         L.LodModelSurfs = offsetof(S4XModelLod, MeshPtr), L.LodSurfs = offsetof(S4XModelLod, SurfsPtr), L.ModelSurfsSurfs = offsetof(S4XModelMesh, SurfsPtr);
         Counter("model_lods_beside") += LinkLods(L, MeshZones, Lods);
+    }
+
+    void GameZone::LinkDriftedSlots()
+    {
+        const auto& W = Walk();
+        const auto& Rs = Rules();
+        if (W.Slots.empty() || !Rs.Block32) return;
+        std::unordered_map<int64_t, int64_t> Slot(W.Slots.begin(), W.Slots.end());
+        std::vector<int64_t> Offsets;
+        Offsets.reserve(W.Slots.size());
+        for (const auto& [Off, Data] : W.Slots) Offsets.push_back(Off);
+        std::sort(Offsets.begin(), Offsets.end());
+        // the references the walk left unresolved, or linked to no asset's start
+        std::unordered_set<int64_t> Starts;
+        Starts.reserve(W.Instances.size());
+        for (const auto& I : W.Instances) Starts.insert(I.Pos);
+        std::vector<std::pair<int64_t, int64_t>> Refs;   // field, offset named
+        std::vector<std::tuple<int64_t, int64_t, int64_t>> Linked0;   // field, offset named, the asset the walk linked
+        for (size_t K = 0; K < W.BackRefs.size() && K < W.BackRefIsAsset.size(); K++)
+        {
+            const auto& [Field, V] = W.BackRefs[K];
+            int Block = 0;
+            int64_t Off = 0;
+            if (!W.BackRefIsAsset[K] || Rs.AssetRelative(V) || !Rs.DecodeRef(V, Block, Off) || Block != Rs.ResidentBlock || Slot.count(Off)) continue;
+            if (const uint64_t Now = PointerAt(Field); Now != V)
+                if (const int64_t To = this->Off(Now); To >= 0 && Starts.count(To))
+                {
+                    Linked0.emplace_back(Field, Off, To);
+                    continue;
+                }
+            Refs.emplace_back(Field, Off);
+        }
+        if (Refs.empty()) return;
+        // the distances to the slots below each reference (a sample of them)
+        std::unordered_map<int64_t, size_t> Votes;
+        const size_t Step = std::max<size_t>(1, Refs.size() / 4096);
+        for (size_t K = 0; K < Refs.size(); K += Step)
+        {
+            const int64_t X = Refs[K].second;
+            for (auto It = std::lower_bound(Offsets.begin(), Offsets.end(), X); It != Offsets.begin();)
+            {
+                --It;
+                if (X - *It > 0x40000) break;
+                Votes[X - *It]++;
+            }
+        }
+        // the most voted distances, by the references each puts on a slot
+        std::vector<std::pair<size_t, int64_t>> Ranked;
+        for (const auto& [D, N] : Votes) Ranked.emplace_back(N, D);
+        std::sort(Ranked.rbegin(), Ranked.rend());
+        Ranked.resize(std::min<size_t>(Ranked.size(), 8));
+        int64_t Best = 0;
+        size_t Hits = 0;
+        for (const auto& [N, D] : Ranked)
+        {
+            size_t H = 0;
+            for (const auto& [Field, X] : Refs) H += Slot.count(X - D);
+            if (H > Hits) Hits = H, Best = D;
+        }
+        // (the next best names the slot before, slots being evenly spaced: sp_rus_summer's 15 446 against 28 464)
+        if (Hits < 64 || 4 * Hits < 3 * Refs.size()) return;
+        // each link checked by type: a field (its asset's type and offset) names one type of data
+        // through its slots, the one most of its links reach
+        std::unordered_map<int64_t, uint16_t> TypeAt;
+        TypeAt.reserve(W.Instances.size());
+        for (const auto& I : W.Instances) TypeAt.try_emplace(I.Pos, I.Owner);
+        std::vector<size_t> ByPos(W.Instances.size());
+        for (size_t K = 0; K < ByPos.size(); K++) ByPos[K] = K;
+        std::sort(ByPos.begin(), ByPos.end(), [&](size_t A, size_t B) { return W.Instances[A].Pos < W.Instances[B].Pos; });
+        const auto Kind = [&](int64_t Field) -> std::pair<uint16_t, int64_t> {
+            auto It = std::upper_bound(ByPos.begin(), ByPos.end(), Field, [&](int64_t F, size_t K) { return F < W.Instances[K].Pos; });
+            if (It == ByPos.begin()) return { UINT16_MAX, -1 };
+            for (int32_t K = (int32_t)*--It; K >= 0; K = W.Instances[(size_t)K].Parent)
+                if (Field < W.Instances[(size_t)K].End) return { W.Instances[(size_t)K].Owner, Field - W.Instances[(size_t)K].Pos };
+            return { UINT16_MAX, -1 };
+        };
+        struct Hit
+        {
+            int64_t Field, Data;
+            std::pair<uint16_t, int64_t> Of;
+            uint16_t Type;
+        };
+        std::vector<Hit> Found;
+        std::map<std::pair<uint16_t, int64_t>, std::map<uint16_t, size_t>> Types;
+        for (const auto& [Field, X] : Refs)
+            if (const auto It = Slot.find(X - Best); It != Slot.end())
+            {
+                const auto T = TypeAt.find(It->second);
+                Hit H{ Field, It->second, Kind(Field), T == TypeAt.end() ? UINT16_MAX : T->second };
+                Types[H.Of][H.Type]++;
+                Found.push_back(H);
+            }
+        const auto MostOf = [&](const std::pair<uint16_t, int64_t>& Of) -> uint16_t {
+            const auto It = Types.find(Of);
+            if (It == Types.end()) return UINT16_MAX;
+            return std::max_element(It->second.begin(), It->second.end(), [](const auto& A, const auto& B) { return A.second < B.second; })->first;
+        };
+        size_t Linked = 0, OtherType = 0, Relinked = 0;
+        for (const auto& H : Found)
+        {
+            if (H.Type == UINT16_MAX || H.Type != MostOf(H.Of))
+            {
+                OtherType++;
+                continue;
+            }
+            Live().Link((uint64_t)H.Field, (uint64_t)H.Data);
+            Linked++;
+        }
+        // one the walk linked to an asset of another type than its field's: to the slot's when that one is of it
+        for (const auto& [Field, X, To] : Linked0)
+            if (const auto It = Slot.find(X - Best); It != Slot.end())
+                if (const auto T = TypeAt.find(It->second), Was = TypeAt.find(To); T != TypeAt.end() && Was != TypeAt.end())
+                    if (const uint16_t Most = MostOf(Kind(Field)); Most != UINT16_MAX && T->second == Most && Was->second != Most)
+                    {
+                        Live().Link((uint64_t)Field, (uint64_t)It->second);
+                        Relinked++;
+                    }
+        // A material's own references (its techset, its image slots, its constants: data an earlier
+        // material streamed) name that data the same distance further: sp_rus_summer's 7 322 of 7 425
+        // land on a read's start so, every material of it lying past where the walk fell behind
+        std::vector<std::tuple<int64_t, int64_t, int64_t>> Reads;   // block offset, size, zone position
+        for (size_t K = 0; K < W.ReadMem.size() && K < W.ReadPos.size(); K++)
+            if (W.ReadMem[K] >= 0 && (int)(W.ReadMem[K] >> 40) == Rs.ResidentBlock)
+                Reads.emplace_back(W.ReadMem[K] & 0xFFFFFFFFFFll, W.Reads[K] < 0 ? -W.Reads[K] : W.Reads[K], W.ReadPos[K]);
+        std::sort(Reads.begin(), Reads.end());
+        std::unordered_set<int64_t> ReadStarts;
+        ReadStarts.reserve(Reads.size());
+        for (const auto& R : Reads) ReadStarts.insert(std::get<0>(R));
+        const auto PosOf = [&](int64_t Mem) -> int64_t {
+            auto It = std::upper_bound(Reads.begin(), Reads.end(), std::make_tuple(Mem, INT64_MAX, INT64_MAX));
+            if (It == Reads.begin()) return -1;
+            --It;
+            return Mem < std::get<0>(*It) + std::get<1>(*It) ? std::get<2>(*It) + (Mem - std::get<0>(*It)) : -1;
+        };
+        uint16_t Material = UINT16_MAX;
+        for (uint16_t K = 0; K < W.OwnerNames.size(); K++)
+            if (W.OwnerNames[K] == "material") Material = K;
+        size_t Moved = 0;
+        for (size_t K = 0; Material != UINT16_MAX && K < W.BackRefs.size(); K++)
+        {
+            const auto& [Field, V] = W.BackRefs[K];
+            int Block = 0;
+            int64_t X = 0;
+            if (Rs.AssetRelative(V) || !Rs.DecodeRef(V, Block, X) || Block != Rs.ResidentBlock || Slot.count(X) || Kind(Field).first != Material) continue;
+            // (one landing on a read's start as walked, and not that far back, is left as walked)
+            if (ReadStarts.count(X) || (!ReadStarts.count(X - Best) && !Slot.count(X - Best))) continue;
+            const bool Asset = K < W.BackRefIsAsset.size() && W.BackRefIsAsset[K];
+            int64_t To = -1;
+            if (const auto It = Slot.find(X - Best); It != Slot.end()) To = It->second;
+            else if (const int64_t Place = PosOf(X - Best); Place >= 0) To = Asset ? this->Off(PointerAt(Place)) : Place;
+            if (To < 0) continue;
+            Live().Link((uint64_t)Field, (uint64_t)To);
+            Moved++;
+        }
+        Counter("slot_refs_drifted") += Linked;
+        Counter("slot_refs_relinked") += Relinked;
+        Counter("slot_refs_other_type") += OtherType;
+        Counter("slot_refs_unlinked") += Refs.size() - Found.size();
+        Counter("material_refs_drifted") += Moved;
+        Counter("slot_drift_bytes") = (size_t)Best;
     }
 
     void GameZone::LoadLevelTransients()
