@@ -30,11 +30,23 @@ its values, the files it writes or another word for it (`.map`, `d3dbsp`, `entit
   top-down tools.
 - `--map-navmesh on` (Black Ops III, Black Ops 4) also writes the AI's navigation mesh as
   `<map>_navmesh.json`: see [AI navigation mesh](#ai-navigation-mesh).
-- A Black Ops III map always carries the level's baked probe lighting (Black Ops II: its lightmaps),
+- A Black Ops III, Black Ops 4 or Cold War map always carries the level's baked probe lighting (Black Ops II: its lightmaps),
   with nothing to set in the GUI. On the command line, `--map-lighting off` leaves it out and
   `--map-lighting raw` also writes the game's volumes: see [Baked lighting](#baked-lighting-black-ops-iii).
 - `--map-textures full|2k|1k|none`: the textures as they are, or those larger than 2K/1K copied
-  smaller beside the map. See [Geometry only](#geometry-only) for `none`.
+  smaller beside the map (`maps/textures/`; with `--image-format dds` only: PNG and TGA are written
+  whole). A texture that holds a mip at that size gives it and the mips below as the game stores them,
+  nothing decoded; one stored without (Cold War's: its top mip alone) is decoded, resized and encoded
+  again in its own format. See [Geometry only](#geometry-only) for `none`.
+- `--map-textures-encoder best|fast` (GUI: **2K/1K texture copies**): how those encoded copies are compressed.
+  `best`, the default, takes the GPU for BC7 and BC6H, one texture at a time; `fast` writes the same
+  formats on the CPU, several times faster and a little less exact (BC6H stays as with `best`).
+- `--image-cache <folder>`: for many maps of one game in a row, the images shared between exports. An
+  image an earlier export wrote, in the same format, from the same install (its files unchanged) and
+  the same GrayWolf build, is hard-linked from the folder (copied on another drive) instead of being
+  read and converted again; every image written, and every smaller copy, is kept there. Off by default;
+  the folder may be shared by exports running side by side. It grows with every new image: delete it
+  when it is no longer needed (one folder per game makes that easy).
 - `--bo3-usermap-debug prone|cull|both` adds in-game diagnostics to a usermap (where prone fails,
   which models are culled).
 
@@ -70,6 +82,14 @@ In this `.glb`, each node's `extras.kind` says what it is. Blender shows it as t
 | `model` | a placed model (static, dynamic or splined) |
 | `sky` | the sky model |
 
+## Models laid along a curve
+
+Black Ops 4, Cold War and the games from Modern Warfare 2019 to Modern Warfare 4 lay roads, kerbs, cables, fences,
+trims and some rocks along curves: the game bends the model as it draws it. A map export bends them the same way. A
+piece the curve leaves straight stays the shared model, placed; a bent one is a copy of its own,
+`<model>_spline_<n>`. The report counts them (`map_splines_straight`, `map_splines_bent`). Those GrayWolf cannot bend
+(none on the maps checked) are not drawn: they sit in the hidden group `splines_unplaced`, and the report says how many.
+
 ## Blended surfaces
 
 The map compiler merges the materials painted over each other on a surface (dirt over asphalt,
@@ -86,20 +106,34 @@ writes them as `_LAYER_WEIGHTS` (and a white `COLOR_0`); Blender's `LayerWeights
 (`"uv_set": k`) and its weight (`"weight": "g"`, `"b"` or `"a"`). The Blender import script draws
 each layer on its UV map over the layers below by its weight.
 
-**Painted layers** (Modern Warfare II and III, multiplayer). One grey texture serves containers,
-tarpaulins and walls of several colours: the material gives each layer a paint, which its shader
-multiplies in, `colour x lerp(1, paint, mask)`, the mask a map of its own or the whole surface. The
-`.materials.json` has it as `"color_tint"` (`"color"`, linear, and `"mask"`, absent when the paint
-covers everything), on the material or, in a composite, on each of its `"layers"`; the Blender import
-scripts (maps and models) draw all of them. Two rarer ways
-the shaders mix a paint are not described: those layers stay unpainted, and the report counts their
-materials (`materials_paint_mode_not_drawn`), as it does the materials another zone defines, whose
-paint is not read (`materials_elsewhere_paint_not_read`).
-
 **Surfaces the game never draws** (caulk, clips, shadow casters, blank logos: a flag of the
-material) are left out of the maps of Modern Warfare II, Modern Warfare III (multiplayer) and Black
-Ops 7; the report counts their triangles (`map_triangles_not_drawn`, `map_model_faces_not_drawn`).
-So are Modern Warfare Remastered's shadow casters (`map_shadow_triangles_skipped`).
+material) are left out of the maps of Modern Warfare II, Modern Warfare III (multiplayer), Black Ops 6, Black
+Ops 7 and Modern Warfare 4; the report counts their triangles (`map_triangles_not_drawn`, `map_model_faces_not_drawn`).
+So are the shadow casters of Ghosts, Advanced Warfare, WWII, Infinite Warfare, Modern Warfare Remastered and
+Modern Warfare 2 Campaign Remastered (`map_shadow_triangles_skipped`).
+
+**Layers as the game lays them** (Modern Warfare 2019, Vanguard, Modern Warfare II and III, Black Ops 6 and 7,
+Modern Warfare 4). Each material's own constants say how each of its layers is
+tiled, painted, revealed and mixed (cover, multiply, overlay), on the world and on models (a container's paint and stickers, rust on
+a crane). The sidecar's `"stack"` holds them, and the Blender import script draws the material by it: painted containers, chipped
+paint where the vertices say so, leaves and nets cut out, decals and glass blended. Surfaces the game never draws (caulk, shadow
+casters) are left out (`map_surfaces_undrawn`, `map_model_faces_not_drawn` in the report). The models of a map are read with the
+vertex colours and the second UV set their materials need, whatever "Export Vertex Colors" says. Leaves, cloth and lamp shades let
+light through as their material says. Not drawn: decals projected on what they touch, the refraction of glass and water,
+movement. A water body of
+Modern Warfare II to Modern Warfare 4 has no image nor colour in its material: it comes out a plain surface.
+
+**Terrain in colour** (Modern Warfare III). The terrain's own textures are put together from the pages the map holds, as
+`terrain_<map>_color` and `terrain_<map>_nog` (gloss and normal), and drawn on it.
+
+**Surfaces of Black Ops III, Black Ops 4 and Black Ops Cold War.** Their materials say how each
+image is laid: how often it repeats and how it is turned, the colour painted by a mask, the colour of
+the whole object over a repeated detail (a rock's), what is bare metal, a gloss without an image, and
+up to three grounds laid over one another by a mask or by the vertices' alpha. This is read in the
+game's shaders for each of their technique sets, written to the `.materials.json` and drawn by the
+Blender import. A map of Black Ops III that names a grime (dust or snow on what faces one way) has it
+too (`"weather_cover"`); Black Ops 4's and Cold War's are not drawn. A technique set that was not read
+keeps its first layer, its images laid once.
 
 A composite of more than four layers (Modern Warfare 2019 up to 5, Vanguard up to 7) has a second
 colour per vertex: R, G, B, A the weights of its fifth to eighth layers. The `.glb` writes it as
@@ -124,6 +158,12 @@ in mp_raid's shaders, with two more cases. A `b` layer with `x<k>` keeps its glo
 covers by its weight alone (`"blend": "cover"`). One with `v<k>` is revealed where its alpha is highest
 first: `"reveal": [k, e]` gives its cover `saturate((a - lo) / (hi - lo))`, with
 `lo = saturate(1 - w - k w^e)` and `hi = saturate(1 - w + k (1 - w)^e)`.
+
+The composites of Ghosts, Advanced Warfare, Modern Warfare Remastered, Modern Warfare 2 Campaign Remastered, WWII and
+Infinite Warfare are described and drawn as their shaders do: each layer covers by its map's alpha times its weight,
+sharpened by its reveal map (`"reveal_map"`), with its own normal, reflection and, in Ghosts and Infinite Warfare, its
+paint (`"color_tint"`): the rust of a metal roof, the snow on a cliff, the grass over a dirt track. Their decals with a
+reveal map end where it says too (`"alpha_map"`). Layers past the fourth are not described.
 
 How this was read, and what is left out:
 
@@ -175,12 +215,14 @@ points (when the artists put it there).
 | CoD4, World at War, MW2, MW3, Ghosts, Advanced Warfare, Infinite Warfare, MW Remastered | a cube map (GfxWorld's sky) | its six faces, turned by worldspawn's `skyrotation` when it has one; an 8-bit cube read as sRGB, a BC6H one kept HDR. World at War's sky model (domes and cloud layers drawn over the cube) stays visible |
 | Black Ops, Black Ops II | a cube shown by the sky box model (`mc_sky_cubemap_hdr`, `mc_skycubemaphdr`) | its six faces, turned by the material's `skyBoxRotation` and read upside down when its size (w) is negative, as the shader does (a cube holding two skies); decoded as it does: Black Ops squares the texels, times the material's `cloudsHeights.z`, worldspawn's `sky_intensity_factor0` (a level view) and the colour temperature its art script sets (`r_skyColorTemp`), Black Ops II takes `rgb / a` times `skyColorParm.y` (HDR); the box model is hidden in Blender (`SKY_HIDES_MODEL`) |
 | Black Ops III | a panorama or a cube shown by the sky model (`sky_latlong_hdr`, `sky_hdr`) | read toward the view as its shader does, times the material's `skyScale` (the unit of the map's light), turned by the sun's yaw; shown at the exposure the game gives its open air, to the camera only (the baked light already holds the sky's) |
+| Black Ops 4, Cold War | a panorama shown by the sky model of the map's lighting | as Black Ops III's, turned by the sun's yaw |
 | WWII | a 2D image of the sky's dome (`sky_c`) | projected back from the dome as the shader reads it (the rim 5° below the horizon, mirrored under it) |
+| Modern Warfare 2019 to Modern Warfare 4 | a 2D image, an octahedron unfolded, on a dome around the map or behind it (`sky_3_sky`) | folded back toward the view as its shader does, times the material's brightness; the panorama stands for the dome. |
 
 The panorama is made from the image's pixels whatever `--image-format` says (a PNG of a cube
 holds one face). The image itself is still written as before, and the script falls back to it
-(`SKY_IMAGE`) when no panorama was made. Black Ops 4 and later draw their skies as
-models or by scattering: those are unchanged. The report counts `map_sky_panorama` (and
+(`SKY_IMAGE`) when no panorama was made. Later games than those of the table, and the Black Ops 4 and Cold War
+maps that draw their sky by scattering: unchanged. The report counts `map_sky_panorama` (and
 `_hdr`), `map_sky_unfit` (an image that is not what the game's shader reads: left as the
 background), `map_sky_panorama_missing` and `map_sky_sun_offset_deg`, the angle between the
 panorama's brightest region above the horizon and the map's sun (a check of the orientation: large
@@ -233,19 +275,32 @@ strength). It is an approximation of the game's shader (no specular from the pro
 [Render settings](#render-settings) for what else lights the map. `BAKED_LIGHT = False` at the top
 of `<map>_import.py` (or `blender -P <map>_import.py -- --baked-light off`) keeps the data without
 wiring it; the same switch covers Black Ops III's baked light. Cast and Radiant exports do not
-carry the lightmaps. Black Ops III has no lightmaps (its world is lit by probe volumes), nor do the
-other games yet. The lightmaps light the world only: the props (models placed by the map) are lit
+carry the lightmaps. Black Ops III has no lightmaps (its world is lit by probe volumes). The lightmaps light the world only: the props (models placed by the map) are lit
 in the game by its **light grid**, which a Black Ops or Black Ops II export reads too (below; Modern Warfare
 II and III: a box of light for each model).
 
+**Modern Warfare 2019, Vanguard, Modern Warfare II and III, Black Ops 6 and 7, Modern Warfare 4**
+(multiplayer) keep a lightmap for the world, in the same three pages, and a small box of light for
+each placed model, exported as its `extras.baked_light_cube`. The direction page is in tangent
+space (`"direction_space"`: `"tangent_unit"` for Modern Warfare 2019 and Vanguard,
+`"tangent_octahedral"` for the others; `extras.lightmaps.diffuse` gives the formula). These
+lightmaps hold the sky and what bounces off the walls, not the sun nor the lamps' own light: the game
+draws those over them, and so does the import script, in the game's own unit (`"lamps": "live"`,
+`extras.lightmaps.sun.live`). The exposure is the game's own rule, metered on each frame, with the
+values of the map's vision file (Modern Warfare 2019, Vanguard, Modern Warfare II and III); Black
+Ops 6, 7 and Modern Warfare 4 are exposed to each frame's mean light (counted
+`map_exposure_stand_in`). A model the game gives no box takes the nearest lit one. The reflection
+probes of these games are not read.
+
 **Black Ops' light grid.** A point every 32 inches across and 64 up, each with 56 packed light
-samples (the lightmaps' colour encoding). The export takes the mean of each point's samples, gives
-each placed model the grid's light at its origin (trilinear between the eight points around it) as
-its `extras.baked_light_cube`, with the sun's light on the faces turned to it where the grid's
-points see it, the samples scaled as the map's art script asks (`r_lightGridIntensity`,
+samples (the lightmaps' colour encoding), one a direction. The export fits the light of a prop's six sides to
+them, gives each placed model the grid's light at its origin (trilinear between the eight points around it) as
+its `extras.baked_light_cube`, and beside it how much of the sun reaches it (`extras.baked_extra`, first
+number; the sun itself is `extras.baked_light.sun` of the scene, added by the import script on the sides
+turned to it), the samples scaled as the map's art script asks (`r_lightGridIntensity`,
 `r_lightGridContrast`), and names the source in the scene's
 `extras.baked_light` (`"models_only": true`: the world keeps its lightmaps). The import script makes
-a prop's material emit its base colour times that light (node group **GrayWolf baked light**), as
+a prop's material emit its base colour times that light (node group **GrayWolf model light**), toward its normal map's normal, as
 the game lights its models; a material the world shares adds it to its lightmap's light. Kino's
 seats and rubble were black or lit by the sky stand-in; they are now the dim grey they are in the
 game. An earlier export read the lightmaps' 16-bit luminances by their high byte only: the ambient
@@ -256,7 +311,7 @@ harmonics), so that a prop's six sides each take the light that comes toward the
 it for that prop. Many props (rocks, cars, furniture: the `mlv/` models) have instead their own light at
 each vertex: the export gives each of their six sides the mean of the lit vertices facing it. The sun is left to its lamp.
 Where the grid has no point, the box of the map that holds the prop gives its light, as in the game.
-Its `extras.baked_light` has `"normal": "stored"`: the game lights both sides of a face by the vertices' own normal (a tree's
+Its `extras.baked_light` has `"normal": "mapped"` (as Black Ops' and World at War's): the game lights both sides of a face by the vertices' own normal (a tree's
 leaf cards all look up), where Blender turns a back face's to the viewer; the import script undoes it.
 
 **Call of Duty** (the first) keeps one colour a texel, the surface's whole baked light, the sun's
@@ -281,7 +336,15 @@ and formula (`"tangent_slope"`), marked `"light_space": "display"` in `extras.li
 `_sun_visibility.png` (where the sun reaches, at its own size) and, where a surface is lit by a lamp and not
 by the sun, `_primary.hdr` (the lamp's light: its colour, falloff image and cone). The import script adds the
 sun (`sun_light`) and the lamps to the light, then multiplies the colour map as the game does. Its **light
-grid** lights the placed models: the mean of each point's 56 samples, with the sun or the lamp the point sees.
+grid** lights the placed models: each point's 56 samples by direction, as Black Ops', with the sun or the lamp the
+point sees (`"display": true`: display values).
+
+**Reflections (World at War, Black Ops, Black Ops II).** Each surface and prop of these games reflects one probe of the map.
+The probes are written as panoramas, one under the other, in `<map>_reflections.hdr`, named by the scene's `extras.reflections`
+(`count`, `formula`: how the game's shaders weigh them); a vertex's probe is its `_REFLECTION_PROBE`, a placed model's the second
+number of its `extras.baked_extra`. The import script adds them in EEVEE (node group **GrayWolf probe reflection**); Cycles
+reflects the scene. **Tree canopies** of the three games are lit as their shaders do: by a normal bent toward the outside
+of the tree, darker inside, and in Black Ops II by the sun through the leaves.
 
 Black Ops' and Black Ops II's lightmaps hold the sky's light and the other baked lights, not the sun's: the game draws the
 sun as a primary light at run time, with its shadows (on mp_nuketown_2020 the lightmaps' dominant
@@ -299,6 +362,16 @@ map's vision file gives the exposure (`extras.vision.exposure`, in EV), from the
 automatic exposure works in. The sun is in no page: it is a lamp with the map's own strength, which casts
 its shadows over the lightmapped world too (`extras.lightmaps.sun`, `live`). The other lamps' own intensity is not
 carried over yet, nor is the game's tone curve.
+
+**Modern Warfare 2, Modern Warfare 3, Ghosts, Advanced Warfare, Modern Warfare Remastered, Modern Warfare 2
+Campaign Remastered, WWII and Infinite Warfare** keep one lightmap or several, decoded into the same three pages, marked
+`"direction_space": "tangent_unit"`: `direction` is a unit vector in the surface's tangent space, and the formula
+is in `extras.lightmaps`. A fourth page, `sun_visibility`, is where the sun reaches: the import script adds the sun
+there, and no sun lamp lights the lightmapped world twice. The lamps that the game draws through a mask of the lightmap are baked at its
+resolution in the `primary` page, as Black Ops'; WWII and Infinite Warfare draw theirs live, and so does Blender.
+The placed models take the light the map keeps for each (Advanced Warfare, both Remastered, WWII, Infinite Warfare)
+or that of its light grid (`map_light_models_grid`, `map_light_models_vertex`, `map_light_models_probe` in the report).
+In Infinite Warfare the baked edge of the sun's shadow has a width we chose: the game's is sharp by default.
 
 The report counts `map_lightmaps`, `map_lightmap_pages` and `map_lightmapped_surfaces`; on Modern Warfare II and
 III also `map_light_models` and how many of them lie in their own box (`map_light_models_in_their_box`).
@@ -405,15 +478,21 @@ the command line leaves it out):
   centre of its bounds (+X, -X, +Y, -Y, +Z, -Z of the map's Z-up frame, RGB each). A model's own
   vertices have no attribute: its light is `Σ n_k² · face(sign n_k)` for a world normal n; and
   `extras.baked_light_exposure`: the probes' exposure there, then that point (x, y, z, game units);
-- the scene's `extras.baked_light` says where it came from (volume, the lighting `state` read and
+- the scene's `extras.baked_light` says where it came from (`source`, volume, the lighting `state` read and
   the `states` the map has data for, atlas size, probes) and, under `exposure`, the state's EV
   values (`evcmp`, `evmin`, `evmax`), each probe's exposure (`probe_exposure`, the global probe
   first) and the map's `volume_exposure` boxes (`volumes`: origin, planes, the EV values they set,
   priority, banks, blend distances).
 
+**Black Ops 4 and Cold War** keep the same light in later forms of the same records, and their maps carry the same attributes and
+extras: Cold War's probes each have a volume of their own (the finest of its three resolutions that fits in memory is read) and no
+reflection cube in the diffuse light; Black Ops 4's zm_red has three lighting volumes, each lighting its own part of the map. Their
+map's sun, colour and strength come from there too (a night map's is off). Without the game's install (`--install`) a Black Ops 4 or
+Cold War map has no baked light, its volumes being in the packages.
+
 **Lighting states.** A level's lighting volume has four states; most maps have data for state 0
 only (the light as the level loads), zm_factory (The Giant) for states 0 and 1, which its script
-switches between. `--map-lighting-state <n>` (command line, default 0) bakes state n (a state
+switches between, Cold War's zm_silver (Die Maschine) for three (day, dark, dark with lightning). `--map-lighting-state <n>` (command line, default 0) bakes state n (a state
 without data: a warning, and state 0); `--map-lighting-state all` writes one `.glb` per state
 with data, `<map>.glb` for the first and `<map>_state<n>.glb` (with its import script) for the
 others, and skips the states without data (`map_light_states_dummy` in the report).
@@ -421,7 +500,7 @@ others, and skips the states without data (`map_light_states_dummy` in the repor
 `--map-lighting raw` also writes `<map>_lighting/`: the game's own volumes
 (`probe_volume_x.dds`, `_y`, `_z`: 3D BC6H, the positive directions in the first half of the depth,
 the negative ones in the second), the reflection probes (`reflection_probes.dds`, a BC6H cube array, all
-levels) and `probes.json` (each probe's box, axes, atlas placement, exposure and attenuation boxes:
+levels; Black Ops 4 writes no cube, Cold War a `probe_volume_<n>.dds` a probe, X, Y and Z side by side) and `probes.json` (each probe's box, axes, atlas placement, exposure and attenuation boxes:
 what is needed to sample them; the state read, the states with data and the exposure data as in
 the scene's extras). It is for the command line only; `on` writes none of it.
 
@@ -452,8 +531,8 @@ approximates the game: no frame metering (the game nudges the exposure by up to 
 on screen), no adaptation over time, no dynamic lights, and the probes' exposure stands for the
 game's exposure grids (their cells, about 1, and the view direction are left out).
 
-What it leaves out: the shader's second probe pass, the reflection probes' specular part, and
-dynamic lights. A model is lit at one point, its centre.
+What it leaves out: the reflection probes' specular part, dynamic lights and, in Black Ops 4 and Cold War, the sky light some
+maps keep for the places no probe holds (the level's own probe lights them). A model is lit at one point, its centre.
 The probes hold no direct sunlight: the game adds the sun at run time, as the import script's sun
 lamp does. Other games write nothing for this option.
 
@@ -563,6 +642,13 @@ tweak; the Render, World and Color Management panels change them after. Its summ
   `maps/createart/` for a campaign or zombies level: the one of a full screen, not of a split one), with Black Ops'
   opacity (start, half distance, half height, base height), mixed as displayed (`"space": "display"` with a
   `half_height`). The sky is not fogged. The fogs the scripts set later are not followed.
+- **Fog of Modern Warfare 2 and 3, Ghosts, Advanced Warfare and Infinite Warfare**: the distance fog the map's fog
+  script or vision file sets (start, half distance, colour, greatest opacity, a second colour and density near the
+  sun), the same at every height, as the games' shaders mix it; the sky takes its own share of it, by elevation. Many
+  maps of Advanced Warfare, WWII and Modern Warfare 2 Remastered have a haze instead, light scattered by the air, thicker
+  low down and brighter toward the sun: drawn too (`extras.fog.model` is `ray` for the first, `atmosphere` for the
+  second). Modern Warfare Remastered's fogs are not read. Modern Warfare 2019 and Vanguard have
+  the haze too, from their vision files.
 - **Placed models of Call of Duty 1 and 2** are lit as the games bake it, in place of the lamps:
   Call of Duty's lights (the sun, the open sky and the lamps that reach the model, over the map's least light), Call of Duty 2's light
   grid (eight colours a point, and the sun where it reaches), each model's `extras.baked_light_cube`.
@@ -603,6 +689,15 @@ tweak; the Render, World and Color Management panels change them after. Its summ
   shaders blend them, by their colour map's alpha times the vertices' (`"vertex_alpha"`), or by a reveal map that
   uncovers them as the vertices' alpha grows (`"alpha_map"` with `"reveal"`: its soft edge and ramp). An oil stain,
   which the game draws as a sheen only, is a metal.
+- **Projected decals** (Black Ops III, 4, Cold War): dirt, rust, leaks, paint and signs the game projects from a box have no mesh of
+  their own. The export lays each on the ground, the walls and the props inside its box, as triangles with a material named
+  `<material>_vd`, faded at the box's edges as the game does. The report counts `map_projected_decals` and
+  `map_projected_decals_shown`. Moving models take none.
+- **Glass** (Black Ops III, 4, Cold War) is see-through, tinted, and reflects more at a grazing angle (`"glass"`); a thick pane
+  darkens what is behind it by its thickness. It does not bend the view.
+- **Leaves** (Black Ops III, 4, Cold War) let the light behind them through (`"transmission"`).
+- **Fog** (Black Ops 4, Cold War): the map's ground fog, in the unit of its sun.
+- **Terrain** (Cold War) shows its ground layers (grass, mud, snow, rock), each on its own tiling, mixed at the vertices.
 - **Broken states** (Call of Duty 1 and 2): what the game's scripts hide until an explosion (rubble,
   wrecks, broken walls), the vehicles they spawn later and the effects' markers are in a hidden
   collection, `hidden at start`.
@@ -648,6 +743,14 @@ tweak; the Render, World and Color Management panels change them after. Its summ
   **World at War's** vision set (the map's name, or the one a campaign's art script gives the players; read
   from the map's zone, else `common_mp` or `common`) is simpler: one film on the displayed picture, contrast, brightness,
   desaturation and a tint from dark to light (`r_film*`; `extras.vision.post.film`). Its glow (`r_glow*`) is not drawn.
+  **Modern Warfare 2 to Infinite Warfare** (Modern Warfare 2 and 3, Ghosts, Advanced Warfare, the two Remastered, WWII,
+  Infinite Warfare): sun, lamps and sky keep the game's own unit, so their share of the light is the game's. From
+  Advanced Warfare on, the exposure is the game's automatic one: each rendered frame is metered in the compositor and
+  exposed by the map's own settings, then drawn by its tone curve (`extras.vision.post.metering`, `tone`); a view
+  toward the sky comes out darker than one indoors, as in the game. The viewport, which has no compositor unless you
+  turn it on, needs an exposure set by hand. Ghosts has its own simpler metering; Modern Warfare 2 and 3 have none. The
+  vision's film (contrast, brightness, three tints, two desaturations) follows. The colour tables some maps add
+  (`*_clut`), the white balance and the glow are not drawn, nor WWII's film.
 - **Anisotropic filtering**: a user preference (Edit > Preferences > Viewport > Texture >
   Anisotropic Filtering) that EEVEE's renders use, 2x by default: floors and walls seen at a grazing
   angle blur. Set it to **16x**. The script sets it only for a command-line render (`blender -b`,
@@ -696,9 +799,10 @@ destination:
   the `.glb` turns it around
   (earlier exports aimed the spots of every game but Black Ops 4 backwards). On Advanced Warfare, Modern Warfare
   Remastered and 2 Remastered, Infinite Warfare, Black Ops III, 4 and Cold War the intensities are the game's
-  own, in candela, and the scene's `extras.light_units` holds the brightness of the sun they go with: the import
-  script makes the lamps as bright beside the sun lamp (3 W/m²) as they are beside the game's sun (Black Ops III:
-  both under the game's exposure, see [The sun](#the-sun)). The other games'
+  own, in candela, and the scene's `extras.light_units` holds the brightness of the sun they go with, and the sky's: the
+  import script keeps that unit where the game's exposure is known (Advanced Warfare, the Remastered games, WWII, Infinite
+  Warfare: see **Vision set**; Black Ops III: see [The sun](#the-sun)), else makes the lamps as bright beside
+  the sun lamp (3 W/m²) as they are beside the game's sun. The other games'
   intensities are rough values. Cold War's sun is not read: Black Ops 4's usual one stands in for it.
 - **Blender** (`<map>_import.py`): a spot's size is twice the outer cone's half angle and its blend
   `1 − inner / outer` (as Blender's glTF importer reads the two cones; a game without an inner
@@ -812,6 +916,8 @@ empty).
 - **Black Ops III's shores and seas** (`water_shore_flow`) are described with `"shore"`: a control map's red goes from
   the shallow colour to the deep one, its green shows the bed in place of the water. The foam, the drift of the
   waves and the fade to the horizon's colour are not drawn.
+- **Black Ops 4's and Cold War's open seas** take the level's own water colour; their waves are a stand-in for the swell the game
+  computes as it runs.
 - **Black Ops II's flowing waters** (pakistan's floods, mp_concert's fountain) are described as `"water"` too, with
   one colour by the mean depth of their control map. Their flow, the refraction and the part of the
   reflection taken from the screen are not drawn.

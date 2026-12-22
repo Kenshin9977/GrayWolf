@@ -7,6 +7,6 @@
 // 244 and not the normal's z.
 namespace
 {
-    const MWIIIMaterials::Adapter Adapter("mwiii");
+    const MWIIIMaterials::Adapter Adapter("mwiii", MWIIIMaterials::Stack<IwLayerRow::ModernWarfare3>, IwLayerRow::ModernWarfare3);
     const Materials::AdapterRegistration Registered("MWIII", Adapter);
 }

@@ -62,7 +62,8 @@ enum class ImageFormat
     DDS_Standard_R8_UINT,
     DDS_Standard_R16G16_FLOAT,
     DDS_Standard_R16_UNORM,
-    DDS_Standard_R11G11B10_FLOAT
+    DDS_Standard_R11G11B10_FLOAT,
+    DDS_Standard_R8G8_UNORM
 };
 
 enum class ImagePatch
@@ -95,6 +96,9 @@ public:
     static bool ConvertToFormat(std::unique_ptr<DirectX::ScratchImage>& Image, DirectX::TexMetadata ImageMetadata, const std::string& OutputFile, ImageFormat OutFormat, ImagePatch Patch = ImagePatch::NoPatch, uint32_t MinSide = 0);
 
     static void PatchNormalFromCompressed(std::unique_ptr<DirectX::ScratchImage>& Image);
+    // the mean of blue^2 / 3 the last Normal_Expand of this thread found (the variance of the normals under a
+    // texel, Black Ops III to Cold War) and forgets it; < 0: none since
+    static float TakeNormalVariance();
     // Convert a (COD) NOG (Normal, ambientocc, gloss) map to a normalmap)
     static void PatchNormalCODFromNOG(std::unique_ptr<DirectX::ScratchImage>& Image);
     // A slope-encoded normal map (ImagePatch::Normal_Slope_*) as unit X, Y, Z

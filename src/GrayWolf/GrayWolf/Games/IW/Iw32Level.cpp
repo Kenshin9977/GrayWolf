@@ -92,6 +92,7 @@ bool Iw32LevelZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_
             return true;
         };
     }
+    if (M.SurfaceProbe >= 0) L.Probe = M.SurfaceProbe;
     // a shadow caster's surfaces (drawn into shadow maps only) and a sky's (the sky image, drawn
     // by view direction) are left out of the world: the game does not draw them as textured geometry
     std::set<std::string> Hidden;
@@ -127,6 +128,7 @@ bool Iw32LevelZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_
     const int64_t SModels = Off(PointerAt(World + M.SModels));
     AddStaticModels(Scene, Models, SModels < 0 ? -1 : SModels + M.SModelPlacement, At<uint32_t>(Img, World + M.SModelCount),
                     M.SModelSize, M.SModelModel - M.SModelPlacement);
+    if (M.SModelProbe >= 0) NameModelProbes(Scene, SModels, M.SModelSize, M.SModelProbe);
 
     std::vector<std::pair<uint16_t, Maps::Instance>> DynBrushes;
     int64_t Clip = Root("col_map_mp");

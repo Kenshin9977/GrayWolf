@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "MaterialDescription.h"
+#include "Games/IW/IwLitSets.h"
 #include "SettingsManager.h"
 
 // Ghosts materials (MaterialDescription.h): colour (BC3; its alpha is often not a mask,
@@ -14,20 +15,6 @@
 // (the description's range and bias: LegacySpecularAdapterImpl), the probe's mip 4.5 - 5 g.
 namespace
 {
-    // What the technique set's name says (empty: another zone defines the material): the base layer (r0 opaque,
-    // t0 alpha tested, b0 blended), an unlit set's test ("atest", "_ct_": a colour map tested), an additive
-    // card, a distortion layer, whose colour map (a normal map) offsets the screen and is no colour
-    void ReadTechset(const Materials::Source& M, Materials::Description& D)
-    {
-        const std::string& T = M.Techset;
-        const auto Has = [&T](const char* Part) { return T.find(Part) != std::string::npos; };
-        if (T.empty()) return;
-        if (Has("distortion")) { D.Normal = D.Albedo, D.Decal = true; return; }
-        if (Materials::AlphaFromTechset(T, D)) return;
-        if (Has("_add_")) D.Additive = true, D.Alpha = Materials::AlphaMode::Blend;
-        else if (Has("_atest_") || Has("_ct_")) D.Alpha = Materials::AlphaMode::Cutout;
-    }
-
     class GhostsAdapter final : public Materials::SemanticAdapter
     {
     public:
@@ -37,7 +24,16 @@ namespace
         {
             Materials::SlopeNormals(D, NormalSlope::Ghosts, Materials::NormalsPatched());
             if (!D.Roughness.Empty() && D.Roughness.Invert) D.GlossRange[0] = 2.0f, D.GlossRange[1] = 2.0f + 9.3775f, D.GlossBias = 30.0f;
-            ReadTechset(M, D);
+            // what the technique set's name says (empty: no zone gives it): the base layer (r0 opaque, t0 alpha tested,
+            // b0 blended), an unlit set's test ("atest", "_ct_"), then what its state says
+            if (!Materials::AlphaFromTechset(M.Techset, D) && (M.Techset.find("_atest") != std::string::npos || M.Techset.find("_ct_") != std::string::npos))
+                D.Alpha = Materials::AlphaMode::Cutout;
+            IwLit::State(M, D);
+            // its shaders (lmo_sm_l0n_*): the reveal maps' red through Black Ops II's curve, the composites' colours
+            // each times its colorTint (the others' is in the vertices' colours, a square root)
+            IwLit::Title Reads{ 0, true };
+            Reads.LayersTinted = true;
+            IwLit::Lit(M, D, Reads);
             if (D.Specular.Empty()) return;
             D.SpecularGamma = 2.0f;
             // F0 = spec^2 * envMapParms.x; a material another zone defines has no constants here: 0.2,

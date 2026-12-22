@@ -2,6 +2,7 @@
 
 #include "MaterialDescription.h"
 #include "Games/Treyarch/CompositeLayers.h"
+#include "Games/Treyarch/LitSets.h"
 #include "Games/IW3/StoredNormals.h"
 #include "Games/T5/Water.h"
 
@@ -239,6 +240,28 @@ namespace
             if (WorldDecal(M)) D.Decal = true;
             // the tree canopy shaders write alpha sat(2 a) to the 0.5 alpha test: cut at a 0.25
             if (D.Alpha == Materials::AlphaMode::Cutout && M.Techset.find("treecanopy") != std::string::npos) D.AlphaCutoff = 0.25f;
+            LitSets::VertexColor(M, D);
+            LitSets::Detail(M, D);
+            LitSets::Reflection(M, D);
+            // what it reflects x envMapParms.x (ps 2a1ee345d00f33a9): 0.1 on mp_nuked's street lights, whose map is white
+            if (float V[4]; !D.Specular.Empty() && LitSets::Constant(M, "envMapParms", V) && V[0] != 1) D.Reflect[0] = V[0], D.Reflect[1] = D.Reflect[2] = 0;
+            LitSets::Fade(M, D);
+            // a canopy: its normal by treeCanopyLightingParms.y, the grid's light times 1 + .x (alpha - 1), the
+            // sun sat(n.l) treeCanopyLightingAmount.x + .y (vs 028d95c52490db2c, ps 794ce397fb3c91a1 of the sha1
+            // listings), its colour times colorTint. No canopy pixel shader samples a probe (103 read;
+            // the script skips them), nor draws a highlight without a specular map.
+            if (LitSets::Canopy(M.Techset))
+            {
+                float V[4];
+                D.Canopy.On = true;
+                if (D.Specular.Empty()) D.Matte = true;
+                if (LitSets::Constant(M, "treeCanopyLightingParms", V)) D.Canopy.Occlusion = V[0], D.Canopy.Bend = V[1];
+                if (LitSets::Constant(M, "treeCanopyLightingAmount", V)) D.Canopy.SunScale = V[0], D.Canopy.SunBias = V[1];
+                // what the leaf lets through of the sun, by the view (vs 651f5a3ee01eba22, its COLOR output): 0 on
+                // mp_nuked's lawn, whose sun is 0.75 of itself seen at n.v 0.25
+                if (LitSets::Constant(M, "treeCanopyScatterColor", V)) std::copy(V, V + 3, D.Canopy.SunThrough);
+                LitSets::Tint(M, D);
+            }
             AutoBlend(M, D);
             Water(M, D);
             if (D.Water.On) return D;
@@ -261,6 +284,17 @@ namespace
                     D.EmissiveDisplay = 8.0f;
             }
             if (D.Specular.Empty()) return D;
+            // "sc0x0" (cars, weapons: ps 0cae02849bd578c2 of the sha1 listings): the specular map's red is paint, its green
+            // an occlusion, its alpha the roughness; F0 = lerp(colour, 0.2, red)^2, diffuse (red x colour)^2:
+            // a metal where red is 0. Read as F0 it made mp_nuked's bus and tyres mirrors
+            if (M.Techset.find("s0sc0x0") != std::string::npos)
+            {
+                if (D.Occlusion.Empty()) D.Occlusion = { D.Specular.Path, 1, false };
+                D.Metalness = { D.Specular.Path, 0, true };
+                D.Specular = {};
+                D.LegacySpecular = false, D.SpecularScale = 1.0f, D.SpecularGamma = 0.0f;
+                return D;
+            }
             // no technique set (a material another zone defines): the converter's composite name,
             // red and blue $black, says the same (zombie_theater: 671 of 672 such maps on x0 sets)
             const std::string File = D.Specular.Path.substr(D.Specular.Path.find_last_of("/\\") + 1);

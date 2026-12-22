@@ -3,6 +3,7 @@
 #include "GameBlackOps.h"
 
 #include "GameReaders.h"
+#include "Games/Treyarch/LitSets.h"
 
 void GameBlackOps::AddBlendMode(XMaterial_t& Material, uint64_t StateBits, uint32_t Count)
 {
@@ -68,11 +69,12 @@ const XMaterial_t GameBlackOps::ReadXMaterial(uint64_t MaterialPointer)
     AddBlendMode(Result, MaterialData.StateBitsTablePtr, MaterialData.StateBitsCount);
     // a sky box's constants (skyBoxRotation: how its cube is turned, for a map's sky panorama,
     // MapSky.h) and a water's (its colours, reflection and scale), a fountain's, the caustics', an
-    // auto_blend's (how its snow lies: Games/T5/MaterialAdapter.cpp);
+    // auto_blend's (how its snow lies: Games/T5/MaterialAdapter.cpp), a canopy's and a tiled detail's;
     // the other materials' are not read
     if (Result.TechsetName.find("sky_cubemap") != std::string::npos || Result.TechsetName.find("water") != std::string::npos ||
         Result.TechsetName.find("rainfall_ledge") != std::string::npos || Result.TechsetName.find("caustics") != std::string::npos ||
-        Result.TechsetName.find("auto_blend") != std::string::npos)
+        Result.TechsetName.find("auto_blend") != std::string::npos || LitSets::NeedsConstants(Result.TechsetName) ||
+        Composites::Samples(LitSets::Base(Result.TechsetName), 's'))
         GameReaders::AddIwMaterialConstants(Result, MaterialData.ConstantTablePtr, MaterialData.ConstantCount);
     return Result;
 }

@@ -32,6 +32,37 @@ Maps::WorldBuilder::Fetch WorldVertices(ByteView Img, int64_t Positions, int64_t
     };
 }
 
+Maps::SplineBuffers SplineBuffers(ByteView Img, int64_t Models, int64_t Segments, const std::function<int64_t(uint64_t)>& Off, int64_t InstanceSize)
+{
+    Maps::SplineBuffers Out;
+    Out.Image = Img, Out.InstanceSize = InstanceSize;
+    const auto Record = [&](int64_t P, int64_t Size, int64_t& Bytes, uint32_t& Count) {
+        if (P < 0 || At<uint32_t>(Img, P + 8) != (uint32_t)Size) return;
+        Bytes = Off(At<uint64_t>(Img, P)), Count = At<uint32_t>(Img, P + 0xc);
+    };
+    Record(Models, InstanceSize, Out.Instances, Out.InstanceCount), Record(Segments, Out.SegmentSize, Out.Segments, Out.SegmentCount);
+    return Out;
+}
+
+void AddStaticModel(Maps::MapScene& Scene, Maps::Instance In, ByteView Img, int64_t Place, const Maps::SplineBuffers& Splines, uint32_t Spline, uint32_t None)
+{
+    if (Spline == 0 || Spline == None)
+    {
+        Scene.StaticInstances.push_back(std::move(In));
+        return;
+    }
+    if (auto Bend = Splines.Bend(Spline))
+    {
+        for (int K = 0; K < 3; K++)
+        {
+            const float Lo = At<float>(Img, Place + 32 + K * 4), Hi = At<float>(Img, Place + 44 + K * 4);
+            Bend->Centre[K] = (Lo + Hi) / 2, Bend->Half[K] = (Hi - Lo) / 2;
+        }
+        In.Bend = std::move(Bend);
+    }
+    Scene.SplinedInstances.push_back(std::move(In));
+}
+
 void DynamicEntities(ByteView Img, int64_t List, uint32_t Count, int64_t Stride, const std::string& Prefix,
                      const std::function<std::string(uint64_t)>& ModelAt, Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
 {

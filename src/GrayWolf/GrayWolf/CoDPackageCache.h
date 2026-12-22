@@ -102,6 +102,14 @@ public:
     // What was opened, for a message: "<n> packages, <m> objects (folder|Battle.net storage)"
     std::string Describe() const;
 
+    // A package of the install that did not open or read whole, or an object of it that did not
+    // decode: what it holds is missing from the export, or a smaller level of it is written. Counted
+    // for the run's report (DiskGame), the first ones kept in words; Error: Windows', 0 when it is not one.
+    static void NoteFault(const std::string& Package, const std::string& What, unsigned long Error = 0);
+    static size_t Faults(std::vector<std::string>* Examples = nullptr);
+    // The last cache opened, for the run's report: Describe(), its table kept or read now, its key
+    static std::string LastOpened();
+
     virtual void SetLoadedState();
 
     virtual CoDFileSystem* GetFileSystem();

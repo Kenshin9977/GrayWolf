@@ -13,7 +13,8 @@
 
 namespace Bo4Camos
 {
-    bool Read(const ZoneView& Z, int64_t Pos, WeaponCamo& Out)
+    bool Each(const ZoneView& Z, int64_t Pos, const std::function<void(uint32_t Camo, uint32_t Set, const Raw& R)>& F,
+              const std::function<void(uint32_t Camo, uint32_t Sets)>& Holds)
     {
         using ExportNaming::At;
         const ByteView& I = *Z.Image;
@@ -21,46 +22,62 @@ namespace Bo4Camos
         if (Count == 0) return true;
         const int64_t Sets = Z.Off(Z.Pointer(Pos + 0x10));
         if (Sets < 0 || Count > 4096) return false;
-        Out.Camos.resize(Count);
         for (uint32_t K = 0; K < Count; K++)
         {
             const int64_t Set = Sets + 0x10 * (int64_t)K;
             const uint32_t Mats = std::min<uint32_t>(At<uint32_t>(I, Set + 8), 256);
             const int64_t List = Mats ? Z.Off(Z.Pointer(Set)) : -1;
             if (List < 0) continue;
+            if (Holds) Holds(K, Mats);
             for (uint32_t M = 0; M < Mats; M++)
             {
                 const int64_t Cm = List + 0x20 * (int64_t)M;
                 const uint16_t N = At<uint16_t>(I, Cm + 0x18);
                 const int64_t Bases = N ? Z.Off(Z.Pointer(Cm)) : -1, Masks = N ? Z.Off(Z.Pointer(Cm + 8)) : -1,
                               Channels = N ? Z.Off(Z.Pointer(Cm + 0x10)) : -1;
-                std::vector<Channel> Set1;
                 for (uint16_t B = 0; B < N; B++)
                 {
-                    Channel C;
-                    if (Bases >= 0)
-                        if (const int64_t P = Z.Off(Z.Pointer(Bases + 8 * B)); P >= 0) C.Base = Z.MaterialName(P);
+                    Raw C;
+                    if (Bases >= 0) C.Base = Z.Off(Z.Pointer(Bases + 8 * B));
                     if (Masks >= 0)
-                        if (const uint64_t A = Z.Pointer(Masks + 8 * B); Z.Off(A) >= 0) C.Mask = Z.ImageName(Z.Off(A)), C.MaskAddress = A;
-                    if (Channels >= 0)
+                        if (const uint64_t A = Z.Pointer(Masks + 8 * B); Z.Off(A) >= 0) C.Mask = Z.Off(A), C.MaskAddress = A;
+                    if (Channels >= 0) C.Channel = Channels + 0x40 * (int64_t)B;
+                    if (C.Channel >= 0)
                     {
-                        const int64_t Ch = Channels + 0x40 * (int64_t)B;
-                        const uint64_t Material = Z.Pointer(Ch);
-                        if (const int64_t P = Z.Off(Material); P >= 0) C.Material = Z.MaterialName(P), C.MaterialAddress = Material;
-                        C.Translation[0] = At<float>(I, Ch + 8), C.Translation[1] = At<float>(I, Ch + 0xc);
-                        C.Scale[0] = At<float>(I, Ch + 0x10), C.Scale[1] = At<float>(I, Ch + 0x14);
-                        C.Rotation = At<float>(I, Ch + 0x18), C.NormalBlend = At<float>(I, Ch + 0x1c), C.GlossBlend = At<float>(I, Ch + 0x20);
-                        C.Tint = At<uint32_t>(I, Ch + 0x24);
-                        if (const int64_t P = Z.Off(Z.Pointer(Ch + 0x28)); P >= 0) C.Detail = Z.ImageName(P);
-                        C.DetailHeight = At<float>(I, Ch + 0x30), C.DetailScale[0] = At<float>(I, Ch + 0x34), C.DetailScale[1] = At<float>(I, Ch + 0x38);
+                        const uint64_t Material = Z.Pointer(C.Channel);
+                        if (const int64_t P = Z.Off(Material); P >= 0) C.Material = P, C.MaterialAddress = Material;
+                        C.Detail = Z.Off(Z.Pointer(C.Channel + 0x28));
                     }
-                    if (C.Base.empty() && C.Mask.empty() && C.Material.empty()) continue;   // acts skips an empty one too
-                    Set1.push_back(std::move(C));
+                    F(K, M, C);
                 }
-                Out.Camos[K].push_back(std::move(Set1));
             }
         }
         return true;
+    }
+
+    void Lay(const ByteView& I, int64_t Ch, Channel& C)
+    {
+        using ExportNaming::At;
+        C.Translation[0] = At<float>(I, Ch + 8), C.Translation[1] = At<float>(I, Ch + 0xc);
+        C.Scale[0] = At<float>(I, Ch + 0x10), C.Scale[1] = At<float>(I, Ch + 0x14);
+        C.Rotation = At<float>(I, Ch + 0x18), C.NormalBlend = At<float>(I, Ch + 0x1c), C.GlossBlend = At<float>(I, Ch + 0x20);
+        C.Tint = At<uint32_t>(I, Ch + 0x24);
+        C.DetailHeight = At<float>(I, Ch + 0x30), C.DetailScale[0] = At<float>(I, Ch + 0x34), C.DetailScale[1] = At<float>(I, Ch + 0x38);
+    }
+
+    bool Read(const ZoneView& Z, int64_t Pos, WeaponCamo& Out)
+    {
+        if (const uint32_t Count = ExportNaming::At<uint32_t>(*Z.Image, Pos + 0x18); Count <= 4096) Out.Camos.resize(Count);
+        return Each(Z, Pos, [&](uint32_t K, uint32_t M, const Raw& R) {
+            Channel C;
+            if (R.Base >= 0) C.Base = Z.MaterialName(R.Base);
+            if (R.Mask >= 0) C.Mask = Z.ImageName(R.Mask), C.MaskAddress = R.MaskAddress;
+            if (R.Channel >= 0) Lay(*Z.Image, R.Channel, C);
+            if (R.Material >= 0) C.Material = Z.MaterialName(R.Material), C.MaterialAddress = R.MaterialAddress;
+            if (R.Detail >= 0) C.Detail = Z.ImageName(R.Detail);
+            if (C.Base.empty() && C.Mask.empty() && C.Material.empty()) return;   // acts skips an empty one too
+            Out.Camos[K][M].push_back(std::move(C));
+        }, [&](uint32_t K, uint32_t Sets) { Out.Camos[K].resize(Sets); });
     }
 
     void Filled(const ZoneView& Z, int64_t Pos, std::vector<bool>& Filled)

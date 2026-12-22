@@ -34,6 +34,7 @@ namespace MaterialSplit
         float GlossBias = 2.0f;
         bool GlossSqrt = false;
         Materials::Description::MetalEncoding Metal = Materials::Description::MetalEncoding::Linear;   // Grey: a metalness decoded
+        float ReflectanceRange[2] = { 1.0f, 0.0f };   // Description::ReflectanceRange
         bool operator<(const Output& O) const { return Suffix < O.Suffix; }
     };
 

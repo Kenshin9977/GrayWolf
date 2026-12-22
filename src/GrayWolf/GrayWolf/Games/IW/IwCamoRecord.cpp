@@ -282,6 +282,14 @@ IwCamoBook::Maker Wears(const Layout& L, bool ByGame, Places Of)
     M.Make = [L, Of = std::move(Of)](std::shared_ptr<const Json> Camo, std::string Display) -> std::shared_ptr<const Materials::ICamo> {
         return std::make_shared<Wear>(std::move(Camo), std::move(Display), L, Of);
     };
+    // (its layers it has a colour slot for: how it lays them plays no part)
+    M.Takes = [L](const Materials::Source& Base) {
+        std::string Out;
+        if (Base.BySemantic(L.WeaponMask) == nullptr) return Out;
+        for (int K = 0; K < Layers; K++)
+            if (Base.BySemantic(L.Colour + (uint32_t)K) != nullptr) Out += (char)('0' + K);
+        return Out;
+    };
     // Warzone's weapons of Cold War (t9) and of Vanguard (s4) take those games' camos, by the names (not read in a rule of the game)
     M.Suits = [ByGame](const std::string& Model, const Json& Camo) {
         const std::string Name = Camo.value("name", std::string());

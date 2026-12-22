@@ -141,7 +141,7 @@ std::unique_ptr<XImageDDS> GameBlackOps3::LoadXImage(const XImage_t& Image)
 
 void GameBlackOps3::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel)
 {
-    bool ExportColors = (SettingsManager::GetSetting("exportvtxcolor", "true") == "true");
+    const bool ExportColors = MeshDecode::KeepsColors();
     auto MeshInfo = CoDAssets::GameInstance->Read<BO3XModelMeshInfo>(ModelLOD.LODStreamInfoPtr);
 
     // loaded, else in the packages, none open failing the model

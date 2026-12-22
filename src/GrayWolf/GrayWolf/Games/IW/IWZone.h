@@ -7,6 +7,8 @@
 // in the .ff header, and the level's records they have in common.
 
 #include "Games/IW/IWMaterialBooks.h"
+#include "Games/IW/IwBaked.h"
+#include "Games/IW/IwLightGrid.h"
 #include "Games/IW/IwBesideZones.h"
 #include "ZonekitZone.h"
 
@@ -92,6 +94,7 @@ public:
         // title's record (OAT's IW3-IW5 structs, C2M's later ComPrimaryLights)
         int64_t Shadow = -1;
         int64_t Intensity = -1;              // a float beside a colour that is only a hue (-1: none)
+        bool HueTimesIntensity = false;      // the two multiplied into Light::Color (WWII)
         float Unit = 0;   // MapScene::LampUnit (0: not established for the title)
     };
 
@@ -106,7 +109,7 @@ public:
     struct VertexStreams
     {
         int64_t Positions = 0;   // 0: the records at MapLayout::Vertices
-        int64_t Colors = 0, Uvs = 0, Normals = 0;
+        int64_t Colors = 0, Uvs = 0, Normals = 0, LightmapUvs = 0;
     };
 
     // The level of a Ghosts, Advanced Warfare or MWR map zone, where the title keeps it. GfxWorld:
@@ -138,18 +141,27 @@ public:
         // else the layer block (vertexLayerDataSize u32, vld.data; -1: not read) in the asset holding
         // the vertices: the layered materials' later layers' UVs (Maps::NamedLayerUvs), a level in one zone
         int64_t LayerDataSize = -1, LayerData = -1;
+        bool LayerSecondColour = true;   // a composite of more than four layers keeps a second colour there
         const char* Clip = nullptr;
         int64_t DynCounts = 0x188, DynLists = 0x190;   // clipMap_t's two u16 counts and two pointers
         int64_t DynSize = 0, DynDestroyed = -1;
         DynPoseLayout DynPose;
         LightLayout Lights;
         int64_t ImageNameAt = 0;   // GfxImage's name, for the sky
+        // Material's constants (32 bytes each: a hash, 12 bytes of name, four floats): their pointer and count
+        // (u8); -1: not read. The sky's: hdrColorParms, skyRotationParms
+        int64_t MaterialConstants = -1, MaterialConstantCount = 0;
         int64_t SortedSurfaces = -1;   // GfxWorldDpvsStatic's sortedSurfIndex (u32), for the skies' surfaces (-1: not read)
         // clipMap_t's brushes (MapCollision.h; none when BrushSize is 0) in the asset of type Clip
         // (col_map_sp when unset), and the MapTriggers in MapEnts (-1: not read) with its records' shapes
         Maps::ClipLayout ClipBrushes;
         int64_t Triggers = -1;
         Maps::TriggerLayout TriggerShapes;
+        IwBaked::Layout Baked;         // the lightmaps (Count -1: not read)
+        // the level's look, for a game whose vision scales its lights: read once they are, before the lamps are baked;
+        // returns that scale
+        std::function<float(Maps::MapScene&)> Look;
+        IwLightGrid::Layout LightGrid;   // the placed models' light (Grid -1: not read)
         // the entity string's keys by number (Ghosts on: their script strings' token ids)
         std::span<const std::pair<uint32_t, const char*>> EntityKeys;
     };
@@ -262,6 +274,37 @@ protected:
         AddDynamicEntities(Scene, Models, Clip, Counts, Lists, Size, Destroyed, DynPoseLayout());
     }
     void AddPrimaryLights(Maps::MapScene& Scene, const LightLayout& L, const char* ComType = "com_map");
+    // what the lightmaps' reader (Games/IW/IwBaked.h) needs of the zone: the world at World, the lights
+    IwBaked::Source BakedSource(int64_t World, const LightLayout& L, const char* ComType, int64_t Exponent);
+    // The level's look (IWZone.Look.cpp, Games/IW/IwLook.h). The four floats of the constant of the material at
+    // Pos whose name starts with Name (MapLayout's places); false when it has none
+    bool MaterialConstant(int64_t Pos, const MapLayout& M, const char* Name, float Out[4]) const;
+    // the sky's look from the material it is drawn with (its factor, its turn), the panorama then in the sun's unit
+    void SkyFromMaterial(Maps::MapScene& Scene, int64_t Material, const MapLayout& M);
+    // a rawfile's text by its name, "" when the zone holds none
+    std::string RawfileText(const std::string& Name, const RawLayout& L) const;
+    // vision/<map>.vision into Scene.Vision; the one Infinite Warfare names by a string of a list (its name not read)
+    // Common: the zones that may hold it when the level's own has none, the first read first
+    bool ReadVision(Maps::MapScene& Scene, const RawLayout& L, const std::vector<std::string>& Common = {});
+    // A zone file beside this one, or in a folder there (a language's), read and walked; false: none
+    bool LoadBeside(const std::string& File, IwBeside::Set& Beside);
+    // the light set of maps/createart/<map>_lightsets_hdr.csv, this zone's or the localized zones' the game loads
+    // with it (fra_<map>, fra_patch_<map>)
+    bool ReadLightSet(Maps::MapScene& Scene);
+    // the two and what the games' passes make of them, for the titles from Advanced Warfare on: the frame's exposure,
+    // its tone curve, the film, and the sky's factor when the vision holds it (Infinite Warfare)
+    void ReadLook(Maps::MapScene& Scene, const std::vector<std::string>& Common = {});
+    // the level's fog off its art script (maps/createart/<map>_art.gsc, _fog.gsc, or _fog_hdr.gsc first) or its vision
+    void ReadFog(Maps::MapScene& Scene, const RawLayout& L);
+    // Ghosts' look: the vision's sky factor and its tonemapping asset (the frame's exposure, a Hable curve)
+    // Returns that strength of the primary lights, for the lamps baked with the lightmaps
+    float ReadIrisLook(Maps::MapScene& Scene);
+    // Modern Warfare 2's and 3's look, drawn in display values without an exposure: the vision's film and its
+    // strength of the primary lights, whose colours the exe then makes linear from sRGB (after AddPrimaryLights)
+    static void DisplayLight(const Maps::MapScene& Scene, float Color[3]);   // one light's colour made so
+    void ReadDisplayLook(Maps::MapScene& Scene, const RawLayout& L);
+    // brings a zone file of the install beside this one when its storage holds it (Battle.net); false: none
+    virtual bool PullBeside(const std::string&) { return false; }
 
     // Writes every LOD's surface pointer as that fixup does; Elsewhere gives the surfaces of a LOD
     // whose xmodelsurfs (its zone position) holds none here, 0 for none. Returns the LODs left

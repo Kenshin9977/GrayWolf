@@ -44,6 +44,8 @@ protected:
         bool GammaLights = false;
         // GfxSurface's lightmap (u8, 31 none; -1: not read), its primary light two bytes on (1 the sun)
         int64_t SurfaceLightmap = -1;
+        // the reflection probe (u8) a surface and a static model's draw record name (-1: not read)
+        int64_t SurfaceProbe = -1, SModelProbe = -1;
     };
     virtual MapLayout Map() const = 0;
     // clipMap_t's brushes (MapCollision.h); none by default

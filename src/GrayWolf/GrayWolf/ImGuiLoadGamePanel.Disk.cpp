@@ -387,7 +387,8 @@ void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGa
 {
     // the index as it is kept; its side file, when stale, caught up behind (StartCatchUp)
     auto Ix = DiskGame::ZoneIndex::Kept(Game, Options, Install);
-    if (Ix && !Ix->SideKept()) StartCatchUp(Game, Options, Install);
+    if (Ix) DiskGame::CamoIndex::Of(Game, Options, Install, Ix.get());   // (what the previews' lists of camos read of it)
+    if (Ix && (!Ix->SideKept() || !Game.CamosKept(Options))) StartCatchUp(Game, Options, Install);
     std::vector<std::string> Listed;
     {
         std::lock_guard<std::mutex> Lk(Mutex);
@@ -470,10 +471,12 @@ void LoadGamePanel::StartCatchUp(const DiskGame::IDiskGame& Game, const DiskGame
         WraithX::InitializeAPI();
         const auto Start = std::chrono::steady_clock::now();
         AppLog::Log().info("load game: the {} install index's camos, films and weapon parts caught up in the background", Game.Id());
-        const auto Ix = DiskGame::ZoneIndex::Kept(Game, O, Install, true, [&](size_t Done, size_t Count) {
+        const auto Step = [&](size_t Done, size_t Count) {
             std::lock_guard<std::mutex> Lk(Mutex);
             CatchUpStep = "zone " + std::to_string(std::min(Done + 1, Count)) + "/" + std::to_string(Count);
-        }, &CatchUpCancel);
+        };
+        const auto Ix = DiskGame::ZoneIndex::Kept(Game, O, Install, true, Step, &CatchUpCancel);
+        Game.KeepCamos(O, Step, &CatchUpCancel);
         const bool Made = Ix && Ix->SideKept();
         AppLog::Log().info("load game: the {} install index caught up: {} in {}", Game.Id(), Made ? "done" : "not made",
                            Clock(std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count()));

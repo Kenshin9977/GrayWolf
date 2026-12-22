@@ -410,11 +410,12 @@ namespace
     // with different metalness). The metalness is sampled at the colour map's texel (nearest).
     // Linear: metal = value, dielectric 0.04; Reflectance (WWII): Description::MetalEncoding.
     bool SpecularFromMetal(Builder::Work& Once, const fs::path& Colour, bool Gamma2, const fs::path& Metal, int Channel,
-                           Materials::Description::MetalEncoding Enc, fs::path& Diffuse, fs::path& F0)
+                           Materials::Description::MetalEncoding Enc, const float (&Range)[2], fs::path& Diffuse, fs::path& F0)
     {
         uint32_t Hash = 2166136261u;
         const char* EncTag = Enc == Materials::Description::MetalEncoding::Reflectance ? "r" : Enc == Materials::Description::MetalEncoding::ReflectanceLinear ? "v" : "l";
-        for (const char C : Metal.generic_string() + "#" + "rgba"[Channel & 3] + EncTag)
+        const std::string RangeTag = Range[0] != 1.0f || Range[1] != 0.0f ? std::format("{:.3f},{:.3f}", Range[0], Range[1]) : std::string();
+        for (const char C : Metal.generic_string() + "#" + "rgba"[Channel & 3] + EncTag + RangeTag)
             Hash = (Hash ^ (uint8_t)C) * 16777619u;
         char Tag[16];
         std::snprintf(Tag, sizeof(Tag), "_m%08x", Hash);
@@ -460,7 +461,7 @@ namespace
                     const size_t J = (size_t)(Y * MH / H) * MW + (size_t)(X * MW / W);
                     const double V = Mt[J * 4 + (Channel & 3)] / 255.0;
                     float Mf = 0, Df = 0;
-                    Materials::FromReflectance(Enc, (float)V, Mf, Df);
+                    Materials::FromReflectance(Enc, (float)V * Range[0] + Range[1], Mf, Df);
                     const double Metalness = Mf, Dielectric = Df;
                     for (int K = 0; K < 3; K++)
                     {
@@ -712,7 +713,7 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
     {
         fs::path Diffuse, F0;
         if (SpecularFromMetal(*Done, (Dir / fs::path(Albedo.Path)).lexically_normal(), D.AlbedoGamma == 2.0f,
-                              (Dir / fs::path(D.Metalness.Path)).lexically_normal(), D.Metalness.Channel, D.MetalEnc, Diffuse, F0))
+                              (Dir / fs::path(D.Metalness.Path)).lexically_normal(), D.Metalness.Channel, D.MetalEnc, D.ReflectanceRange, Diffuse, F0))
         {
             const fs::path Parent = fs::path(Albedo.Path).parent_path();
             Albedo.Path = (Parent / Diffuse.filename()).generic_string();

@@ -99,6 +99,7 @@ void ApplyExportOverrides(const CliOptions& Options)
     if (!Options.AudioFormat.empty()) { const std::string V = Strings::ToUpper(Options.AudioFormat); SettingsManager::SetRunSetting("exportsnd", V); }
     if (Options.Lods)                 SettingsManager::SetRunSetting("exportalllods", "true");
     if (Options.KeepImages)           SettingsManager::SetRunSetting("keep_previous_images", "true");
+    if (!Options.ImageCache.empty())  SettingsManager::SetRunSetting("image_cache", std::filesystem::absolute(Options.ImageCache).string());
     if (Options.CdnImages)            SettingsManager::SetRunSetting("cdn_images", "on");
     if (!Options.ImageLists.empty())
     {

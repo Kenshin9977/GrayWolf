@@ -80,6 +80,7 @@ struct CliOptions
     std::string AnimFormat;  // --anim-format: cast|seanim|xanim_export|xanim_bin|none, comma list
     std::string XAnimRig;    // --xanim-rig: the model (.xmodel_bin, .xmodel_export) XANIM_BIN anims are posed on (setting xanim_bin_rig)
     std::string ImageFormat; // --image-format: png|tga|dds (sets exportimg)
+    std::string ImageCache;  // --image-cache <dir>: images shared by exports of one game (setting image_cache)
     bool KeepImages = false; // --keep-images: an image file already there is neither written nor pulled again
     bool CdnImages = false;  // --cdn-images: the high mips only the game's CDN holds fetched from it (setting cdn_images)
     std::string UiRes;       // --ui-res: 4k|1080|all, which BO4 UI resolution zones to read (4k)
@@ -111,6 +112,7 @@ struct CliOptions
     std::string Decompile;   // --decompile[=on|off]: compiled scripts also decompiled (off)
     std::string WithHeads;   // --with-heads[=first|all|off]: also each character's body with its head joined (off)
     std::string MapTextures; // --map-textures: full|2k|1k|none, map textures above it copied smaller (full); none: geometry only
+    std::string MapTexturesEncoder; // --map-textures-encoder: best|fast, how those copies are compressed (best)
     std::string Language;    // --language: auto|english|french|...: CoD1/CoD2, whose localized archives win (auto: --languages')
     std::string Languages;   // --languages: all|auto|en,fr...: the languages exported (DiskGame::ExportOptions::Languages; all)
     std::string Unit;        // --unit: Centimeter|Meter|Inch (model export scale)

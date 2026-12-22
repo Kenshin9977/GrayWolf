@@ -24,6 +24,10 @@ namespace ColdWar
         // an image's largest mip, decoded: its raw pixels (no file header), size and DXGI format
         std::function<bool(int64_t Image, std::vector<uint8_t>& Pixels, uint32_t& Width, uint32_t& Height)> Pixels;
         std::function<std::string(int64_t Image)> ImageName;
+        // a material pointer's material, added to the scene: its name there, "" when it is not read
+        std::function<std::string(uint64_t Address)> Material;
+        // the arrays of so many bytes the terraingfx at Pos holds inline, in the file's order (no pointer leads to them)
+        std::function<std::vector<int64_t>(int64_t Pos, int64_t Bytes)> Inline;
     };
 
     // The grid's resolution: every heightmap sample unless a surface's quads exceed these (then

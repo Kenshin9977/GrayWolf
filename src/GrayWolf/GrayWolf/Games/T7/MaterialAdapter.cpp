@@ -44,12 +44,21 @@ namespace
     {
         const Materials::Recipe* R = RecipeWith(M, "backlit");
         const Materials::Source::Image* Thickness = M.BySemantic(ThicknessMap);
-        if (R == nullptr || Thickness == nullptr) return;
+        if (R == nullptr || Thickness == nullptr || R->count("backlit_technique") == 0) return;
         const size_t Technique = (size_t)std::stoul(R->at("backlit_technique"));
         static const std::vector<uint8_t> None;
         const std::vector<uint8_t>& Cb = Technique < M.Constants.size() ? M.Constants[Technique] : None;
         D.Transmission.Image = { Thickness->Path, (int)std::string("rgba").find(R->count("thickness_channel") ? R->at("thickness_channel")[0] : 'r'), true };
         for (int c = 0; c < 3; c++) D.Transmission.Color[c] = Materials::RecipeFloat(*R, "backlight_color", Cb, c, 1.0f);
+    }
+
+    // The deferred sets' light through (vegetation, lit_backlit: the table's scatter_ fields)
+    void DescribeThrough(const Materials::Source& M, Materials::Description& D)
+    {
+        const Materials::Recipe* R = M.Techset.empty() ? nullptr : Materials::ShadingRecipe("t7", TechsetName(M));
+        if (R == nullptr || R->count("scatter_technique") == 0) return;
+        const size_t Technique = (size_t)std::stoul(R->at("scatter_technique"));
+        if (Technique < M.Constants.size()) TreyarchMaterials::DescribeThrough(*R, M.Constants[Technique], M, D);
     }
 
     // What the forward shader writes as alpha (the 17 *transparent* technique sets of zm_island read):
@@ -70,6 +79,9 @@ namespace
             const size_t Technique = (size_t)std::stoul(G->at("glass_technique"));
             if (G->count("glass_tint") && Technique < M.Constants.size() && !M.Constants[Technique].empty())
                 D.OpacityValue = std::clamp(0.08f + (0.92f * Materials::RecipeFloat(*G, "glass_tint", M.Constants[Technique], 0, 0.0f)), 0.0f, 1.0f);
+            // its opacity goes to 1 at a grazing view, its reflection is whole
+            D.Glass.On = true;
+            D.Glass.Opacity = D.OpacityValue, D.Glass.HasBody = D.OpacityValue >= 0.0f;
             return;
         }
         const std::string T = TechsetName(M);
@@ -77,7 +89,7 @@ namespace
         const bool Decal = Row != nullptr && Row->count("blend") != 0;
         if (Decal && !Row->count("reveal_technique"))
         {
-            TreyarchMaterials::DescribeState(*Row, D);
+            TreyarchMaterials::DescribeState(*Row, D, &M);
             return;
         }
         if (!Decal && T.find("transparent") == std::string::npos) return;
@@ -234,8 +246,13 @@ namespace
             DescribeSurface(M, D);
             if (M.BySemantic(ColorMapDetail2) && M.BySemantic(MixMap)) DescribeLayers(M, D);
             if (D.Layers.empty()) DescribeColor(M, D);   // the layers carry their own tints
+            // the gbuffer technique's surface, as its shader computes it
+            constexpr size_t Gbuffer = 3, LevelWeather = 12;     // (the block a map adds: T7Zone::CompleteMapMaterials)
+            if (Gbuffer < M.Constants.size())
+                TreyarchMaterials::DescribeSurface(Materials::SurfaceRecipe("t7", TechsetName(M)), { M.Constants[Gbuffer], {}, M.Constants.size() > LevelWeather ? ByteView(M.Constants[LevelWeather]) : ByteView() }, M, D);
             DescribeEmissive(M, D);
             DescribeBacklight(M, D);
+            DescribeThrough(M, D);
         }
     };
     const T7Materials Adapter;

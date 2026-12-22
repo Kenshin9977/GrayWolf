@@ -2,6 +2,7 @@
 
 #include "ByteView.h"
 #include "DiskGame.h"
+#include "Games/IW/IwMaterial64.h"
 
 #include <array>
 #include <cstdint>
@@ -28,7 +29,9 @@ namespace IWMaterialBooks
         uint8_t Rows = 0, Cols = 0;
         std::string Techset;
         int SortKey = -1;
-        uint8_t State = 0;   // Layout::State
+        uint8_t State = 0;                  // Layout::State, or Whole's (IwMaterial::State), or RowState's
+        uint32_t Surface = 0xffffffff;      // its surface flags (Layout::Surface), all ones: not read
+        std::vector<uint8_t> Constants;     // its constants: {u32 semantic, 16 bytes} rows (Layout::Constants), or Whole's MaterialConstantDefs
     };
     // a zone's book, kept on disk and read in place (IWMaterialBooks.cpp)
     class Book;
@@ -47,11 +50,18 @@ namespace IWMaterialBooks
         // its u8 atlas row and column counts, its techset pointer (the name at 0; a hashed title's
         // hash) and its u8 sort key (-1: not read).
         int64_t AtlasRows = -1, AtlasCols = -1, Techset = -1, SortKey = -1;
+        // where the title's Material keeps its technique set, sort key, state and constants, all booked then
+        // (Techset and SortKey not read); null: none
+        const IwMaterial::Layout* Whole = nullptr;
         // with a sort key: what else the title reads of a material's bytes (its state, a set of its own
         // flags), given them and the word at StateWord of its state table's entry k, StateSize bytes each
         // (States: the table's pointer); null: none
         uint8_t (*State)(const std::array<uint8_t, 0x148>& Material, const std::function<uint32_t(int K)>& Entry) = nullptr;
         int64_t States = -1, StateSize = 0, StateWord = 0;
+        // its surface flags (u32) and its constants, records {u32 semantic, 16 bytes} (their count a u8): a book with
+        // them keeps both (Constants < 0: not read)
+        int64_t Surface = -1, ConstantCount = -1, Constants = -1;
+        bool WithConstants() const { return Constants >= 0; }
         // A book of its own, of one text a material (Extra::Techset) read by Note from the zone, its material at Pos
         // and where a pointer field leads: by the material's name without its folder, no images; "" not kept (not a
         // hashed title's). Kept beside the others
@@ -59,7 +69,7 @@ namespace IWMaterialBooks
         Reader Note = nullptr;
         const char* NoteKey = "";   // what its file's name says of it: another when Note reads otherwise
         bool WithAtlas() const { return AtlasRows >= 0 && AtlasCols >= 0; }
-        bool WithExtras() const { return WithAtlas() || (Hashed && SortKey >= 0); }
+        bool WithExtras() const { return WithAtlas() || Whole != nullptr || (Hashed && SortKey >= 0); }
         // A hashed title's (Modern Warfare III, Black Ops 7): a material and its images named by the
         // name hash at their 0 (under HashMask; the book keeps it in hex; all ones: no image), its
         // slots {u8 semantic, u8 image} at the pointer at Slots (count u8 ImageCount) picking from
@@ -99,6 +109,8 @@ namespace IWMaterialBooks
         bool Find(const std::string& Name, ImageList& Out);
         // the material's atlas grid, techset and sort key, false when no book has them (Layout::WithExtras)
         bool Details(const std::string& Name, Extra& Out);
+        // what the 64-bit readers read of it (Layout::Whole)
+        bool Whole(const std::string& Name, IwMaterial::Details& Out);
         // How many headers a book filled (Filled) and how many none did (Unfilled)
         void Measure(DiskGame::Totals& T, const char* Filled, const char* Unfilled) const;
 

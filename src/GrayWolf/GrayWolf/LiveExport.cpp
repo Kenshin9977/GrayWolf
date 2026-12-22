@@ -482,6 +482,7 @@ namespace
                     }
                     // its alpha channel or none, for the materials' sidecar (Materials::WriteSidecar)
                     ExportWriters::NoteImageAlpha(FullImagePath, *ImageData);
+                    ExportWriters::NoteImageVariance(FullImagePath, Image::TakeNormalVariance());
 
                     // Remember it so the next model that wants it can copy rather than redo
                     if (std::filesystem::is_regular_file(FullImagePath, Ec))
@@ -883,7 +884,6 @@ Materials::Source LiveExport::SourceOf(const XMaterial_t& Mat)
     Src.Name = Strings::Replace(Mat.MaterialName, "@", "_");   // as the model file names it
     Src.Techset = Mat.TechsetName;
     Src.Constants = Mat.Constants;
-    Src.Paints = Mat.Paints;
     Src.SortKey = Mat.SortKey;
     Src.MultipliesTarget = Mat.MultipliesTarget;
     Src.AlphaTested = Mat.AlphaTested;

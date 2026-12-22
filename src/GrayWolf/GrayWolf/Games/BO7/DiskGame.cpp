@@ -31,7 +31,9 @@
 #include "Games/IW/IwctxAnimOwners.h"
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwLanguageNames.h"
+#include "Games/IW/IwSky.h"
 #include "Games/IW/IwTerrain.h"
+#include "Games/IW/IwVision.h"
 #include "Games/Treyarch/TreyarchPackages.h"
 #include "SettingsManager.h"
 #include "Strings.h"
@@ -1497,6 +1499,10 @@ namespace
     // float 20), models 0x90 (16 bytes, the XModel at 0)
     constexpr int64_t SModels = 0x258, SmModelCount = 4, SmInstCount = 8, SmPlaceCount = 0xc, SmModels = 0x90, SmInsts = 0xa0,
                       SmPlacements = 0x128;
+    // The baked light (BakedPages.h; proven on mp_sat_flushed, mp_sat_sm_onsen, mp_rex_m_library and
+    // mp_rex_rm_shipment): a vertex's lightmap uv, 2 x u16 / 65535, its offset at 48 of the draw data (0: none); each
+    // placement's box, u32 each, at 0xe8 of GfxWorldStaticModels; the transient zone's records: Spec::TzLightmap, TzBoxes
+    constexpr int64_t DtLightmapUv = 48, SmLights = 0xe8;
 
     bool BO7Zone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
     {
@@ -1520,6 +1526,7 @@ namespace
             bool Ok = false;
         };
         std::unordered_map<int32_t, DrawData> Zones;
+        std::vector<BakedPages::Records> LightZones;
         const auto AddZone = [&](uint64_t Tz, const uint8_t* Buf, size_t BufSize, uint64_t Base) {
             DrawData D;
             const uint64_t Draw = Tz + (uint64_t)Family.TzDraw;
@@ -1532,6 +1539,8 @@ namespace
                    PackAt - Base < BufSize;
             if (D.Ok) D.Indices = IdxAt - Base, D.Tables = TabAt - Base, D.Packed = PackAt - Base;
             const int32_t Index = Get<int32_t>(Tz + (uint64_t)Family.TzIndex);
+            if (Family.TzLightmap > 0 && std::none_of(LightZones.begin(), LightZones.end(), [&](const auto& Z) { return Z.Zone == (uint32_t)Index; }))
+                LightZones.push_back({ (uint32_t)Index, Get<uint64_t>(Tz + (uint64_t)Family.TzLightmap), Get<uint64_t>(Tz + (uint64_t)Family.TzBoxes) });
             const auto Have = Zones.find(Index);
             if (Have == Zones.end() || (!Have->second.Ok && D.Ok)) Zones[Index] = D;
         };
@@ -1604,6 +1613,24 @@ namespace
                 if (Uv + (L + 2) * 8 <= Z->second.PosSize) std::memcpy(Out + L * 2, Z->second.Pos + Uv + (L + 1) * 8, 8);
             return N;
         };
+        // the zones' lightmap pages, and a vertex's uv in its zone's
+        const BakedPages::Locate LightAt = [this](uint64_t A, uint64_t N) { return Locate(A, N); };
+        const BakedPages::Counters LightCount = [this](const std::string& N) -> size_t& { return Counter(N); };
+        std::map<uint32_t, int> Pages;
+        BakedPages::AddLightmaps(Scene, *Family.Light, LightAt, LightZones, Pages, LightCount);
+        const Maps::WorldBuilder::FetchLightmapUv LightmapUv = [&](uint32_t Key, float* Out) {
+            const auto It = std::upper_bound(FirstKey.begin(), FirstKey.end(), Key);
+            if (It == FirstKey.begin() || It == FirstKey.end()) return false;
+            const uint32_t S = (uint32_t)(It - FirstKey.begin() - 1), I = Key - FirstKey[S];
+            const int64_t D = Data + (int64_t)At<uint32_t>(Img, Surfaces + (int64_t)S * SurfaceSize + SfData) * DataSize;
+            const auto Z = Zones.find((int32_t)At<uint32_t>(Img, D + DtZone));
+            const uint64_t Uv = At<uint32_t>(Img, D + DtLightmapUv) + (uint64_t)I * 4;
+            if (Z == Zones.end() || !Z->second.Ok || Uv + 4 > Z->second.PosSize) return false;
+            uint16_t Packed[2];
+            std::memcpy(Packed, Z->second.Pos + Uv, 4);
+            for (int K = 0; K < 2; K++) Out[K] = (float)Packed[K] / 65535.0f;
+            return true;
+        };
         // a surface's material, nullopt when the game never draws it (caulk, a shadow caster): no surface then
         std::unordered_map<uint32_t, std::optional<std::string>> Materials;
         const auto MaterialOf = [&](uint32_t Index) -> const std::optional<std::string>& {
@@ -1645,6 +1672,9 @@ namespace
                 Counter("map_triangles_not_drawn") += Faces;
                 return;
             }
+            const auto Page = Pages.find((uint32_t)Z->first);
+            const int Lightmap = Page == Pages.end() || At<uint32_t>(Img, D + DtLightmapUv) == 0 ? -1 : Page->second;
+            if (!Pages.empty()) Counter(Lightmap < 0 ? "map_surfaces_without_lightmap" : "map_lightmapped_surfaces") += 1;
             const uint32_t TableCount = At<uint16_t>(Img, Sf + SfTables);
             const uint64_t TableAt = Dz.Tables + (uint64_t)At<uint32_t>(Img, Sf + SfTable) * 32;
             const uint64_t PackedAt = Dz.Packed + At<uint32_t>(Img, Sf + SfPacked);
@@ -1658,9 +1688,9 @@ namespace
                     Counter("map_triangles_unread") += 1;
                     continue;
                 }
-                if (!Mesh.Triangle(*Material, FirstKey[S] + X[0], FirstKey[S] + X[1], FirstKey[S] + X[2])) Counter("map_triangles_unread") += 1;
+                if (!Mesh.Triangle(*Material, FirstKey[S] + X[0], FirstKey[S] + X[1], FirstKey[S] + X[2], Lightmap)) Counter("map_triangles_unread") += 1;
             }
-        }, MoreUvs);
+        }, MoreUvs, Pages.empty() ? Maps::WorldBuilder::FetchLightmapUv() : LightmapUv);
 
         // ---- the static models: an instance record names a model and a run of placements. A
         // model in this zone is read by ExportMap; one a transient zone defines is read here.
@@ -1695,12 +1725,18 @@ namespace
             Beside.emplace(Address, Added ? N : std::string());
             return Added ? N : std::string();
         };
+        // the spline models: the records of kind 1 (u16 6), their placements one run
+        const IwSplines::Reader Splines(Img, Sm, *Family.Splines, [this](int64_t Field) { return Off(PointerAt(Field)); });
+        uint32_t FirstSplined = UINT32_MAX;
+        for (uint32_t K = 0; Insts >= 0 && K < InstCount; K++)
+            if (const int64_t Rec = Insts + (int64_t)K * 24; At<uint16_t>(Img, Rec + 6) == 1) FirstSplined = (std::min)(FirstSplined, At<uint32_t>(Img, Rec));
         size_t Placed = 0;
         for (uint32_t K = 0; SModelsAt >= 0 && Insts >= 0 && Places >= 0 && K < InstCount; K++)
         {
             const int64_t Rec = Insts + (int64_t)K * 24;
             const uint32_t FirstPlace = At<uint32_t>(Img, Rec), Count = At<uint16_t>(Img, Rec + 4);
             const uint16_t Model = At<uint16_t>(Img, Rec + 8);
+            const bool Splined = At<uint16_t>(Img, Rec + 6) == 1;
             if (Model >= ModelCount) continue;
             const uint64_t Address = PointerAt(SModelsAt + (int64_t)Model * 16);
             const std::string ModelName = NameOf(Address);
@@ -1719,12 +1755,57 @@ namespace
                 Maps::Instance In = Maps::PackedPlacement(Img, P, true);
                 In.Name = "smodel_" + std::to_string(J);
                 In.Model = ModelName;
-                Scene.StaticInstances.push_back(In);
+                In.LightIndex = (int64_t)J;
+                // (a spline model's number in the list of their instances counts from the first of them)
+                if (Splined) Splines.Add(Scene, std::move(In), J - FirstSplined);
+                else Scene.StaticInstances.push_back(std::move(In));
                 Placed++;
             }
         }
+        BakedPages::AddModelLight(Scene, *Family.Light, LightAt, LightZones, PlaceCount, PointerAt(Sm + SmPlacements), PointerAt(Sm + SmLights), true,
+                                  Family.Title, LightCount);
         if (Dbg)
             std::fprintf(Dbg, "[map] static models %u instances %u placements %u placed %zu\n", ModelCount, InstCount, PlaceCount, Placed);
+
+        // ---- the sun and the lamps: com_map's ComWorld (pointer 8; count u32 0x5c, array 0x60, 0x118-byte records;
+        // proven on mp_sat_flushed): intensity 56, colour 64, direction 76, origin 100, radius 112, cosHalfFovOuter 140,
+        // flags 184 (4: a lamp, else a sun), kind 185 (its low bits 2: a spot). Lights with no intensity are dummies. A
+        // map whose com_map holds none has its sun in its lightstate (Modern Warfare 4)
+        if (Family.TzLightmap > 0)
+        {
+            const int64_t Com = Root("com_map"), Lit = Com < 0 ? -1 : Off(PointerAt(Com + 8));
+            const uint32_t Count = Lit < 0 ? 0 : At<uint32_t>(Img, Lit + 0x5c);
+            const int64_t Lights = Lit < 0 ? -1 : Off(PointerAt(Lit + 0x60));
+            for (uint32_t K = 0; Lights >= 0 && K < Count && Lights + (int64_t)(K + 1) * 0x118 <= (int64_t)Img.size(); K++)
+            {
+                const int64_t Rec = Lights + (int64_t)K * 0x118;
+                Maps::Light Out;
+                Out.Intensity = At<float>(Img, Rec + 56);
+                if (!(Out.Intensity > 0)) continue;
+                for (int J = 0; J < 3; J++)
+                {
+                    Out.Color[J] = At<float>(Img, Rec + 64 + J * 4);
+                    Out.Dir[J] = At<float>(Img, Rec + 76 + J * 4);
+                    Out.Origin[J] = At<float>(Img, Rec + 100 + J * 4);
+                }
+                const bool Spot = (Img[(size_t)(Rec + 185)] & 7) == 2;
+                Out.Kind = !(Img[(size_t)(Rec + 184)] & 4) ? Maps::Light::Type::Sun : Spot ? Maps::Light::Type::Spot : Maps::Light::Type::Point;
+                Out.Radius = At<float>(Img, Rec + 112);
+                if (Spot) Out.CosHalfFovOuter = At<float>(Img, Rec + 140), Out.CosHalfFovInner = At<float>(Img, Rec + 144);
+                Counter(Out.Kind == Maps::Light::Type::Sun ? "map_suns" : "map_lamps")++;
+                Scene.Lights.push_back(Out);
+            }
+            if (const int64_t State = Root("lightstate"); State >= 0) BakedPages::AddLightStateSun(Scene, Img.data() + State);
+            BakedPages::LiveLights(Scene, 1000.0f / Family.LightUnit);
+            // its vision set (a visionset asset: the text's length u32 8, the text 0x10); those seen name no range
+            if (const int64_t Vs = Root("visionset"); Vs >= 0)
+                if (const uint8_t* Text = Locate(PointerAt(Vs + 0x10), At<uint32_t>(Img, Vs + 8)))
+                {
+                    Scene.Vision.Name = Scene.Name;
+                    IwVision::Parse(std::string((const char*)Text, At<uint32_t>(Img, Vs + 8)), Scene.Vision);
+                }
+            if (!IwVision::Look(Scene, LightCount)) BakedPages::StandInExposure(Scene, Family.LightUnit, LightCount);
+        }
 
         // ---- the terrain: vhmdata's heightmap, drawn where stterrain says (Games/IW/IwTerrain.h)
         if (const int64_t Vhm = Family.Terrain != nullptr ? Root("vhmdata") : -1; Vhm >= 0)
@@ -1964,6 +2045,11 @@ namespace
             Counter("map_scriptables") += Count;
             Counter("map_scriptable_instances") += Dynamic;
         }
+
+        IwSky::OfZone(Scene, 31, 58, IwSky::Texels, [&](const auto& Take) {
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "material") && Take(GameBlackOps7::ReadXMaterial(Live().Origin() + I.Pos, Family.Material))) return;
+        });   // (Modern Warfare 4's the same places)
 
         // ---- the entities (EntityStrings), then the spawn points: where a Radiant map or a usermap
         // puts the player (the scriptable instances are drawn above)

@@ -82,7 +82,8 @@ namespace
         case 74: case 75: case 77: case 78: case 83: case 84: case 95: case 96: case 98: case 99: return Blocks * 16;
         case 2: return (uint64_t)Width * Height * 16;   // R32G32B32A32_FLOAT (mp_rivet's mtl_ind_light_led_worklight_e)
         case 10: return (uint64_t)Width * Height * 8;   // R16G16B16A16_FLOAT
-        case 24: case 28: case 29: case 34: return (uint64_t)Width * Height * 4;
+        case 24: case 28: case 29: case 34: case 67: return (uint64_t)Width * Height * 4;
+        case 49: return (uint64_t)Width * Height * 2;
         case 61: case 62: return (uint64_t)Width * Height;
         default: return 0;
         }
@@ -100,7 +101,7 @@ namespace
         IWMaterialBooks::Layout L;
         L.Profile = "iw7";
         L.ImageCount = 0x30, L.Images = 0x40, L.ImageName = ImageNameAt;
-        L.SortKey = 0xa, L.AtlasRows = 0xb, L.AtlasCols = 0xc, L.Techset = 0x38;
+        L.AtlasRows = 0xb, L.AtlasCols = 0xc, L.Whole = &IwMaterial::InfiniteWarfare;
         return L;
     }
     // how a weapon's material lays a camo (IW7Camos::Places), a book of their own
@@ -350,13 +351,10 @@ namespace
             if (!On) return;
             ImagesServed.emplace(GameInfiniteWarfare::ImagesElsewhere,
                                  [this](const std::string& Name, IWMaterialBooks::ImageList& Out) { return Books.Find(Name, Out); });
-            DetailsServed.emplace(GameInfiniteWarfare::DetailsElsewhere, [this](const std::string& Name, std::string& Techset, int& SortKey) {
-                IWMaterialBooks::Extra E;
-                if (!Books.Details(Name, E)) return false;
-                Techset = E.Techset, SortKey = E.SortKey;
-                return true;
-            });
+            DetailsServed.emplace(IwMaterial::Elsewhere, [this](const std::string& Name, IwMaterial::Details& Out) { return Books.Whole(Name, Out); });
         }
+        // surfaces drawn into shadow maps only (shadowcaster, caulk_shadow) are left out of a map
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
         void DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const override;   // with the images
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
         // how the anim owners and the heads read it (IwZoneAnimOwners.h)
@@ -440,7 +438,7 @@ namespace
         IwBeside::Set Beside;   // a campaign level's transient zones (TransientsBeside)
         // the readers' lookups into Books while the zone is served (after Books: they end first)
         std::optional<CoDAssets::Scoped<decltype(GameInfiniteWarfare::ImagesElsewhere)>> ImagesServed;
-        std::optional<CoDAssets::Scoped<decltype(GameInfiniteWarfare::DetailsElsewhere)>> DetailsServed;
+        std::optional<CoDAssets::Scoped<decltype(IwMaterial::Elsewhere)>> DetailsServed;
 
         // A campaign level's transient zones, <level>_<part>_tr.ff beside it, each walked alone
         // (Games/IW/IwBesideZones.h): their gfxworld_transient_zone (number i32 8, count u32 0xc,
@@ -783,6 +781,13 @@ namespace
         // degrees on all of mp_flip's 130 lamps and mp_desert's 53, where 76 holds 0)
         M.Lights.CosHalfFov = 100;
         M.Lights.Unit = Maps::CandelaAtOneInch;
+        // the lightmaps (Games/IW/IwBaked.h): count 0xb8 of the draw, an array of pointers to a name and three images
+        M.Baked.Count = 0xa8 + 0xb8, M.Baked.Pages = 0xa8 + 0xc0, M.Baked.Three = true, M.Baked.SunEverywhere = true;
+        M.Baked.Format = ImageFormatAt, M.Baked.Size = ImageBytesAt, M.Baked.Width = ImageWidthAt, M.Baked.Height = ImageWidthAt + 2;
+        M.Baked.Pixels = ImagePixelsAt, M.Baked.Name = ImageNameAt;
+        // the light probes (Games/IW/IwLightGrid.h): GfxLightGridProbeData at 0x2c0 + 0x5e8, a static model's own at 0x8c
+        M.LightGrid.Probes = 0x2c0 + 0x5e8, M.LightGrid.ProbeCount = 0x30, M.LightGrid.ProbeData = 0x38, M.LightGrid.ProbePlaces = 0x58;
+        M.LightGrid.OwnProbe = 0x8c, M.LightGrid.OwnCount = 0, M.LightGrid.OwnData = 0x10;
         M.ImageNameAt = ImageNameAt;
         M.EntityKeys = IW7Keys::EntityKeys;
         return M;
@@ -791,6 +796,7 @@ namespace
     bool IW7Zone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
     {
         if (!ReadLevel(Scene, Models, Level(), GameInfiniteWarfare::ReadXMaterial)) return false;
+        ReadLook(Scene);
         ReadCollision(Scene);
         Maps::TriggerLayout Triggers;   // MapEnts' MapTriggers at 0x18, its models 0x20 bytes
         Triggers.ModelSize = 0x20;
@@ -1037,6 +1043,12 @@ namespace
         }
         // only the models the game puts a camo on (their materials' second layer is the camo's)
         bool MayWearCamo(const std::string& Model) const override { return IW7Camos::Takes(Model); }
+        // (its camos kept beside the index behind the GUI, IwCamoBook)
+        bool CamosKept(const DiskGame::ExportOptions& Options) const override { return IwCamoBook::Kept(*this, Options); }
+        void KeepCamos(const DiskGame::ExportOptions& Options, const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel) const override
+        {
+            IwCamoBook::Keep(*this, Options, Step, Cancel);
+        }
     };
 
     const IW7Game Game;

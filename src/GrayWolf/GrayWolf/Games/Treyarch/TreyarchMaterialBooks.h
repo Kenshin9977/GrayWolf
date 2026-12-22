@@ -7,6 +7,7 @@
 // (MaterialLayout) and their common zones.
 
 #include "ByteView.h"
+#include "DiskGame.h"
 #include "FastFile.h"
 
 #include <cstdint>
@@ -32,6 +33,10 @@ namespace Treyarch
     // refused, with why, when the free memory does not hold it
     bool ReadCommonZone(const std::string& Ff, const char* Profile, const std::set<std::string>& Types, bool DerefAssetPointers, bool CheckMemory,
                         CommonZone& Out, std::string& Error);
+
+    // The file a book of Ff (with its update patch) read by Profile's tables is kept in: in BookDir, made
+    // when missing; Kind is its version and extension (".v4.book"). "" when the profile does not load
+    std::string BookFile(const std::string& Ff, const char* Profile, const std::string& BookDir, const char* Kind, std::string& Error);
 
     // What a defining zone gives a header: its images (name hash, semantic hash) in slot order, its
     // technique set's name hash, its constant blob, its instance data (Cold War), whether it is never drawn
@@ -75,8 +80,9 @@ namespace Treyarch
             : Books(std::move(Books)), Next(std::move(Next)) {}
 
         bool Find(uint64_t Material, MaterialElsewhere& Out);
-        size_t Found() const { return Booked.size(); }      // the distinct headers a book filled
-        size_t Missing() const { return NotBooked.size(); } // and those none did
+        // the run's report: how many distinct headers a book filled, how many none did, and which (Name: a
+        // hash's name, "" when unknown)
+        void Measure(DiskGame::Totals& T, const std::string& Zone, const std::function<std::string(uint64_t)>& Name) const;
 
     private:
         std::vector<std::shared_ptr<const MaterialBook>> Books;

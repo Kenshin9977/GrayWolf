@@ -156,12 +156,28 @@ namespace IWMaterialBooks
                 if (L.WithExtras())
                 {
                     Extra E;
-                    E.Rows = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasRows), E.Cols = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasCols);
+                    if (L.WithAtlas()) E.Rows = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasRows), E.Cols = ExportNaming::At<uint8_t>(Z, I.Pos + L.AtlasCols);
+                    if (const IwMaterial::Layout* W = L.Whole)
+                    {
+                        if (const int64_t T = Ptr(I.Pos + W->Techset); T >= 0) E.Techset = Unprefixed(Str(T));
+                        if (W->SortKey >= 0) E.SortKey = ExportNaming::At<uint8_t>(Z, I.Pos + W->SortKey);
+                        if (const int64_t T = Ptr(I.Pos + W->States); T >= 0)
+                            E.State = IwMaterial::StateOf(*W, [&](int64_t At) { return ExportNaming::At<uint8_t>(Z, I.Pos + At); },
+                                                          [&](int K) { return ExportNaming::At<uint32_t>(Z, T + K * W->StateSize + W->StateWord); });
+                        const int64_t T = Ptr(I.Pos + W->Constants), N = 0x20ll * ExportNaming::At<uint8_t>(Z, I.Pos + W->ConstantCount);
+                        if (T >= 0 && N > 0 && T + N <= (int64_t)Z.size()) E.Constants.assign(Z.data() + T, Z.data() + T + N);
+                    }
                     if (const int64_t T = L.Techset >= 0 ? Ptr(I.Pos + L.Techset) : -1; T >= 0) E.Techset = Unprefixed(Str(T));
                     if (L.SortKey >= 0) E.SortKey = ExportNaming::At<uint8_t>(Z, I.Pos + L.SortKey);
                     if (const int64_t T = L.State ? Ptr(I.Pos + L.States) : -1; T >= 0)
                         E.State = L.State(ExportNaming::At<std::array<uint8_t, 0x148>>(Z, I.Pos),
                                           [&](int K) { return ExportNaming::At<uint32_t>(Z, T + K * L.StateSize + L.StateWord); });
+                    if (L.WithConstants())
+                    {
+                        E.Surface = ExportNaming::At<uint32_t>(Z, I.Pos + L.Surface);
+                        const int64_t Rows = Ptr(I.Pos + L.Constants), Bytes = (int64_t)ExportNaming::At<uint8_t>(Z, I.Pos + L.ConstantCount) * 20;
+                        if (Rows >= 0 && Rows + Bytes <= (int64_t)Z.size()) E.Constants.assign(Z.data() + Rows, Z.data() + Rows + Bytes);
+                    }
                     More.emplace(Name, std::move(E));
                 }
                 Out.emplace(std::move(Name), std::move(Images));
@@ -174,6 +190,8 @@ namespace IWMaterialBooks
     {
         // bumped when what a kept book holds changes
         constexpr char BookMagic[8] = { 'G', 'W', 'B', 'O', 'O', 'K', '1', '\n' };
+
+        constexpr int32_t NoSortKey = 0x10000;   // in a kept book's sort key: a state alone
 
         // A book's materials as read (a zone's walk, or a text book of before), before it is kept
         struct Materials
@@ -224,7 +242,8 @@ namespace IWMaterialBooks
 
         // A kept book: the magic, u32 count, the u32 offsets of the materials sorted by name, then
         // each material {u16 length, name, u8 1 when extras follow: {u8 rows, u8 columns, i32 sort
-        // key, u16 length, techset}, u16 count, {u32 semantic, u16 length, image} per image}
+        // key, u16 length, techset (a 0 and the constants after it when the layout books them)}, u16 count,
+        // {u32 semantic, u16 length, image} per image}
         bool WriteBook(const fs::path& File, const Materials& M)
         {
             std::vector<const std::string*> Names;
@@ -252,10 +271,18 @@ namespace IWMaterialBooks
                 {
                     Put(&E->second.Rows, 1);
                     Put(&E->second.Cols, 1);
-                    // a sort key is a byte: the state, when there is one, is kept above it
-                    const int32_t SortKey = E->second.SortKey < 0 ? -1 : E->second.SortKey | E->second.State << 8;
+                    // a sort key is a byte: the state, when there is one, is kept above it (NoSortKey: without one)
+                    const int32_t SortKey = E->second.SortKey >= 0 ? E->second.SortKey | E->second.State << 8 : E->second.State ? NoSortKey | E->second.State << 8 : -1;
                     Put(&SortKey, 4);
-                    Text(E->second.Techset);
+                    // (its surface flags and constants after the techset's name, which holds no 0)
+                    std::string Said = E->second.Techset;
+                    if (E->second.Surface != 0xffffffff || !E->second.Constants.empty())
+                    {
+                        Said.push_back(0);
+                        Said.append(reinterpret_cast<const char*>(&E->second.Surface), 4);
+                        Said.append(reinterpret_cast<const char*>(E->second.Constants.data()), E->second.Constants.size());
+                    }
+                    Text(Said);
                 }
                 const ImageList& Images = M.Images.at(*Name);
                 const uint16_t Count = (uint16_t)std::min<size_t>(Images.size(), 0xffff);
@@ -324,7 +351,13 @@ namespace IWMaterialBooks
             Extra E;
             int32_t SortKey = -1;
             if (!R.Take(E.Rows) || !R.Take(E.Cols) || !R.Take(SortKey) || !R.Text(&E.Techset)) return false;
-            if (SortKey >= 0) E.SortKey = SortKey & 0xff, E.State = (uint8_t)(SortKey >> 8);
+            if (SortKey >= 0) E.SortKey = SortKey & NoSortKey ? -1 : SortKey & 0xff, E.State = (uint8_t)(SortKey >> 8);
+            if (const size_t End = E.Techset.find('\0'); End != std::string::npos && E.Techset.size() >= End + 5)
+            {
+                std::memcpy(&E.Surface, E.Techset.data() + End + 1, 4);
+                E.Constants.assign(E.Techset.begin() + (std::ptrdiff_t)End + 5, E.Techset.end());
+                E.Techset.resize(End);
+            }
             Out = std::move(E);
             return true;
         }
@@ -403,7 +436,7 @@ namespace IWMaterialBooks
         const auto Time = fs::last_write_time(Ff, Ec).time_since_epoch().count();
         const std::string Stem = std::format("{}_{:x}_{:x}_{}{}{}", Ff.stem().string().c_str(), (unsigned long long)Size, (unsigned long long)Time,
                                              ProfileKey(*Loaded).c_str(),
-                                             L.Note ? L.NoteKey : L.Hashed ? (L.WithAtlas() ? "_h5" : L.WithExtras() ? "_h3" : "_h2") : !L.WithExtras() ? "" : L.State ? "_x3" : L.SortKey >= 0 ? "_x2" : "_x1",
+                                             L.Note ? L.NoteKey : L.WithConstants() ? "_k1" : L.Hashed ? (L.WithAtlas() ? "_h5" : L.WithExtras() ? "_h3" : "_h2") : L.Whole ? "_w2" : !L.WithExtras() ? "" : L.State ? "_x3" : L.SortKey >= 0 ? "_x2" : "_x1",
                                              L.RowState ? "_r1" : "");
         const fs::path File = fs::path(CacheDir) / (Stem + ".gwb");
         if (const auto It = Read.find(File.string()); It != Read.end()) return It->second;
@@ -455,6 +488,14 @@ namespace IWMaterialBooks
         for (const auto& B : Books)
             if (B->Details(Name, Out)) return true;
         return false;
+    }
+
+    bool Lookup::Whole(const std::string& Name, IwMaterial::Details& Out)
+    {
+        Extra E;
+        if (!Details(Name, E)) return false;
+        Out = { std::move(E.Techset), E.SortKey, E.State, std::move(E.Constants) };
+        return true;
     }
 
     bool Lookup::Find(const std::string& Name, ImageList& Out)

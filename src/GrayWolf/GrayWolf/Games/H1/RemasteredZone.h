@@ -57,9 +57,6 @@ public:
         MapLayout Level;
         // its live material reader's lookup of the images a name-only header's material has elsewhere
         GameReaders::ImagesElsewhereFn& (*ImagesElsewhere)() = nullptr;
-        // and of its techset's name, sort key and state (the books' layout reading them); null: none
-        using DetailsElsewhereFn = std::function<bool(const std::string&, std::string&, int&, uint8_t&)>;
-        DetailsElsewhereFn& (*DetailsElsewhere)() = nullptr;
     };
 
     // Where the install's image and sound packages are: the folder holding imagefile<N>.pak and the
@@ -103,6 +100,7 @@ protected:
     // shadow casters (region 12) are left out of a map
     bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
     bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
+    bool PullBeside(const std::string& File) override;
     // its characters' bodies and heads, from its compiled scripts' strings (IwZoneAnimOwners::BodyHeads)
     std::vector<std::pair<std::string, std::vector<std::string>>> CharacterHeads() override { return IwZoneAnimOwners::BodyHeads(OwnerView()); }
     // the string tables, then what the anim owners read (IwZoneAnimOwners.h)
@@ -150,5 +148,5 @@ private:
     IWMaterialBooks::Lookup Books;
     // the readers' lookup into Books while the zone is served (after Books: it ends first)
     std::optional<CoDAssets::Scoped<GameReaders::ImagesElsewhereFn>> ImagesServed;
-    std::optional<CoDAssets::Scoped<Title::DetailsElsewhereFn>> DetailsServed;
+    std::optional<CoDAssets::Scoped<decltype(IwMaterial::Elsewhere)>> DetailsServed;
 };

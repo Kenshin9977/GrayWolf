@@ -4,9 +4,12 @@
 #include "DiskGameSizes.h"
 #include "ResumeIndex.h"
 #include "MapSceneExport.h"
+#include "MapDecals.h"
+#include "MapMaterials.h"
 #include "MapSky.h"
 
 #include "CoDAssets.h"
+#include "SettingsManager.h"
 #include "Sound.h"
 #include "ExportNaming.h"
 #include "FastFile.h"
@@ -14,6 +17,10 @@
 #include "MapSceneWriter.h"
 #include "MapGlbWriter.h"
 #include "MapLive.h"
+#include "MapSplines.h"
+#include "Games/Common/MeshDecode.h"
+#include "LiveExport.h"
+#include "SettingsManager.h"
 #include "MaterialDescription.h"
 #include "ModelImages.h"
 #include "Gdt.h"
@@ -1064,7 +1071,10 @@ void ZonekitZone::ExportLive(DiskGame::Kind K, const char* Type, const DiskGame:
             if (ListCamos)
             {
                 std::string Text;
-                for (const auto& Camo : CamosOf(Name)) Text += Camo.Name + "\t" + Camo.Display + (Camo.Moves ? "\tanimated\n" : "\t\n");
+                const auto Start = std::chrono::steady_clock::now();
+                const auto Camos = CamosOf(Name);
+                Counter("time_model_camos_ms") += (size_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Start).count();
+                for (const auto& Camo : Camos) Text += Camo.Name + "\t" + Camo.Display + (Camo.Moves ? "\tanimated\n" : "\t\n");
                 ExportWriters::WriteBytes(fs::path(Dir) / "camos.txt", reinterpret_cast<const uint8_t*>(Text.data()), Text.size());
             }
         }
@@ -1252,6 +1262,7 @@ void ZonekitZone::AddStaticModels(Maps::MapScene& Scene, std::map<std::string, u
         if (ModelName.empty()) continue;
         Maps::Instance In;
         In.Name = "smodel_" + std::to_string(K);
+        In.LightIndex = K;
         In.Model = ModelName;
         for (int J = 0; J < 3; J++) In.Origin[J] = At<float>(Img, Rec + Placement + J * 4);
         for (int J = 0; J < 9; J++) In.Axis[J] = At<float>(Img, Rec + Placement + 12 + J * 4);
@@ -1259,6 +1270,13 @@ void ZonekitZone::AddStaticModels(Maps::MapScene& Scene, std::map<std::string, u
         Scene.StaticInstances.push_back(In);
         Models.emplace(ModelName, Address);
     }
+}
+
+void ZonekitZone::NameModelProbes(Maps::MapScene& Scene, int64_t Array, int64_t Stride, int64_t Field) const
+{
+    for (Maps::Instance& In : Scene.StaticInstances)
+        if (Array >= 0 && In.Name.rfind("smodel_", 0) == 0)
+            In.Probe = At<uint8_t>(Image(), Array + (int64_t)std::strtoul(In.Name.c_str() + 7, nullptr, 10) * Stride + Field);
 }
 
 void ZonekitZone::AddVehicleModels(const Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
@@ -1428,12 +1446,56 @@ bool ZonekitZone::AddCollision(Maps::MapScene& Scene, const std::vector<const ch
     return Read;
 }
 
+namespace
+{
+    // The live readers read the vertices' colours while it lives, when On (MapModelColors)
+    struct VertexColorsRead
+    {
+        explicit VertexColorsRead(bool On) : On(On) { if (On) SettingsManager::SetRunSetting("exportvtxcolor", "true"); }
+        ~VertexColorsRead() { if (On) SettingsManager::ClearRunSetting("exportvtxcolor"); }
+        VertexColorsRead(const VertexColorsRead&) = delete;
+        VertexColorsRead& operator=(const VertexColorsRead&) = delete;
+        const bool On;
+    };
+
+    void WhitenUntinted(Maps::MapScene& Scene, const std::string& Model, const std::function<bool(const Maps::Material&)>& Tints)
+    {
+        const auto It = Scene.Models.find(Model);
+        if (It == Scene.Models.end()) return;
+        for (Maps::Surface& S : It->second.Surfaces)
+        {
+            const auto Mat = Scene.Materials.find(S.Material);
+            if (Mat == Scene.Materials.end() || Tints(Mat->second)) continue;
+            for (Maps::Vertex& V : S.Vertices) V.Color[0] = V.Color[1] = V.Color[2] = 255;
+        }
+    }
+}
+
 // The models of the map that this zone only names, read in the zones that define them, this one parked
+namespace
+{
+    // the materials whose surfaces keep the colours their model's vertices have: those drawn by them, all of them
+    // when the user asks for the colours (exportvtxcolor)
+    std::function<bool(const XMaterial_t&)> ColoredBy(const Materials::IAdapter& Adapter)
+    {
+        if (SettingsManager::GetSetting("exportvtxcolor", "true") == "true") return nullptr;
+        return [&Adapter, Known = std::make_shared<std::unordered_map<std::string, bool>>()](const XMaterial_t& M) {
+            if (M.Vertices != XMaterial_t::VertexUse::Unknown) return true;   // its reader kept what its shader reads (DrawnColors)
+            const auto [It, New] = Known->try_emplace(M.MaterialName, false);
+            if (New) It->second = Materials::ReadsVertexColors(Adapter.Describe(LiveExport::SourceOf(M)));
+            return It->second;
+        };
+    }
+}
+
 void ZonekitZone::AddModelsElsewhere(Maps::MapScene& Scene, std::set<std::string> Names)
 {
     const std::vector<std::string> Paths = Names.empty() ? std::vector<std::string>() : MapModelZones();
     if (Paths.empty() || !Park()) return;
     size_t Added = 0;
+    const VertexColorsRead ByGame(MapModelColors());   // (before ColoredBy, which then keeps them all)
+    const MeshDecode::MapColors Keep;
+    const auto Colors = ColoredBy(Materials::AdapterFor(LiveGame().Engine()));
     for (const auto& Path : Paths)
     {
         if (Names.empty()) break;
@@ -1454,7 +1516,8 @@ void ZonekitZone::AddModelsElsewhere(Maps::MapScene& Scene, std::set<std::string
             ExportWriters::LiveModel Read;
             std::string Crash;
             if (ExportWriters::ReadModel(Model, Read, Crash) != 0) continue;
-            if (!Maps::AddModel(Scene, It->second, Read, [Z](const XMaterial_t& M) { return Z->MaterialDrawn(M); })) continue;
+            if (!Maps::AddModel(Scene, It->second, Read, [Z](const XMaterial_t& M) { return Z->MaterialDrawn(M); }, nullptr, Colors)) continue;
+            if (ByGame.On) WhitenUntinted(Scene, It->second, [this](const Maps::Material& M) { return VertexRgbTints(M); });
             Names.erase(It->second);
             Added++;
         }
@@ -1472,7 +1535,15 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
     auto& Kt = T.Kinds[Kind::Map];
     Maps::MapScene Scene;
     std::map<std::string, uint64_t> Models;
+    // map_ms_<stage>: where the map's time goes, in the report
+    auto Since = std::chrono::steady_clock::now();
+    const auto Stage = [&](const char* Name) {
+        const auto Now = std::chrono::steady_clock::now();
+        Counter(std::string("map_ms_") + Name) += (size_t)std::chrono::duration_cast<std::chrono::milliseconds>(Now - Since).count();
+        Since = Now;
+    };
     if (!ReadMap(Scene, Models) || !C.Wants(Kind::Map, Scene.Name)) return;
+    Stage("read");
     if (DiskGame::MapContent.Of(C.Settings) == "terrain") Maps::KeepTerrain(Scene, Models);
     Maps::KeepEffects(Scene, DiskGame::MapEffects.Of(C.Settings));
     Kt.Seen++;
@@ -1482,6 +1553,9 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
     // each placed model once; one this zone only names is exported from the zone defining it
     size_t N = 0;
     std::set<std::string> Elsewhere;
+    std::optional<VertexColorsRead> ByGame(std::in_place, MapModelColors());   // (before ColoredBy, which then keeps them all)
+    const MeshDecode::MapColors Keep;
+    const auto Colors = ColoredBy(Adapter);
     for (const auto& [Name, Address] : Models)
     {
         if (!C.Advance(N++, Models.size(), Name)) return;
@@ -1502,14 +1576,42 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
         size_t Hidden = 0;
         if (const auto Bones = Scene.HiddenBones.find(Name); Code == 0 && Bones != Scene.HiddenBones.end())
             if (const size_t Broken = Maps::HideBones(Read, Bones->second)) Counter("map_destructible_faces_hidden") += Broken;
-        const bool Added = Code == 0 && Maps::AddModel(Scene, Name, Read, [this](const XMaterial_t& M) { return MaterialDrawn(M); }, &Hidden);
+        const bool Added = Code == 0 && Maps::AddModel(Scene, Name, Read, [this](const XMaterial_t& M) { return MaterialDrawn(M); }, &Hidden, Colors);
         if (Hidden) Counter("map_model_faces_not_drawn") += Hidden;
+        if (Added && ByGame->On) WhitenUntinted(Scene, Name, [this](const Maps::Material& M) { return VertexRgbTints(M); });
         if (Added) continue;
         Counter("map_models_unread")++;
         if (Code < 0) T.Fail(ZoneName, Kind::Map, Name, "model " + Crash);
     }
+    ByGame.reset();
+    Stage("models");
     AddModelsElsewhere(Scene, std::move(Elsewhere));
+    Stage("models_elsewhere");
+    if (const size_t Unplaced = Maps::BendSplines(Scene, Counters))
+        T.Warnings.push_back(ZoneName + ": map " + Scene.Name + ": " + std::to_string(Unplaced) +
+                             " models laid along splines not placed (how the game bends them is not read): hidden, under splines_unplaced");
+    Stage("splines");
     C.Advance(Models.size(), Models.size());
+    if (!Scene.Decals.empty())
+    {
+        // the decals the game projects, on what it draws whole
+        Counter("map_projected_decals") += Scene.Decals.size();
+        for (const auto& D : Scene.Decals)
+            if (const auto M = Scene.Materials.find(D.Material); M != Scene.Materials.end()) M->second.Projected = true;
+        // (one that writes no colour changes the normals and the gloss under it: drawn as nothing here)
+        const size_t All = Scene.Decals.size();
+        std::erase_if(Scene.Decals, [&](const Maps::DecalBox& D) {
+            const auto M = Maps::DescribeMaterial(Scene, D.Material, Adapter, {}).second;
+            return M.NormalOnly && M.Darken.Empty();
+        });
+        Counter("map_projected_decals_no_colour") += All - Scene.Decals.size();
+        Counter("map_projected_decals_shown") += Maps::ProjectDecals(Scene, [&](const std::string& Name) {
+            const auto D = Maps::DescribeMaterial(Scene, Name, Adapter, {}).second;
+            return D.Alpha != Materials::AlphaMode::Blend && !D.NormalOnly && !D.Water.On && !D.Additive && !D.Multiply;
+        });
+        Scene.Decals.clear();
+        Stage("decals");
+    }
 
     // map_textures none: the geometry alone, no image read, filled or written (WriteMapFiles
     // drops the scene's images)
@@ -1531,7 +1633,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
             {
                 if (!Mat.Textures.empty()) continue;
                 XMaterial_t X(0);
-                X.MaterialName = MatName, X.AssetName = Mat.AssetName, X.TechsetName = Mat.Techset, X.Constants = Mat.Constants, X.SortKey = Mat.SortKey, X.Paints = Mat.Paints;
+                X.MaterialName = MatName, X.AssetName = Mat.AssetName, X.TechsetName = Mat.Techset, X.Constants = Mat.Constants, X.SortKey = Mat.SortKey;
                 Fill(X);
                 if (!MaterialDrawn(X)) Undrawn.insert(MatName);
                 else if (!X.Images.empty()) Filled.push_back(std::move(X));
@@ -1571,7 +1673,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
     if (!Scene.Sky.Image.empty()) Scene.Sky.Image = Renamed[Scene.Sky.Image];
     if (!Scene.Sky.Image.empty())
     {
-        if (const Maps::WorldspawnSky Ws = Maps::SkyOfWorldspawn(Scene); Ws.Turn != 0) Scene.Sky.Look.Turn = Ws.Turn;
+        if (const Maps::WorldspawnSky Ws = Maps::SkyOfWorldspawn(Scene); Ws.Turn != 0 && !Scene.Sky.Look.TurnOfMaterial) Scene.Sky.Look.Turn = Ws.Turn;
         Scene.Sky.Panorama = Maps::SkyPanoramaFile(C.KindDir(Kind::Map), Scene.Sky.Image).string();
         Maps::WatchSky(FileOf(Scene.Sky.Image), Scene.Sky.Panorama, Scene.Sky.Look);
     }
@@ -2032,7 +2134,10 @@ std::string ZonekitZone::IndexKey() const
 {
     // an index made before the zones listed their materials is made again (one made before their
     // camos or films is not: those are kept beside it, ZoneIndex's side kinds)
-    return ProfileKey(*Loaded) + (MaterialType ? "+materials2" : "");
+    // (a zone not opened, asked for the key alone: its profile)
+    std::string Error;
+    const auto* Of = Loaded != nullptr ? Loaded : ExportWriters::ZoneProfile(ProfileUsed(), Error);
+    return (Of != nullptr ? ProfileKey(*Of) : Error) + (MaterialType ? "+materials2" : "");
 }
 
 void ZonekitZone::ExportMaterialImages(std::set<std::string> Images, const DiskGame::Context& C, DiskGame::Totals& T)

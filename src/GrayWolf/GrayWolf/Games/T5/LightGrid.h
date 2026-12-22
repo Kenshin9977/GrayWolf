@@ -3,8 +3,11 @@
 // Black Ops' light grid (GfxLightGrid at GfxWorld + 0x218): the baked light of its placed models,
 // as a Maps::BakedLight for them only (the world keeps its lightmaps). Rows, runs and the packed
 // colours as BlackOps.exe reads them: graywolf-tools docs/games/T5.md, "Light grid".
-// Irradiance: the mean of a point's 56 samples (their directions unread), trilinear over the points
-// around P not in set 0 (walls, outside), else the nearest such point within two.
+// Irradiance: a point's 56 samples toward the face, trilinear over the points around P not in set 0
+// (walls, outside), else the nearest such point within two. The samples are the shell of the 4 x 4 x 4
+// texture the model shaders read at n / max|n|: BlackOps.exe (0x738990) gives sample K, x fastest, then y,
+// then z, the interior skipped, the direction (x, y, z) 2/3 - 1. Kept as an ambient cube (the squares of
+// the normal's components weigh six faces), fitted to the 56 by least squares.
 // Black Ops II's (GfxWorld + 0x1d0) has the same rows, runs, entries and spacing (mp_castaway 136 054
 // points, mp_dockside 111 185: as many as its entries, no bad row) and sets of another kind: Coeffs.
 
@@ -44,7 +47,7 @@ namespace T5LightGrid
         // (its model shaders), raised to linear light once summed
         bool Display = false;
         // what another primary light (the entry's byte 2) gives a face N at P, added at the points that
-        // see it; none: only the sun's
+        // see it; none: only the sun's (SunAt)
         std::function<bool(uint32_t Light, const float P[3], const float N[3], float Out[3])> Lamp;
     };
 

@@ -10,16 +10,20 @@
 #include "DiskGame.h"
 #include "DiskGameSizes.h"
 #include "FileSystems.h"
+#include "Games/Treyarch/TreyarchAir.h"
 #include "Games/Treyarch/TreyarchAnimOwners.h"
+#include "Games/Treyarch/TreyarchCamos.h"
 #include "Games/Treyarch/TreyarchEffects.h"
 #include "GameBlackOpsCW.h"
 #include "Games/T9/CamoLook.h"
 #include "Games/Treyarch/TreyarchHashNames.h"
 #include "Games/Treyarch/TreyarchLevelNames.h"
 #include "Games/Treyarch/TreyarchMaps.h"
+#include "Games/Treyarch/TreyarchProbeLight.h"
 #include "Games/Treyarch/TreyarchMaterialBooks.h"
 #include "Games/Treyarch/TreyarchMeshes.h"
 #include "MapLive.h"
+#include "MapSplines.h"
 #include "ModelPreview.h"
 #include "Games/Treyarch/TreyarchPackages.h"
 #include "Games/Treyarch/TreyarchScriptBundles.h"
@@ -69,7 +73,7 @@ namespace
         return !Options.Cache.empty() ? Options.Cache : (fs::temp_directory_path() / "greyhound_t9ff").string();
     }
 
-    class ColdWarZone final : public ZonekitZone
+    class ColdWarZone final : public ZonekitZone, public Treyarch::ICamoZone
     {
     public:
         explicit ColdWarZone(std::string Path) : ZonekitZone(std::move(Path))
@@ -334,8 +338,7 @@ namespace
         void Measures(DiskGame::Totals& T) const override
         {
             ZonekitZone::Measures(T);
-            if (CommonMaterials.Found() != 0) T.Counters["materials_from_common"] += CommonMaterials.Found();
-            if (CommonMaterials.Missing() != 0) T.Counters["materials_in_no_common_zone"] += CommonMaterials.Missing();
+            CommonMaterials.Measure(T, Name(), [this](uint64_t H) { return HashName(H); });
         }
 
     protected:
@@ -498,18 +501,21 @@ namespace
         // whether a material's image of this semantic is opaque all over (by the image's place, each decoded once)
         bool ImageOpaque(uint64_t Material, uint32_t Semantic);
         std::map<uint64_t, bool> OpaqueRead;
-        std::unique_ptr<ColdWarCamos::Wear> Worn(const CamoFacts& Camo, std::string Display);
-        // a camo's display name as the install index keeps it ("" not known)
-        std::function<std::string(const std::string&)> CamoDisplay() const;
+        // the install's camos, whichever zone this is; one of them as the zone's models wear it
+        std::shared_ptr<const Treyarch::CamoBook> Camos();
+        std::unique_ptr<ColdWarCamos::Wear> Worn(std::shared_ptr<const Treyarch::CamoBook> Book, const Treyarch::CamoPart::Camo& Camo, std::string Display);
+        std::optional<std::unordered_map<std::string, uint64_t>> ImagesHere;   // the images it defines, where they are served
 
     public:
         // the game and options it was opened with (ColdWarGame::Open): the install index its camos'
         // display names are read from
         const DiskGame::IDiskGame* Owner = nullptr;
         DiskGame::ExportOptions Options;
-        // The camos of core_common (and of the zones holding weaponcamo of their own) on its weapons
+        // The camos of the install (Treyarch::CamoBook), on the weapons of this zone; what it says of them itself
         std::shared_ptr<const Materials::ICamo> CamoNamed(const std::string& Name) override;
         std::vector<CamoChoice> CamosOf(const std::string& Model) override;
+        Treyarch::CamoPart OwnCamos() override;
+        Treyarch::CamoPart::Look LookOf(const Treyarch::CamoPart::Material& M, uint32_t Camo) const override;
 
     protected:
         // its camos' display names and group names, in the language zones of it and core_common
@@ -530,6 +536,14 @@ namespace
 
     protected:
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
+        void CompleteMapMaterials(Maps::MapScene& Scene) override
+        {
+            Treyarch::SkyOfModel(Scene, [](const std::string& Techset) -> const Materials::Recipe* {
+                static const std::string Prefix = "xtechset_";
+                if (Techset.rfind(Prefix, 0) != 0) return nullptr;
+                return Materials::ShadingRecipe("t9", std::format("{:#x}", std::stoull(Techset.substr(Prefix.size()), nullptr, 16) & 0x0FFFFFFFFFFFFFFFull));
+            });
+        }
         // the entitylist as the map_ents text ("" without one), a brush entity naming its brush model ("*N")
         std::string EntityString();
         // whether an image has pixels: mip levels, or none but a loaded one (the engine's 8x8 built-ins
@@ -713,6 +727,8 @@ namespace
         // The array an instance read inline (an ARRAY row the walk does not link): its read of
         // Count records of Size bytes, -1 when none
         int64_t InlineArray(int64_t Pos, uint64_t Count, int64_t Size) const;
+        // the places of all its reads of so many bytes, in order
+        std::vector<int64_t> InlineReads(int64_t Pos, int64_t Bytes) const;
         // a streamkey's data from the .xsub packages (the key at the streamkey's 8), decompressed
         static bool ReadStreamed(uint64_t Key, std::vector<uint8_t>& Out)
         {
@@ -723,29 +739,32 @@ namespace
             Out.assign(Data.get(), Data.get() + Size);
             return true;
         }
-        // An image's largest mip decoded by the live reader: its pixels without the DDS header
+        // An image's pixels as they are stored, whatever their format (a terrain's drawn bits are R32_UINT, which
+        // LoadXImage does not write): its largest mip the packages hold, else the one in the zone
         bool ImagePixels(int64_t Pos, std::vector<uint8_t>& Out, uint32_t& Width, uint32_t& Height)
         {
-            std::unique_ptr<XImageDDS> Dds;
-            try
+            const auto Info = At<BOCWGfxImage>(Image(), Pos);
+            const int64_t Table = Off(PointerAt(Pos + offsetof(BOCWGfxImage, GfxMipsPtr))), Loaded = Off(PointerAt(Pos + offsetof(BOCWGfxImage, LoadedMipPtr)));
+            uint64_t Hash = 0;
+            uint32_t Size = 0;
+            for (uint32_t M = 0; Table >= 0 && M < Info.GfxMipMaps; M++)
             {
-                Dds = GameBlackOpsCW::LoadXImage(XImage_t(ImageUsageType::DiffuseMap, 0, Live().Addr((uint64_t)Pos), std::string()));
+                const auto Mip = At<BOCWGfxMip>(Image(), Table + (M * (int64_t)sizeof(BOCWGfxMip)));
+                if (Mip.Size <= Size || Mip.HashID == 0 || CoDAssets::GamePackageCache == nullptr || !CoDAssets::GamePackageCache->Exists(Mip.HashID)) continue;
+                Size = Mip.Size, Hash = Mip.HashID;
+                Width = Info.LoadedMipWidth >> (Info.GfxMipMaps - M - 1), Height = Info.LoadedMipHeight >> (Info.GfxMipMaps - M - 1);
             }
-            catch (...)
-            {
-                return false;
-            }
-            if (!Dds || Dds->DataBuffer == nullptr || Dds->DataSize < 148) return false;
-            const auto* B = reinterpret_cast<const uint8_t*>(Dds->DataBuffer);
-            std::memcpy(&Height, B + 12, 4);
-            std::memcpy(&Width, B + 16, 4);
-            const size_t Header = std::memcmp(B + 84, "DX10", 4) == 0 ? 148 : 128;
-            Out.assign(B + Header, B + Dds->DataSize);
+            if (Hash != 0) return ReadStreamed(Hash, Out);
+            if (Loaded < 0 || Info.LoadedMipSize == 0 || Loaded + (int64_t)Info.LoadedMipSize > (int64_t)Image().size()) return false;
+            Width = Info.LoadedMipWidth, Height = Info.LoadedMipHeight;
+            const auto* From = Image().data() + Loaded;
+            Out.assign(From, From + Info.LoadedMipSize);
             return true;
         }
         // the district's static models, from its streamed data when the zone holds it
         void AddDistrictModels(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models, ByteView Img,
-                               int64_t Data, uint32_t Size, const std::unordered_map<uint64_t, uint64_t>& ModelsByHash);
+                               int64_t Data, uint32_t Size, const std::unordered_map<uint64_t, uint64_t>& ModelsByHash,
+                               const Maps::SplineBuffers& Splines);
 
     private:
         bool SlotsRead = false;
@@ -774,18 +793,19 @@ namespace
             for (const auto& Why : BooksUnread) T.Fail(Name(), K, "", Why);
             BooksUnread.clear();
         }
+        // where the common zones' books are kept (materials, meshes)
+        std::string BookDir() const { return !Options.Cache.empty() ? Options.Cache : (fs::temp_directory_path() / "greyhound_t9mat").string(); }
         // The next common zone's material book, read when a header is in none of those before; null when
         // there is none left. Each zone is read once per install and kept in BookDir.
         std::shared_ptr<const Treyarch::MaterialBook> NextBook()
         {
             if (Options.ZoneAlone) return nullptr;
-            if (!BookZones) BookZones = CommonZones();
+            if (!BookZones) BookZones = CommonZones(true);
             while (BookAt < BookZones->size())
             {
                 const std::string& Ff = (*BookZones)[BookAt++];
-                const std::string Dir = !Options.Cache.empty() ? Options.Cache : (fs::temp_directory_path() / "greyhound_t9mat").string();
                 std::string Error;
-                if (auto Book = Treyarch::BookOf(GameBlackOpsCW::MaterialPlaces(), Ff, Dir, true, Error)) return Book;
+                if (auto Book = Treyarch::BookOf(GameBlackOpsCW::MaterialPlaces(), Ff, BookDir(), true, Error)) return Book;
                 BooksUnread.push_back("the materials of " + fs::path(Ff).stem().string() + " not read: " + Error);
             }
             return nullptr;
@@ -806,7 +826,9 @@ namespace
         // the zones that define the meshes and the materials the headers name, core_common first (all but 3 of the 118
         // checked over 8 zones), then the zone a ww_ one goes with (ww_zm_silver: zm_silver), then the
         // mode's common zone, then core_bootstrap
-        std::vector<std::string> CommonZones() const
+        // Materials: then the companions (ww_) of the zone, of core_common and of the mode's, which define what
+        // the zones without the prefix only name (565 of the 929 headers left are in ww_core_common)
+        std::vector<std::string> CommonZones(bool Materials = false) const
         {
             const std::string S = ExportNaming::Lower(fs::path(FastFilePath()).stem().string());
             std::vector<std::string> Names = { "core_common" };
@@ -814,6 +836,13 @@ namespace
             for (const std::string Mode : { "zm_", "mp_", "wz_", "cp_" })
                 if (S.rfind(Mode, 0) == 0 || S.find("_" + Mode) != std::string::npos) Names.push_back(Mode + "common");
             Names.emplace_back("core_bootstrap");
+            if (Materials)
+            {
+                std::vector<std::string> Companions = { "ww_" + S };
+                for (const std::string& N : Names)
+                    if (N.rfind("ww_", 0) != 0 && N != "core_bootstrap" && "ww_" + N != S) Companions.push_back("ww_" + N);
+                Names.insert(Names.end(), Companions.begin(), Companions.end());
+            }
             std::vector<std::string> Out;
             for (const std::string& N : Names)
                 if (N != S)
@@ -835,6 +864,7 @@ namespace
             for (const auto& I : Walk().Instances)
                 if (OwnerIs(I, ModelType()) && (Every || C.Wants(Kind::Model, AssetName(Kind::Model, I.Pos)))) U.Models.push_back(I.Pos);
             U.CommonZones = [this] { return CommonZones(); };
+            U.BookDir = BookDir();
             U.StringTable = [this](ByteView Zone) { return ZoneStrings(Zone); };
             // the blend shapes' names, after this zone's own strings
             U.Intern = [this](std::string Text) {
@@ -849,10 +879,8 @@ namespace
             if (Missing != 0) Counter("model_meshes_in_no_common_zone") += Missing;
         }
 
-        // A reference to an asset pointer names the pointer, which the game reads. It changes no name yet:
-        // core_common's 1 301 references to a cell of another model's material list still give the pointer as a
-        // name (34 materials, xmaterial_1000...); the walker does not seem to mark that list's as an asset's.
-        // Every other reference names the asset list's, the same either way (431 881 of core_common's: measured)
+        // a reference to an asset pointer names the pointer, which the game reads (resolve_asset 0xc980040); which
+        // references are an asset's: the profile's both_marker_assets
         bool DerefAssetPointers() const override { return true; }
         bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
 
@@ -897,8 +925,8 @@ namespace
     // array 0x10. clip_map: dynamic models u16 0x58, list 0x60 (0x60 each: the definition at 0,
     // a quaternion at 8, the origin at 24; the definition's model at 0xc8). Checked on
     // mp_sm_central's records.
-    constexpr int64_t WorldName = 8, WorldSurfaceCount = 0x10, Draw = 0xd0, WorldBrushCount = 0x178, WorldBrushes = 0x180;
-    constexpr int64_t WorldSurfaces = 0x1b0 + 0x200;
+    constexpr int64_t WorldName = 8, WorldSurfaceCount = 0x10, Draw = 0xd0, WorldBrushCount = 0x178, WorldBrushes = 0x180, WorldLighting = 0x1d18;
+    constexpr int64_t WorldSurfaces = 0x1b0 + 0x200, WorldSplines = 0x1b0 + 0x298, WorldSplineSegments = 0x1b0 + 0x2a8;
     constexpr int64_t ComLightCount = 0xc, ComLights = 0x10, LightSize = 0x2b0;
     constexpr int64_t ClipDynCount = 0x58, ClipDyns = 0x60, DynSize = 0x60, DynDefModel = 0xc8;
     // districts (0x60): the district count u64 at 0x40, the districts inline (0x88 each), each
@@ -918,10 +946,24 @@ namespace
     // at 0x38: the record pairs with it when it is the record's number, checked on every record of
     // mp_sm_central, mp_echelon, zm_silver, wz_forest)
     constexpr int64_t SModelDataCount = 0x10c, SModelRecords = 0x130, SModelRecordSize = 64, SModelHash = 0x10;
+    constexpr int64_t SModelSpline = 0x28;   // a model's number among the map's spline models (gfx_map's buffers), u32, -1: none
     constexpr int64_t PlacementSize = 64, PlacementOrigin = 16, PlacementScale = 28, PlacementIndex = 0x38;
     // entitylist (0x18): the entity count u32 at 8, the entities inline (Treyarch::EntityText), an
     // entity's brush model (the clip map's partition, -1: none) i32 at 0x10 (Treyarch::EntityText)
     constexpr int64_t EntityCount = 8, EntitySize = 0x30;
+
+    std::vector<int64_t> ColdWarZone::InlineReads(int64_t Pos, int64_t Bytes) const
+    {
+        std::vector<int64_t> Out;
+        for (const auto& I : Walk().Instances)
+        {
+            if (I.Pos != Pos) continue;
+            for (uint32_t R = I.FirstRead; R < I.EndRead && R < Walk().Reads.size(); R++)
+                if (Walk().Reads[R] == Bytes) Out.push_back(Walk().ReadPos[R]);
+            if (!Out.empty()) break;
+        }
+        return Out;
+    }
 
     int64_t ColdWarZone::InlineArray(int64_t Pos, uint64_t Count, int64_t Size) const
     {
@@ -936,7 +978,8 @@ namespace
     }
 
     void ColdWarZone::AddDistrictModels(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models, ByteView Img,
-                                        int64_t Data, uint32_t Size, const std::unordered_map<uint64_t, uint64_t>& ModelsByHash)
+                                        int64_t Data, uint32_t Size, const std::unordered_map<uint64_t, uint64_t>& ModelsByHash,
+                                        const Maps::SplineBuffers& Splines)
     {
         const uint32_t Count = At<uint32_t>(Img, Data + SModelDataCount);
         const int64_t Places = SModelRecords + (int64_t)Count * SModelRecordSize;
@@ -960,15 +1003,15 @@ namespace
                 continue;
             }
             Maps::Instance In;
-            In.Name = "smodel_" + std::to_string(Scene.StaticInstances.size());
+            In.Name = "smodel_" + std::to_string(Scene.StaticInstances.size() + Scene.SplinedInstances.size());
             In.Model = ModelAt(Found->second);
             float Q[4];
             for (int J = 0; J < 4; J++) Q[J] = At<float>(Img, Place + J * 4);
             Maps::AxisFromQuat(Q, In.Axis);
             for (int J = 0; J < 3; J++) In.Origin[J] = At<float>(Img, Place + PlacementOrigin + J * 4);
             In.Scale = At<float>(Img, Place + PlacementScale);
-            Scene.StaticInstances.push_back(In);
             Models.emplace(In.Model, Found->second);
+            Treyarch::AddStaticModel(Scene, std::move(In), Img, Place, Splines, At<uint32_t>(Img, Rec + SModelSpline), UINT32_MAX);
         }
     }
 
@@ -1144,62 +1187,98 @@ namespace
         return It->second = !Rgba.empty();
     }
 
-    std::unique_ptr<ColdWarCamos::Wear> ColdWarZone::Worn(const CamoFacts& Camo, std::string Display)
+    // What the zone says of its camos, for the install's book: its records, its items' names, and which light
+    // map of a moving camo has no transparent pixel (Wear asks it: the image is decoded for that)
+    Treyarch::CamoPart ColdWarZone::OwnCamos()
     {
-        std::vector<std::vector<ColdWarCamos::Channel>> Sets;
-        if (const auto It = CamoRecords().find(Camo.Number); It != CamoRecords().end())
-            for (const auto& Records : It->second)
+        // (a material header stays one: the part of the zone defining it has its images)
+        const bool Alone = std::exchange(Options.ZoneAlone, true);
+        Treyarch::CamoPartMaker M;
+        M.BaseName = [this](int64_t P) { return LiveMaterialName(At<uint64_t>(Image(), P)); };
+        M.ImageName = [this](int64_t P) { return AssetName(Kind::Image, P); };
+        M.Material = [this](int64_t P) {
+            const uint64_t Address = Live().Addr((uint64_t)P);
+            const XMaterial_t Read = GameBlackOpsCW::ReadXMaterial(Address);
+            auto Out = Treyarch::PartMaterial(Read);
+            Materials::CamoMaterial Look;
+            if (ColdWarCamos::DescribeLook(LiveExport::SourceOf(Read), Look) && Look.Moves())
+                for (auto& I : Out.Images) I.Opaque = ColdWarCamos::IsLightMap(I.Semantic) && ImageOpaque(Address, I.Semantic);
+            return Out;
+        };
+        for (const auto& [Number, Families] : CamoRecords())
+            for (const auto& Records : Families)
             {
-                auto& Set = Sets.emplace_back();
+                std::vector<Treyarch::CamoPartMaker::Raw> Set;
                 for (const CamoRecord& R : Records)
                 {
-                    ColdWarCamos::Channel C;
-                    C.Base = LiveMaterialName(At<uint64_t>(Image(), R.Base));
-                    C.MaterialAddress = Live().Addr((uint64_t)R.Material);
-                    if (R.Mask >= 0) C.Mask = AssetName(Kind::Image, R.Mask), C.MaskAddress = Live().Addr((uint64_t)R.Mask);
-                    std::copy_n(R.Translation, 2, C.Translation), std::copy_n(R.Scale, 2, C.Scale);
-                    C.Rotation = R.Rotation, C.NormalBlend = R.NormalBlend, C.GlossBlend = R.GlossBlend;
-                    Set.push_back(std::move(C));
+                    auto& To = Set.emplace_back();
+                    To.Base = R.Base, To.Mask = R.Mask, To.Material = R.Material;
+                    std::copy_n(R.Translation, 2, To.Lay.Translation), std::copy_n(R.Scale, 2, To.Lay.Scale);
+                    To.Lay.Rotation = R.Rotation, To.Lay.NormalBlend = R.NormalBlend, To.Lay.GlossBlend = R.GlossBlend;
                 }
+                M.Add(Number, Set);
             }
-        return std::make_unique<ColdWarCamos::Wear>(Camo.Name, std::move(Display), std::move(Sets), [](uint64_t A) { return GameBlackOpsCW::ReadXMaterial(A); },
-                                                    [this](uint64_t A, uint32_t Semantic) { return ImageOpaque(A, Semantic); });
+        for (const auto& K : ReadCamos()) M.Out.Camos.push_back({ K.Number, K.Name, K.Name != std::format("camo_{}", K.Number) });
+        Options.ZoneAlone = Alone;
+        return std::move(M.Out);
     }
 
-    std::function<std::string(const std::string&)> ColdWarZone::CamoDisplay() const
+    Treyarch::CamoPart::Look ColdWarZone::LookOf(const Treyarch::CamoPart::Material& M, uint32_t) const { return ColdWarCamos::Listed(M); }
+
+    std::shared_ptr<const Treyarch::CamoBook> ColdWarZone::Camos()
     {
-        const std::shared_ptr<const DiskGame::ZoneIndex> Index = Owner != nullptr && !Options.Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Options.Install) : nullptr;
-        return [Index](const std::string& N) { return Index ? Index->Label({ Kind::Camo, N }) : std::string(); };
+        return Treyarch::CamoBook::For(*this, Owner, Options, [](uint64_t H, bool Material) {
+            const auto& Names = GameBlackOpsCW::AssetNameCache.NameDatabase;
+            const auto It = Names.find(H & HashMask);
+            return It == Names.end() ? std::string() : Material ? FileSystems::GetFileNamePurgeExtensions(It->second) : It->second;
+        });
+    }
+
+    std::unique_ptr<ColdWarCamos::Wear> ColdWarZone::Worn(std::shared_ptr<const Treyarch::CamoBook> Book, const Treyarch::CamoPart::Camo& Camo, std::string Display)
+    {
+        // an image the zone defines is written from it, another one from the zone that does
+        if (!ImagesHere)
+        {
+            auto& Held = ImagesHere.emplace();
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, ImageType()) && HoldsPixels(I.Pos)) Held.emplace(AssetName(Kind::Image, I.Pos), Live().Addr((uint64_t)I.Pos));
+        }
+        const auto Here = [this](const std::string& Image) {
+            const auto It = ImagesHere->find(Image);
+            return It != ImagesHere->end() ? It->second : ExportWriters::ImageElsewhere;
+        };
+        std::vector<std::vector<ColdWarCamos::Channel>> Sets;
+        for (auto& Records : Book->Sets(Camo.Number))
+        {
+            auto& Set = Sets.emplace_back();
+            for (auto& R : Records)
+            {
+                ColdWarCamos::Channel C;
+                C.Base = std::move(R.Base), C.Mask = std::move(R.Mask), C.MaterialAddress = R.Material;
+                if (!C.Mask.empty()) C.MaskAddress = Here(C.Mask);
+                std::copy_n(R.Lay.Translation, 2, C.Translation), std::copy_n(R.Lay.Scale, 2, C.Scale);
+                C.Rotation = R.Lay.Rotation, C.NormalBlend = R.Lay.NormalBlend, C.GlossBlend = R.Lay.GlossBlend;
+                Set.push_back(std::move(C));
+            }
+        }
+        return std::make_unique<ColdWarCamos::Wear>(Camo.Name, std::move(Display), std::move(Sets), [Book, Here](uint64_t Id) { return Book->Material(Id, Here); },
+                                                    [Book](uint64_t Id, uint32_t Semantic) { return Book->Opaque(Id, Semantic); });
     }
 
     std::shared_ptr<const Materials::ICamo> ColdWarZone::CamoNamed(const std::string& Name)
     {
-        const auto Display = CamoDisplay();
-        const std::string Want = ExportNaming::Lower(Name);
-        for (const auto& K : ReadCamos())
-            if (ExportNaming::Lower(K.Name) == Want) return Worn(K, Display(K.Name));
-        for (const auto& K : ReadCamos())
-            if (const std::string D = Display(K.Name); !D.empty() && ExportNaming::Lower(D) == Want) return Worn(K, D);
-        return nullptr;
+        const auto Book = Camos();
+        const auto Display = Treyarch::CamoDisplay(Owner, Options);
+        const Treyarch::CamoPart::Camo* K = Book ? Book->Named(Name, Display) : nullptr;
+        return K ? Worn(Book, *K, Display(K->Name)) : nullptr;
     }
 
     std::vector<DiskGame::IDiskZone::CamoChoice> ColdWarZone::CamosOf(const std::string& Model)
     {
-        std::vector<CamoChoice> Out;
-        const std::vector<Materials::Source> On = MaterialsOf(Model);
-        std::vector<std::string> Bases;
-        for (const auto& S : On) Bases.push_back(S.Name);
-        const auto Display = CamoDisplay();
-        for (const auto& K : ReadCamos())
-        {
-            if (Bases.empty()) break;
-            const auto Camo = Worn(K, Display(K.Name));
-            std::vector<Materials::Source> Mats;
-            for (const auto& Mat : Camo->MaterialsFor(Bases)) Mats.push_back(LiveExport::SourceOf(Mat));
-            if (const auto Set = Mats.empty() ? nullptr : Camo->Describe(On, Mats)) Out.push_back({ Set->Name, Set->Display, Set->Moves() });
-        }
-        std::sort(Out.begin(), Out.end(), CamoChoice::Before);
-        return Out;
+        const auto Book = Camos();
+        if (!Book) return {};
+        const auto Display = Treyarch::CamoDisplay(Owner, Options);
+        return Book->Of(MaterialsOf(Model), *this, "T9", Display);
     }
 
     // Each camo: camos/<item name>.json and the images of its materials (material 0x158: records
@@ -1353,6 +1432,8 @@ namespace
         std::unordered_map<uint64_t, uint64_t> ModelsByHash;
         for (const auto& I : Walk().Instances)
             if (OwnerIs(I, ModelType())) ModelsByHash.emplace(At<uint64_t>(Img, I.Pos) & HashMask, Live().Origin() + (uint64_t)I.Pos);
+        const Maps::SplineBuffers Splines = Treyarch::SplineBuffers(Img, Off(PointerAt(World + WorldSplines)), Off(PointerAt(World + WorldSplineSegments)),
+                                                                    [this](uint64_t A) { return Off(A); }, 100);
         if (const int64_t Districts = Root("districts"); Districts >= 0)
         {
             const uint64_t Count = At<uint64_t>(Img, Districts + DistrictCount);
@@ -1364,7 +1445,7 @@ namespace
                 const int64_t Blob = Off(PointerAt(Key + KeyData));
                 if (Blob >= 0)
                 {
-                    AddDistrictModels(Scene, Models, Img, Blob, At<uint32_t>(Img, Key + KeySize), ModelsByHash);
+                    AddDistrictModels(Scene, Models, Img, Blob, At<uint32_t>(Img, Key + KeySize), ModelsByHash, Splines);
                     continue;
                 }
                 // its data is in the packages, not the zone: the package key at the streamkey's 8
@@ -1372,16 +1453,16 @@ namespace
                 if (ReadStreamed(At<uint64_t>(Img, Key + KeyPackage), Streamed))
                 {
                     Counter("map_districts_streamed_read")++;
-                    const size_t Before = Scene.StaticInstances.size();
-                    AddDistrictModels(Scene, Models, Streamed, 0, (uint32_t)Streamed.size(), ModelsByHash);
-                    Counter("map_smodels_streamed") += Scene.StaticInstances.size() - Before;
+                    const size_t Before = Scene.StaticInstances.size() + Scene.SplinedInstances.size();
+                    AddDistrictModels(Scene, Models, Streamed, 0, (uint32_t)Streamed.size(), ModelsByHash, Splines);
+                    Counter("map_smodels_streamed") += Scene.StaticInstances.size() + Scene.SplinedInstances.size() - Before;
                 }
                 else
                     Counter("map_districts_not_in_packages")++;
             }
         }
 
-        Counter("map_smodels") += Scene.StaticInstances.size();
+        Counter("map_smodels") += Scene.StaticInstances.size() + Scene.SplinedInstances.size();
 
         // ---- dynamic models and primary lights
         if (const int64_t Clip = Root("clip_map"); Clip >= 0)
@@ -1412,10 +1493,44 @@ namespace
             Treyarch::Lights(Img, Off(PointerAt(Com + ComLights)), At<uint32_t>(Img, Com + ComLightCount), { .Size = LightSize, .Color = 200, .Dir = 116, .CosHalfFov = 220, .Radius = 232, .Origin = 104, .Feather = 224,
                                .Unit = Maps::CandelaAtOneInch }, Scene);
 
-        Scene.Sky.SunBrightness = Treyarch::UsualSun;
 
         // ---- the entities as the map_ents text, a brush entity naming its brush model ("*N")
         Scene.MapEnts = EntityString();
+
+        // ---- the sun and the baked light (TreyarchProbeLight.h)
+        if (const int64_t Lit = Off(PointerAt(World + WorldLighting)) >= 0 ? Off(PointerAt(World + WorldLighting)) : Root("lighting"); Lit >= 0)
+        {
+            Treyarch::ProbeLight::Source Light{ Img, [this](int64_t Field) { return Off(PointerAt(Field)); },
+                                                [](const std::string&, uint64_t Key, uint64_t Bytes, std::string& Why) {
+                                                    return Treyarch::ProbeLight::Packaged(CoDAssets::GamePackageCache.get(), Key, Bytes, Why);
+                                                } };
+            Treyarch::ProbeLight::Sun(Treyarch::ProbeLight::ColdWar, Light, Lit, 0, Scene.Sky);
+            if (CoDAssets::GamePackageCache != nullptr) Scene.Lighting = Treyarch::ProbeLight::Read(Treyarch::ProbeLight::ColdWar, std::move(Light), Lit, Scene.MapEnts);
+        }
+        if (Scene.Sky.SunBrightness <= 0.0f) Scene.Sky.SunBrightness = Treyarch::UsualSun;
+
+        // ---- the sky's model, the fog and the sea, off the first lighting state (its states 0x26a0 each at 0x40,
+        // their count at 0x38; four sky entries from 0x24e0); then the decals the level projects
+        if (const int64_t Lit = Root("lighting"); Lit >= 0 && At<uint32_t>(Img, Lit + 0x38) > 0)
+            if (const int64_t State = Off(PointerAt(Lit + 0x40)); State >= 0)
+            {
+                int Found = -1;
+                for (int K = 0; K < 4 && Found < 0; K++)
+                {
+                    const uint64_t Address = PointerAt(State + 0x24e0 + K * 0x28);
+                    const std::string Sky = ModelAt(Address);
+                    if (Sky.empty() || Sky == "skybox_default_black") continue;
+                    Scene.Sky.Model = Sky;
+                    Models.emplace(Sky, Address);
+                    Found = K;
+                }
+                Treyarch::AirOf(Img, State, { .SunYaw = 0x50, .Skies = 0x24e0, .Fog = 0x7dc, .Sea = 0x778 }, Found, Scene);
+            }
+        Treyarch::Decals(Img, World, { .Count = 0x578, .List = 0x580, .Size = 0xd8, .Axis = 0xc, .Half = 0x6c, .Feather = 0x78, .Reveal = 0x84, .Uv = 0x94, .Placed = false,
+                                       .Facing = 0xd0, .Material = 0xb8, .Paint = 0x590, .PaintPixels = 0x28, .PaintWidth = 0xa0 },
+                         [this](int64_t P) { return PointerAt(P); }, [this](uint64_t A) { return Off(A); },
+                         [&](uint64_t Address) { return Off(Address) < 0 ? std::string() : Treyarch::DecalMaterial(Scene, GameBlackOpsCW::ReadXMaterial(Address)); }, Scene);
+
         if (const size_t Left = Treyarch::PlaceBrushModels(Scene)) Counter("map_brushmodels_unplaced") += Left;
         AddVehicleModels(Scene, Models);   // a vehicle kept as a script_model of its model
 
@@ -1440,6 +1555,8 @@ namespace
             Src.Off = [this](uint64_t Address) { return Off(Address); };
             Src.Pixels = [this](int64_t Pos, std::vector<uint8_t>& Out, uint32_t& W, uint32_t& H) { return ImagePixels(Pos, Out, W, H); };
             Src.ImageName = [this](int64_t Pos) { return AssetName(Kind::Image, Pos); };
+            Src.Inline = [this](int64_t Pos, int64_t Size) { return InlineReads(Pos, Size); };
+            Src.Material = [&](uint64_t Address) { return Off(Address) < 0 ? std::string() : Maps::AddMaterial(Scene, GameBlackOpsCW::ReadXMaterial(Address)); };
             std::map<std::string, size_t> Read;
             ColdWar::ReadTerrain(Scene, Src, Terrain, ColdWar::TerrainOptions(), Read);
             for (const auto& [Key, Value] : Read) Counter("map_" + Key) += Value;
@@ -1464,7 +1581,7 @@ namespace
         // the char_heads setting (its zones' CharacterHeads)
         const std::vector<DiskGame::Setting>& Settings() const override
         {
-            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads };
+            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::MapLighting, DiskGame::MapLightingState };
             return Own;
         }
         // the language's core_common strings, decrypted, their keys hashed as BO4's
@@ -1520,6 +1637,12 @@ namespace
             const std::string S = ExportNaming::Lower(std::filesystem::path(Zone).stem().string());
             return S == "core_common" || S == "core_frontend" || (S.rfind("zm_", 0) == 0 && S.find('_', 3) == std::string::npos);
         }
+        // the camos' book (Treyarch::CamoBook), its parts not kept yet read behind the GUI
+        bool CamosKept(const DiskGame::ExportOptions& Options) const override { return Treyarch::CamoBook::Missing(*this, Options).empty(); }
+        void KeepCamos(const DiskGame::ExportOptions& Options, const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel) const override
+        {
+            Treyarch::CamoBook::KeepAll(*this, Options, Step, Cancel);
+        }
         bool IndexWeighsSounds() const override { return true; }
         bool MayWearCamo(const std::string& Model) const override
         {
@@ -1547,6 +1670,7 @@ namespace
             Zone->ServesPackages(std::move(Packages));
             Zone->Owner = this, Zone->Options = Options;   // (the index its camos' labels are read from)
             if (!Zone->Open(Error)) return nullptr;
+            if (Options.Indexing) Treyarch::CamoBook::Keep(*Zone, fs::path(Path).filename().string(), *this, Options);
             return Zone;
         }
 

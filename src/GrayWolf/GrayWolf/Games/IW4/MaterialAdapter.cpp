@@ -14,7 +14,8 @@ namespace
 {
     const StoredNormals::Adapter Legacy(Materials::LegacySpecularAdapter(false, true, Materials::LegacyGloss::Iw));
     const Iw4Family::StateAdapter State(Legacy);
-    const Iw3Water::Adapter Adapter(State);
+    const Iw4Family::SurfaceAdapter Surface(State);
+    const Iw3Water::Adapter Adapter(Surface);
     const Materials::AdapterRegistration Registered("IW4", Adapter);
     const Materials::AdapterRegistration Original("IW4x86", Adapter);   // the original 32-bit build: the same shaders
 }

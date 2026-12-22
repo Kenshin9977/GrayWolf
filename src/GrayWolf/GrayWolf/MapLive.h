@@ -28,9 +28,11 @@ namespace Maps
     size_t DropMaterials(MapScene& Scene, const std::set<std::string>& Names);
     // The model's loaded LOD as Scene.Models[Name], its materials added; false without a triangle.
     // Drawn (when set) leaves out the surfaces of a material the game does not draw as geometry
-    // (a shadow caster), counted in Hidden.
+    // (a shadow caster), counted in Hidden. Colors (when set): the materials whose surfaces keep their
+    // vertices' colours, white in the others'.
     bool AddModel(MapScene& Scene, const std::string& Name, const ExportWriters::LiveModel& M,
-                  const std::function<bool(const XMaterial_t&)>& Drawn = nullptr, size_t* Hidden = nullptr);
+                  const std::function<bool(const XMaterial_t&)>& Drawn = nullptr, size_t* Hidden = nullptr,
+                  const std::function<bool(const XMaterial_t&)>& Colors = nullptr);
     // Drops M's faces that hang on one of Bones (a destructible's broken parts); the number dropped
     size_t HideBones(ExportWriters::LiveModel& M, const std::set<uint32_t>& Bones);
     // The terrain alone (map_content terrain): the world meshes named "terrain*" and their materials
@@ -85,7 +87,8 @@ namespace Maps
         // false when a vertex could not be read (the triangle is left out). Lightmap: the baked
         // lightmap the triangle samples (-1: none), kept with LightmapUv set: each vertex's in
         // Surface::Lightmaps, its UV in LightmapUvs (triangles stay grouped by material)
-        bool Triangle(const std::string& Material, uint32_t A, uint32_t B, uint32_t C, int Lightmap = -1);
+        // Probe: the reflection probe its surface names (< 0: not read), each vertex's in Surface::Probes
+        bool Triangle(const std::string& Material, uint32_t A, uint32_t B, uint32_t C, int Lightmap = -1, int Probe = -1);
         size_t Triangles() const { return Count; }
         Mesh Take() { return std::move(Out); }
 
@@ -136,10 +139,12 @@ namespace Maps
         // when none (Black Ops II: 31); a vertex's UV in it by LightmapUv (by the key Read reads)
         int64_t Lightmap = -1;
         uint8_t NoLightmap = 0xff;
+        int64_t Probe = -1;   // the reflection probe a surface names (u8; -1: not read)
         WorldBuilder::FetchLightmapUv LightmapUv;
         // a surface's primary light, a u8 at this offset (-1: not read; 0: none, Surface::NoPrimary)
         int64_t PrimaryLight = -1;
         uint8_t OnlyPrimary = 0;   // not 0: the one whose light the lightmap's pages hold, any other as none
+        std::function<bool(int64_t Surface)> SunLit;   // else whether the sun the pages mask lights the surface
     };
     // Adds one world mesh per brush model with triangles; the triangles left out (a vertex not read).
     size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch& Read,
@@ -159,5 +164,5 @@ namespace Maps
     // NameOf: a material's name by its address. Unset when Data < 0 or Size is 0.
     std::function<uint32_t(int64_t Surface, uint32_t Local, float* Out, uint32_t Max)> NamedLayerUvs(
         const ByteView& Image, int64_t Data, uint64_t Size, int64_t Material, int PointerSize,
-        std::function<std::string(uint64_t Address)> NameOf);
+        std::function<std::string(uint64_t Address)> NameOf, bool SecondColour = true);
 }

@@ -55,6 +55,7 @@ std::unique_ptr<XModel_t> GameModernWarfare4::ReadXModel(const CoDModel_t* Model
                                                                       Submesh.FaceCount = Info.FacesCount;
                                                                       Submesh.VertexPtr = Info.Offsets[0];
                                                                       Submesh.VertexUVsPtr = Info.Offsets[2];
+                                                                      Submesh.VertexSecondUVsPtr = Info.Offsets[7];
                                                                       Submesh.VertexNormalsPtr = Info.Offsets[3];
                                                                       Submesh.FacesPtr = Info.Offsets[4];
                                                                       Submesh.VertexColorPtr = Info.Offsets[6];
@@ -108,11 +109,19 @@ std::unique_ptr<XSound> GameModernWarfare4::ReadXSound(const CoDSound_t* Sound)
 
 thread_local GameReaders::ImagesElsewhereFn GameModernWarfare4::ImagesElsewhere;
 
+thread_local IwLayerStack::ElsewhereFn GameModernWarfare4::RecordsElsewhere;
+
 const XMaterial_t GameModernWarfare4::ReadXMaterial(uint64_t MaterialPointer)
 {
     // an image's name pointer first in it; type 0 the colour map
-    return GameReaders::ReadNamedMaterial<MW4XMaterial, MW4XMaterialImage>(
+    XMaterial_t M = GameReaders::ReadNamedMaterial<MW4XMaterial, MW4XMaterialImage>(
         MaterialPointer, 0, ImagesElsewhere, [](uint32_t Semantic) { return Semantic == 0 ? ImageUsageType::DiffuseMap : ImageUsageType::Unknown; });
+    // the 0x78-byte material: its technique set 0x40, its constants 0x50
+    IwLayerStack::ReadAsset(M, MaterialPointer, { .Techset = 0x40, .Constants = 0x50 }, RecordsElsewhere);
+    const auto Set = IwLayerStack::Named(M.TechsetName);
+    if (Set.Folder.find('c') != std::string::npos) M.Vertices = XMaterial_t::VertexUse::Color;
+    M.ReadsSecondUVs = Set.SecondUVs();
+    return M;
 }
 
 std::unique_ptr<XImageDDS> GameModernWarfare4::LoadXImage(const XImage_t& Image)

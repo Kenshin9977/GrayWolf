@@ -5,6 +5,7 @@
 #include "CoDAssets.h"
 #include "FileSystems.h"
 #include "GameReaders.h"
+#include "Games/IW/IwMaterial64.h"
 #include "Strings.h"
 
 namespace
@@ -74,7 +75,6 @@ namespace
 }
 
 thread_local GameReaders::ImagesElsewhereFn GameModernWarfare2RM::ImagesElsewhere;
-thread_local std::function<bool(const std::string&, std::string&, int&, uint8_t&)> GameModernWarfare2RM::DetailsElsewhere;
 
 std::unique_ptr<XAnim_t> GameModernWarfare2RM::ReadXAnim(const CoDAnim_t* Animation)
 {
@@ -95,30 +95,14 @@ XMaterial_t GameModernWarfare2RM::ReadXMaterial(uint64_t MaterialPointer)
     const std::string RawName = CoDAssets::GameInstance->ReadNullTerminatedString(MaterialData.NamePtr);
     Result.MaterialName = FileSystems::GetFileNameWithoutExtension(RawName);
     Result.MaterialName = Strings::Replace(Result.MaterialName, "*", "");
-    // its sort key and its techset's name (its name first): the adapter's specular layout
-    Result.SortKey = MaterialData.SortKey;
-    if (MaterialData.TechsetPtr)
-    {
-        Result.TechsetName = CoDAssets::GameInstance->ReadNullTerminatedString(CoDAssets::GameInstance->Read<uint64_t>(MaterialData.TechsetPtr));
-        if (!Result.TechsetName.empty() && Result.TechsetName[0] == ',') Result.TechsetName.erase(0, 1);
-    }
-
     // GfxImage as MWR's: its name the last pointer
     GameReaders::AddMaterialImages<MWRXMaterialImage>(Result, MaterialData.ImageTablePtr, MaterialData.ImageCount,
                                                       [](uint64_t Image) { return GameReaders::ImageNameAt<uint64_t>(Image, sizeof(MWRGfxImage) - 8); },
                                                       GameReaders::SemanticUsage);
-    // its constants (detailScale: the detail layer's uv scale and offset), named
-    GameReaders::AddIwMaterialConstants(Result, MaterialData.ConstantTablePtr, MaterialData.ConstantCount);
-
-    if (MaterialData.ImageCount == 0)
-    {
-        GameReaders::AddImagesElsewhere(Result, ImagesElsewhere, RawName, GameReaders::SemanticUsage);
-        // a header's own sort key and techset are not the material's
-        Result.SortKey = -1;
-        Result.TechsetName.clear();
-        uint8_t State = 0;   // not read in this title
-        if (DetailsElsewhere) DetailsElsewhere(!RawName.empty() && RawName[0] == ',' ? RawName.substr(1) : RawName, Result.TechsetName, Result.SortKey, State);
-    }
+    if (MaterialData.ImageCount == 0) GameReaders::AddImagesElsewhere(Result, ImagesElsewhere, RawName, GameReaders::SemanticUsage);
+    // its techset (the adapter's specular layout), its constants (detailScale: the detail layer's uv scale and
+    // offset), its state
+    IwMaterial::Fill(Result, MaterialPointer, IwMaterial::CampaignRemastered, RawName, MaterialData.ImageCount == 0);
 
     return Result;
 }

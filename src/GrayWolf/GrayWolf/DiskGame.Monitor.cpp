@@ -62,6 +62,7 @@ namespace
         S.QueueWaitUs = W.QueueWaitUs;
         S.DrainUs = W.DrainUs;
         S.LinkUs = W.LinkUs;
+        S.CacheHits = W.CacheHits;
         return S;
     }
 }
@@ -73,7 +74,7 @@ void KindSample::Add(const KindSample& O)
     References += O.References; Failed += O.Failed;
     Wrote += O.Wrote; Read += O.Read;
     ConvertUs += O.ConvertUs; Converted += O.Converted; Unchanged += O.Unchanged; QueueWaitUs += O.QueueWaitUs;
-    DrainUs += O.DrainUs; LinkUs += O.LinkUs;
+    DrainUs += O.DrainUs; LinkUs += O.LinkUs; CacheHits += O.CacheHits;
 }
 
 std::string KindSample::Describe() const
@@ -88,6 +89,7 @@ std::string KindSample::Describe() const
     S += "; wrote " + Bytes(Wrote);
     if (Seconds > 0) S += " (" + Fixed(Wrote / 1048576.0 / Seconds) + " MB/s)";
     S += ", read " + Bytes(Read);
+    if (CacheHits) S += "; " + std::to_string(CacheHits) + " images from the image cache";
     if (Converted)
         S += "; image writers: " + std::to_string(Converted) + " files" +
              (Unchanged ? " (" + std::to_string(Unchanged) + " unchanged, not rewritten)" : std::string()) + " in " +
@@ -108,7 +110,7 @@ KindSample KindMeter::Stop(const Totals& T) const
     A.Wrote -= Before.Wrote; A.Read -= Before.Read;
     A.ConvertUs -= Before.ConvertUs; A.Converted -= Before.Converted; A.Unchanged -= Before.Unchanged;
     A.QueueWaitUs -= Before.QueueWaitUs;
-    A.DrainUs -= Before.DrainUs; A.LinkUs -= Before.LinkUs;
+    A.DrainUs -= Before.DrainUs; A.LinkUs -= Before.LinkUs; A.CacheHits -= Before.CacheHits;
     return A;
 }
 
@@ -280,6 +282,7 @@ void RunMonitor::Summarize(Totals& T)
             Tm.emplace_back("rate_" + K + "_per_s", Fixed(S.Written / S.Seconds));
             Tm.emplace_back("written_mb_" + K, Fixed(S.Wrote / 1048576.0));
             Tm.emplace_back("rate_" + K + "_mb_per_s", Fixed(S.Wrote / 1048576.0 / S.Seconds));
+            if (S.CacheHits) Tm.emplace_back("image_cache_hits_" + K, std::to_string(S.CacheHits));
             if (S.Converted)
             {
                 Tm.emplace_back("time_" + K + "_convert_ms", std::to_string(S.ConvertUs / 1000));

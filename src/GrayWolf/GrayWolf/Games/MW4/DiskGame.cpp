@@ -58,6 +58,7 @@ namespace
         }
         // gfx_map_trzone (0x190): its draw data inline at 0x20 (Black Ops 7: 0x18)
         S.TzIndex = 0x18, S.TzDraw = 0x20;
+        S.TzLightmap = 0x60, S.TzBoxes = 0xa0, S.Light = &BakedPages::ModernWarfare4, S.LightUnit = 1.0f;
         // map_ents (0x978): no spawn point list (map_spawn_points holds them); the scriptable
         // instances' struct at 0x308 (Black Ops 7: 0x318): count u32 0x308, 0x60 records at 0x378
         S.SpawnCount = -1, S.ScriptableCount = 0x308, S.ScriptableRecords = 0x378;
@@ -84,6 +85,7 @@ namespace
         // the HDR 4K one (graywolf-tools docs/films/playback.md)
         S.Movies.MayBeHdr = true;
         S.Terrain = &IwTerrain::ModernWarfare4;
+        S.Splines = &IwSplines::ModernWarfare4();
         // col_map (0x2220, 0x2122860): its shape list's size u32 0xe8 (Black Ops 7: 0xd8)
         S.ClipShapeListSize = 0xe8;
         // the cosmetic zones (operators' bodies, heads and arms, weapon and attachment models, charms)
@@ -144,6 +146,7 @@ namespace
             // gfx_map_trzone (0x188, 0x21891d0): its index i32 0x14, its draw data inline at 0x18, as
             // Black Ops 7's (sp_rex_defection_def_ne_rock_formation_05_..._0_tr: index 0x33)
             S.TzIndex = 0x14, S.TzDraw = 0x18;
+            S.TzLightmap = 0x58, S.TzBoxes = 0x98;
             // map_ents (0x948): the scriptable instances' struct still at 0x308 (count u32 0x308, 0x60
             // records at 0x378, the multiplayer's); scriptable (0xd8, 0x21d4f40): its models u32 0xb4, pointers 0xb8, as Black Ops 7's
             S.ScriptableSize = 0xd8, S.ScriptableModelCount = 0xb4, S.ScriptableModels = 0xb8;

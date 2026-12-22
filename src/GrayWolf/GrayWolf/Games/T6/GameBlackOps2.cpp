@@ -3,6 +3,7 @@
 #include "GameBlackOps2.h"
 #include "Games/T5/GameBlackOps.h"
 #include "Games/Treyarch/CompositeLayers.h"
+#include "Games/Treyarch/LitSets.h"
 
 #include "CoDAssets.h"
 #include "GameReaders.h"
@@ -100,7 +101,8 @@ const XMaterial_t GameBlackOps2::ReadXMaterial(uint64_t MaterialPointer)
         Result.TechsetName.find("scrolling_zfeather") != std::string::npos ||
         Result.TechsetName.find("smoke_pillar") != std::string::npos || Result.TechsetName.find("phong_emissive") != std::string::npos ||
         Result.TechsetName.find("bar_lights") != std::string::npos || Result.TechsetName.find("cod7debrisflow") != std::string::npos || Result.TechsetName.find("cod7emissiveflow") != std::string::npos ||
-        Result.TechsetName.find("phong_rawnormal") != std::string::npos || Result.TechsetName.find("tile_with_ao2") != std::string::npos || Result.TechsetName.find("advertisement") != std::string::npos || Composites::Reveals(Result.TechsetName))
+        Result.TechsetName.find("phong_rawnormal") != std::string::npos || Result.TechsetName.find("tile_with_ao2") != std::string::npos || Result.TechsetName.find("advertisement") != std::string::npos || Composites::Reveals(Result.TechsetName) ||
+        Result.TechsetName.find("tile_simple_ao") != std::string::npos || LitSets::NeedsConstants(Result.TechsetName))
         GameReaders::AddIwMaterialConstants(Result, MaterialData.ConstantTablePtr, MaterialData.ConstantCount);
     return Result;
 }

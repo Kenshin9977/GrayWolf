@@ -8,6 +8,7 @@
 #include "CoDAssets.h"
 #include "Games/MWIII/MWIIICamo.h"
 #include "Games/MWIII/MWIIIReaders.h"
+#include "Games/IW/IwLayerRow.h"
 #include "ModernIwReaders.h"
 #include "NameDbUpdater.h"
 #include "PackedXAnim.h"
@@ -93,16 +94,10 @@ const XMaterial_t GameModernWarfare6::ReadXMaterial(uint64_t MaterialPointer)
         return Result;
     }
     Result.NoDraw = GameReaders::NoDrawFlags(MaterialData.SurfaceFlags);
-    std::vector<std::pair<uint32_t, uint32_t>> Rows;
-    for (uint32_t K = 0; K < MaterialData.ConstantSlotCount && MaterialData.ConstantSlotsPtr != 0 && MaterialData.ConstantsPtr != 0; K++)
-    {
-        const auto Slot = CoDAssets::GameInstance->Read<uint16_t>(MaterialData.ConstantSlotsPtr + K * 2);
-        const uint8_t Row = (uint8_t)(Slot >> 8);
-        if (Row < MaterialData.ConstantCount) Rows.emplace_back((uint32_t)(Slot & 0xff), CoDAssets::GameInstance->Read<uint32_t>(MaterialData.ConstantsPtr + (uint64_t)Row * 16));
-    }
-    for (const auto& [Semantic, Word] : Rows)
-        if (Semantic == MWIIICamo::ModernWarfareIII.Semantic) Result.TakesCamo = MWIIICamo::ModernWarfareIII.Takes(Word);
-    MWIIIFamily::AddPaints(Result, MaterialData.Hash, Rows, { .Curve = 0x4000000, .Overlay = 0x10000000 });
+    Result.SortKey = MaterialData.SortKey;
+    Result.Constants = GameReaders::ConstantRows(MaterialData.ConstantSlotsPtr, MaterialData.ConstantSlotCount, MaterialData.ConstantsPtr, MaterialData.ConstantCount);
+    IwLayerRow::Weigh(Result, IwLayerRow::ModernWarfare3);
+    if (const uint8_t* Camo = IwLayerStack::Rows::Of(Result).Find(MWIIICamo::ModernWarfareIII.Semantic)) Result.TakesCamo = MWIIICamo::ModernWarfareIII.Takes(IwLayerStack::Word(Camo));
     for (uint32_t m = 0; m < MaterialData.ImageCount; m++)
     {
         const auto Slot = CoDAssets::GameInstance->Read<uint16_t>(MaterialData.ImageSlotsPtr + m * 2);

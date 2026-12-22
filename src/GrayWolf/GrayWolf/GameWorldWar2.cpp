@@ -20,6 +20,7 @@
 
 #include "DBGameGenerics.h"
 #include "GameReaders.h"
+#include "Games/IW/IwMaterial64.h"
 #include "Languages.h"
 
 #include <filesystem>
@@ -525,6 +526,7 @@ const XMaterial_t GameWorldWar2::ReadXMaterial(uint64_t MaterialPointer)
     // a name-only header: the zone defining the material names its images
     if (MaterialData.ImageCount == 0 && !RawName.empty() && RawName[0] == ',')
         GameReaders::AddImagesElsewhere(Result, ImagesElsewhere, RawName.substr(1), GameReaders::SemanticUsage);
+    IwMaterial::Fill(Result, MaterialPointer, IwMaterial::WorldWar2, RawName, MaterialData.ImageCount == 0);
 
     return Result;
 }

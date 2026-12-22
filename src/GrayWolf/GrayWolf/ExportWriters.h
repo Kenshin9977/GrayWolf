@@ -52,6 +52,10 @@ namespace ExportWriters
     void NoteImageAlpha(const std::string& Path, const XImageDDS& Dds);
     void NoteImageAlpha(const std::string& Path, int Alpha);
     int ImageAlpha(const std::string& Path);
+    // the mean variance a normal map written with its Z rebuilt held in its blue (Image::TakeNormalVariance), by
+    // file stem as the alpha; < 0: not known
+    void NoteImageVariance(const std::string& Path, float Variance);
+    float ImageVariance(const std::string& Path);
     // A watch on a file an ImageSink writes: Seen runs once with the image's pixels when the sink
     // writes Path (or finds it unchanged), on the thread that writes it, before the file is written
     // (a map's sky cube, whose six faces a PNG of it would lose: MapSky.h). Paths compare case-blind.
@@ -74,6 +78,8 @@ namespace ExportWriters
         std::atomic<uint64_t> DrainUs{ 0 };       // Finish waiting for the pool
         std::atomic<uint64_t> LinkUs{ 0 };        // Finish making the links
         std::atomic<uint64_t> Workers{ 0 };       // the last sink's pool size
+        // the image cache (ImageCacheDir): files taken from it, files put in it
+        std::atomic<uint64_t> CacheHits{ 0 }, CacheStored{ 0 };
         // LiveExport::ExportModel on the reading thread: the read, the textures, the translation
         std::atomic<uint64_t> ModelReadUs{ 0 }, ModelTexturesUs{ 0 }, ModelTranslateUs{ 0 };
     };
@@ -120,10 +126,15 @@ namespace ExportWriters
     // GH_CONVERT_THREADS=<n> (legacy GH_BO4_CONVERT_THREADS) sets the pool (0 = inline);
     // GH_NODEDUP=1 (legacy GH_BO4_NODEDUP) turns the dedup off. With keep_previous_images (--keep-images, read once), a
     // file already there (an earlier run's) is kept: neither built nor written again.
+    //
+    // With an image cache (ImageCacheDir) and a run's stamp (ImageCacheScope), the content key is
+    // also looked up across processes: a file an earlier export wrote for the same key, format and
+    // stamp is hard-linked (or copied) into place and the image is not read; a file written is put
+    // in the cache. Cacheable false (a key made of an output path, PngCopies): never.
     class ImageSink
     {
     public:
-        explicit ImageSink(std::string Format = ImageFormatSetting());
+        explicit ImageSink(std::string Format = ImageFormatSetting(), bool Cacheable = true);
         ~ImageSink();
         ImageSink(const ImageSink&) = delete;
         ImageSink& operator=(const ImageSink&) = delete;
@@ -154,7 +165,30 @@ namespace ExportWriters
         std::unique_ptr<State> St;
         std::string Fmt, Ext;
         bool UseDedup = true, KeepPrevious = false;
+        uint64_t CacheSeed = 0;   // the cache's part of a key (format, stamp, version); 0: no cache
     };
+
+    // The image cache shared by exports of one game (setting "image_cache", --image-cache <dir>; ""
+    // off, the default). Its entries are keyed by an image's content key mixed with the output
+    // format, the run's stamp and a format version, so that an entry is never served to a run that
+    // would write other bytes; written to a temporary name and renamed (exports of the same game may
+    // run side by side). An entry whose file changed since it was stored (a hard link written
+    // through) is dropped, not served.
+    std::string ImageCacheDir();
+    // The run's stamp, while one lives (DiskGame::Export): what besides an image's content key
+    // decides its file: the game, its install's files, this exe, the reader's tables. No scope: no
+    // cache. More adds to it (the reader's key, known once a zone opened).
+    class ImageCacheScope
+    {
+    public:
+        explicit ImageCacheScope(const std::string& Stamp);
+        ~ImageCacheScope();
+        ImageCacheScope(const ImageCacheScope&) = delete;
+        ImageCacheScope& operator=(const ImageCacheScope&) = delete;
+        static void More(const std::string& Text);
+    };
+    // This exe's size and write time (a rebuild changes what the readers write)
+    std::string ExeStamp();
     // the keep_previous_images setting (--keep-images): images already written are kept (ImageSink), and an image a run
     // would pull from another zone is not when its file is there
     bool KeepPreviousImages();
@@ -426,11 +460,16 @@ namespace ExportWriters
     size_t UnsignedDdsCopies(const std::vector<std::pair<std::string, std::string>>& SourceTarget, size_t& Failed);
 
     // DDS larger than MaxSize (either side) copied to Target at most MaxSize, with a full mip chain,
-    // in the source's format (BC6H/BC7 compressed on the GPU with DirectCompute when a D3D11 device
-    // exists, as texconv does; BC1-5 on the CPU). A Target already there is the source (an unsigned
-    // copy) and is replaced. The number written; Seconds, the time spent.
+    // in the source's format, on a pool of threads. A source holding a mip at most MaxSize gives it
+    // and the mips below as they are (MipsPicked: the game's blocks, nothing decoded); else it is
+    // decoded, resized, its mips made and encoded again (BC6H/BC7 on the GPU with DirectCompute when
+    // a D3D11 device exists, as texconv does; BC1-5 on the CPU), or with Fast by BlockEncoder (the same
+    // formats, BC6H aside). A Target already there is the source
+    // (an unsigned copy) and is replaced. With an image cache (ImageCacheDir), a copy is kept there
+    // under its source's bytes and taken from there (FromCache). The number written; Seconds, the
+    // time spent.
     size_t ResizedDdsCopies(const std::vector<std::pair<std::string, std::string>>& SourceTarget, uint32_t MaxSize,
-                            size_t& Failed, double& Seconds, bool& Gpu);
+                            bool Fast, size_t& Failed, double& Seconds, bool& Gpu, size_t* MipsPicked = nullptr, size_t* FromCache = nullptr);
 
     // RFC4180-ish: a field quoted only when it needs it (comma/quote/newline), quotes doubled.
     std::string CsvField(const std::string& S);

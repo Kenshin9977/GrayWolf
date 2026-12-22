@@ -35,7 +35,8 @@ namespace TreyarchMaterials
     // the emission, emissive_map (else the one found) times emissive_color; black under it without a colour map
     void DescribeEmission(const Materials::Recipe& R, ByteView Blob, const Materials::Source& M, Materials::Description& D);
     // how it is drawn over the frame, by its technique set's render state ("blend"): after the others
-    void DescribeState(const Materials::Recipe& R, Materials::Description& D);
+    // (M: the maps a cut-out one is cut by, "cut_map"; its colour map's alpha without)
+    void DescribeState(const Materials::Recipe& R, Materials::Description& D, const Materials::Source* M = nullptr);
     // what a normal-only decal darkens (the darken_ fields: places in Blob)
     void DescribeDarkening(const Materials::Recipe& R, ByteView Blob, const Materials::Source& M, Materials::Description& D);
     // the roughness map's range, or the roughness of a material without one (rough_range, rough_value:
@@ -44,8 +45,20 @@ namespace TreyarchMaterials
     // the two or three colour maps laid over one another ("layers", layer1_color...), Blob holding
     // their constants (Cold War: the instance data)
     void DescribeLayers(const Materials::Recipe& R, ByteView Blob, const Materials::Source& M, Materials::Description& D);
+    // glass (glass_*): blended by its opacity and the view's angle, its body and what a thick one absorbs
+    bool DescribeGlass(const Materials::Recipe& R, ByteView Constants, const Materials::Source& M, Materials::Description& D);
+    // the light let through (scatter_*: leaves, cloth): Constants, those of the pass it was read in
+    void DescribeThrough(const Materials::Recipe& R, ByteView Constants, const Materials::Source& M, Materials::Description& D);
     // a sea, river or pool (the "water" recipe, Black Ops III too: graywolf-tools' zonekit/shading_water.py has
     // its shader): true when it is one, the description then the water's alone
     bool DescribeWater(const Materials::Recipe& R, ByteView Constants, const Materials::Source& M, Materials::Description& D);
+    // the gbuffer shader's surface (TreyarchSurface.cpp), over what the others described: false, D as it was,
+    // when R does not hold for this material
+    struct SurfaceConstants
+    {
+        ByteView Main, Globals;     // the pixel shader's constants (Cold War: the instance data, and its $Globals)
+        ByteView Weather;           // the level's cover: the direction it faces, its tint (six floats; empty: none)
+    };
+    bool DescribeSurface(const Materials::Recipe* R, const SurfaceConstants& C, const Materials::Source& M, Materials::Description& D);
     int WaterSelfTest(std::string& Failures);   // TreyarchWater.Tests.cpp
 }

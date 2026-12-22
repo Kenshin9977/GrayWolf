@@ -378,12 +378,27 @@ namespace
     }
 }
 
+namespace
+{
+    thread_local float NormalVariance = -1.0f;
+}
+
+float Image::TakeNormalVariance()
+{
+    return std::exchange(NormalVariance, -1.0f);
+}
+
 void Image::PatchNormalFromCompressed(std::unique_ptr<DirectX::ScratchImage>& Image)
 {
-    TransformPixels(Image, [](DirectX::XMVECTOR scanline)
+    double Sum = 0.0;
+    size_t Count = 0;
+    TransformPixels(Image, [&](DirectX::XMVECTOR scanline)
     {
+        const float Blue = DirectX::XMVectorGetZ(scanline);
+        Sum += Blue * Blue / 3.0f, Count++;
         return DirectX::XMVectorSetZ(scanline, NormalZ(DirectX::XMVectorGetX(scanline), DirectX::XMVectorGetY(scanline)));
     });
+    NormalVariance = Count ? (float)(Sum / (double)Count) : -1.0f;
 }
 
 void Image::PatchNormalCODFromNOG(std::unique_ptr<DirectX::ScratchImage>& Image)
@@ -520,6 +535,7 @@ std::unique_ptr<int8_t[]> Image::BuildDDSHeader(uint32_t Width, uint32_t Height,
     case ImageFormat::DDS_Standard_A8_UNORM: Metadata.format = DXGI_FORMAT::DXGI_FORMAT_A8_UNORM; break;
     case ImageFormat::DDS_Standard_R8_UNORM: Metadata.format = DXGI_FORMAT::DXGI_FORMAT_R8_UNORM; break;
     case ImageFormat::DDS_Standard_R8_UINT: Metadata.format = DXGI_FORMAT::DXGI_FORMAT_R8_UINT; break;
+    case ImageFormat::DDS_Standard_R8G8_UNORM: Metadata.format = DXGI_FORMAT::DXGI_FORMAT_R8G8_UNORM; break;
     case ImageFormat::DDS_Standard_R16G16_FLOAT: Metadata.format = DXGI_FORMAT::DXGI_FORMAT_R16G16_FLOAT; break;
     case ImageFormat::DDS_Standard_R16_UNORM: Metadata.format = DXGI_FORMAT::DXGI_FORMAT_R16_UNORM; break;
     case ImageFormat::DDS_Standard_R11G11B10_FLOAT: Metadata.format = DXGI_FORMAT::DXGI_FORMAT_R11G11B10_FLOAT; break;

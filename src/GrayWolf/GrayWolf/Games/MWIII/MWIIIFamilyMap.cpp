@@ -6,17 +6,18 @@
 #include "MapLive.h"
 #include "Strings.h"
 
+#include "Games/IW/IwSky.h"
 #include "Games/Common/BakedPages.h"
 #include "Games/Common/HavokTagfile.h"
 #include "Games/Common/MeshDecode.h"
 #include "Games/IW/IwctxReaders.h"
+#include "Games/IW/IwVision.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <map>
 #include <optional>
-#include <regex>
 #include <unordered_map>
 
 // The level of Modern Warfare II and III (C2M's ModernWarfare5.cs and ModernWarfare6.cs, their offsets
@@ -43,30 +44,6 @@ namespace MWIIIFamily
     // 0x68: first i32, count i32, model u16), placement count u32 0xc (24 bytes at 0xa8: origin 3 x i32 /
     // 4096, rotation 4 x u16 over [-1, 1] x y z w, scale half 20); the arrays LevelLayout::StaticShift on
     constexpr int64_t DpModelCount = 4, DpModels = 0x58, DpColCount = 8, DpCols = 0x68, DpInstCount = 0xc, DpInsts = 0xa8;
-    // The baked light (graywolf-tools docs/games/IW9/lighting.md). An image: its format u32 0, size u32 8, width
-    // u16 0xc, height 0xe, depth 0x10, pixels 0x20 (proven). The lightmap record: 32 pages of three images from
-    // 0x10. The light boxes' record: count u32 8, the atlas' two images 0x10 and 0x38, places 0x60, boxes 0x70. A
-    // placement's light: its box u32 0 (21 bits, all set: none), its transient zone u16 6
-    constexpr int64_t PixelsAt = 0x20, PixelsSize = 0x28, LmPages = 32, LmFirst = 0x10;
-    constexpr int64_t VolCount = 8, VolColour = 0x10, VolDirection = 0x38, VolPlaces = 0x60, VolBoxes = 0x70;
-    constexpr uint32_t NoVolume = 0x1fffff;
-
-    // The image formats the baked light comes in as DXGI_FORMAT (proven: the sizes fit, each decodes to light)
-    static int PageFormat(uint32_t Format)
-    {
-        switch (Format)
-        {
-        case 1: return 61;      // R8
-        case 4: return 49;      // R8G8
-        case 6: return 28;      // R8G8B8A8
-        case 0x23: return 26;   // R11G11B10 float
-        case 0x2a: return 80;   // BC4
-        case 0x2b: return 83;   // BC5
-        case 0x2d: return 95;   // BC6H
-        default: return 0;
-        }
-    }
-
     std::function<const uint8_t*(uint64_t, uint64_t)> FamilyZone::Locate() const
     {
         return [this](uint64_t A, uint64_t N) -> const uint8_t* {
@@ -84,8 +61,15 @@ namespace MWIIIFamily
         ReadVision(Scene);
         if (!ReadWorld(Scene, World)) return true;
         ReadStaticModels(Scene, Models, World + S.Level.Statics);
-        ReadModelLight(Scene, World + S.Level.Statics);
+        if (const int64_t Dp = World + S.Level.Statics; S.Level.TrVolumes != 0)
+            BakedPages::AddModelLight(Scene, BakedPages::ModernWarfareII, Locate(), LightRecords(), At<uint32_t>(Image(), Dp + DpInstCount),
+                                      PointerAt(Dp + S.Level.StaticShift + DpInsts), PointerAt(Dp + S.Level.StaticShift + S.Level.DpLights), true, S.Title,
+                                      [this](const std::string& N) -> size_t& { return Counter(N); });
         ReadTerrain(Scene);
+        IwSky::OfZone(Scene, S.SkyImage, S.SkyLook, IwSky::Texels, [&](const auto& Take) {
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "material") && Take(S.Read.Material(Live().Origin() + I.Pos))) return;
+        });
         ReadCollision(Scene);
         IWZone::LightLayout Lights = S.Level.Lights;
         Lights.Intensity = Lights.Color - 4;
@@ -195,7 +179,7 @@ namespace MWIIIFamily
         };
         // a vertex's lightmap uv, in the page of its transient zone
         std::map<uint32_t, int> Pages;
-        ReadLightmaps(Scene, Pages);
+        BakedPages::AddLightmaps(Scene, BakedPages::ModernWarfareII, Locate(), LightRecords(), Pages, [this](const std::string& N) -> size_t& { return Counter(N); });
         const Maps::WorldBuilder::FetchLightmapUv LightmapUv = [&](uint32_t Key, float* Out) {
             int64_t D = 0;
             const TrZone* Z = Place(Key, D);
@@ -255,6 +239,7 @@ namespace MWIIIFamily
         const int64_t Arrays = Dp + S.Level.StaticShift;
         const int64_t SModels = Off(PointerAt(Arrays + DpModels)), Collections = Off(PointerAt(Arrays + DpCols)),
                       Instances = Off(PointerAt(Arrays + DpInsts));
+        const IwSplines::Reader Splines(Img, Dp, *S.Level.Splines, [this](int64_t Field) { return Off(PointerAt(Field)); }, S.Level.StaticShift);
         for (uint32_t K = 0; SModels >= 0 && Collections >= 0 && Instances >= 0 && K < CollectionCount; K++)
         {
             const int64_t Col = Collections + (int64_t)K * 16;
@@ -271,7 +256,7 @@ namespace MWIIIFamily
                 In.Name = "smodel_" + std::to_string(J);
                 In.Model = ModelName;
                 In.LightIndex = J;
-                Scene.StaticInstances.push_back(In);
+                Splines.Add(Scene, std::move(In), (uint32_t)J);
             }
         }
         if (FILE* Dbg = Maps::DebugFile())
@@ -279,172 +264,41 @@ namespace MWIIIFamily
                          Scene.StaticInstances.size());
     }
 
-    // The baked light's image at P; its pixels nullptr when the zone holds none
-    BakedPages::Image FamilyZone::PageAt(int64_t P) const
+    // The transient zones' records of the baked light (graywolf-tools docs/games/IW9/lighting.md)
+    std::vector<BakedPages::Records> FamilyZone::LightRecords() const
     {
-        const auto& Img = Image();
-        BakedPages::Image Out;
-        Out.Format = PageFormat(At<uint32_t>(Img, P)), Out.Size = At<uint32_t>(Img, P + 8);
-        Out.Width = At<uint16_t>(Img, P + 0xc), Out.Height = At<uint16_t>(Img, P + 0xe), Out.Depth = (std::max)(At<uint16_t>(Img, P + 0x10), (uint16_t)1);
-        const int64_t Pixels = Off(PointerAt(P + PixelsAt));
-        if (Out.Size != 0 && Pixels >= 0 && (uint64_t)Pixels + Out.Size <= Img.size()) Out.Pixels = Img.data() + Pixels;
+        std::vector<BakedPages::Records> Out;
+        if (S.Level.TrLightmap == 0) return Out;
+        for (const auto& I : Walk().Instances)
+            if (OwnerIs(I, "gfx_map_trzone"))
+                Out.push_back({ At<uint32_t>(Image(), I.Pos + TrNumber), PointerAt(I.Pos + S.Level.TrLightmap),
+                                S.Level.TrVolumes ? PointerAt(I.Pos + S.Level.TrVolumes) : 0 });
         return Out;
-    }
-
-    // The world's lightmap: a page of three images in its transient zone's record. Every map read keeps at most
-    // one; a vertex says its zone and not its page, so one past the first is counted and left out
-    void FamilyZone::ReadLightmaps(Maps::MapScene& Scene, std::map<uint32_t, int>& Index)
-    {
-        const auto& Img = Image();
-        if (S.Level.TrLightmap == 0) return;
-        for (const auto& I : Walk().Instances)
-        {
-            if (!OwnerIs(I, "gfx_map_trzone")) continue;
-            const int64_t Record = Off(PointerAt(I.Pos + S.Level.TrLightmap));
-            for (int64_t Page = 0; Record >= 0 && Page < LmPages; Page++)
-            {
-                const int64_t P = Record + LmFirst + Page * 3 * PixelsSize;
-                const BakedPages::Image Colour = PageAt(P + PixelsSize);
-                if (Colour.Size == 0) continue;
-                const uint32_t Zone = At<uint32_t>(Img, I.Pos + TrNumber);
-                if (Index.count(Zone))
-                {
-                    Counter("map_lightmaps_past_the_first") += 1;
-                    continue;
-                }
-                Maps::Lightmap Lm;
-                std::string Why;
-                if (!BakedPages::ReadLightmap(PageAt(P), Colour, PageAt(P + 2 * PixelsSize), Lm, Why))
-                {
-                    Counter("map_lightmaps_unread") += 1;
-                    if (FILE* Dbg = Maps::DebugFile()) std::fprintf(Dbg, "[map] lightmap of transient zone %u not read: %s\n", Zone, Why.c_str());
-                    continue;
-                }
-                Lm.Index = (int)Scene.Lightmaps.size();
-                Lm.Source = "gfx_map_trzone " + std::to_string(Zone);
-                Index[Zone] = Lm.Index;
-                Scene.Lightmaps.push_back(std::move(Lm));
-                Counter("map_lightmaps") += 1;
-            }
-        }
-    }
-
-    // The placed models' light: each placement's box, its boxes and their atlas in its transient zone
-    void FamilyZone::ReadModelLight(Maps::MapScene& Scene, int64_t Dp)
-    {
-        const auto& Img = Image();
-        if (S.Level.TrVolumes == 0) return;
-        std::vector<BakedPages::Volumes> Zones;
-        for (const auto& I : Walk().Instances)
-        {
-            if (!OwnerIs(I, "gfx_map_trzone")) continue;
-            const int64_t R = Off(PointerAt(I.Pos + S.Level.TrVolumes));
-            if (R < 0) continue;
-            BakedPages::Volumes V;
-            V.Zone = At<uint32_t>(Img, I.Pos + TrNumber), V.Count = At<uint32_t>(Img, R + VolCount);
-            V.Colour = PageAt(R + VolColour), V.Direction = PageAt(R + VolDirection);
-            const int64_t Places = Off(PointerAt(R + VolPlaces)), Boxes = Off(PointerAt(R + VolBoxes));
-            if (V.Count == 0 || Places < 0 || Boxes < 0 || (uint64_t)Places + (uint64_t)V.Count * 32 > Img.size() ||
-                (uint64_t)Boxes + (uint64_t)V.Count * 64 > Img.size())
-                continue;
-            V.Places = Img.data() + Places, V.Boxes = Img.data() + Boxes;
-            Zones.push_back(V);
-        }
-        const uint32_t Held = At<uint32_t>(Img, Dp + DpInstCount);
-        const int64_t Arrays = Dp + S.Level.StaticShift, Lights = Off(PointerAt(Arrays + S.Level.DpLights)), Places = Off(PointerAt(Arrays + DpInsts));
-        if (Zones.empty() || Lights < 0 || Places < 0 || (uint64_t)Lights + (uint64_t)Held * 8 > Img.size() ||
-            (uint64_t)Places + (uint64_t)Held * 24 > Img.size())
-        {
-            if (Held != 0) Counter("map_light_unread") += 1;
-            return;
-        }
-        // the same number in both arrays: a placement and its light (proven: map_light_models_in_their_box)
-        // (the array is longer than what the map places: its end is zeros, a quaternion no placement has)
-        uint32_t Count = Held;
-        while (Count > 0 && At<uint64_t>(Img, Places + (int64_t)(Count - 1) * 24 + 12) == 0) Count--;
-        std::vector<BakedPages::Placement> Placed(Count);
-        for (uint32_t K = 0; K < Count; K++)
-        {
-            Placed[K].Volume = At<uint32_t>(Img, Lights + (int64_t)K * 8) & NoVolume;
-            Placed[K].Zone = At<uint16_t>(Img, Lights + (int64_t)K * 8 + 6);
-            const Maps::Instance In = Maps::PackedPlacement(Img, Places + (int64_t)K * 24, true);
-            std::copy(In.Origin, In.Origin + 3, Placed[K].Origin);
-        }
-        std::string Why;
-        Scene.Lighting = BakedPages::ModelLight(Zones, std::move(Placed), S.Title, Why);
-        if (!Scene.Lighting) Counter("map_light_unread") += 1;
-        if (FILE* Dbg = Maps::DebugFile())
-            std::fprintf(Dbg, "[map] light boxes: transient zones %zu, %s\n", Zones.size(), Scene.Lighting ? "read" : Why.c_str());
     }
 
     // The map's exposure: vision/<map>.vision (proven: the rawfile's hash is that path's; its lines #x0<FNV-1a 64 of
     // a dvar's name> "value")
     void FamilyZone::ReadVision(Maps::MapScene& Scene)
     {
-        static constexpr const char* Known[] = {
-            "tonemapmode", "tonemapauto", "tonemapautoexposureadjust", "tonemapautoexposureadjustcurve", "tonemapexposure", "tonemapexposureadjust",
-            "tonemapmaxexposure", "tonemapadaptspeed", "tonemapdarkev", "tonemapmidev", "tonemaplightev", "tonemapdarkexposureadjust",
-            "tonemapmidexposureadjust", "tonemaplightexposureadjust", "tonemapminexposureadjust", "tonemapmaxexposureadjust" };
         const uint64_t File = IwctxReaders::AssetHash("vision/" + Scene.Name + ".vision");
         for (const auto& I : Walk().Instances)
         {
             if (I.Parent >= 0 || !OwnerIs(I, "rawfile") || (At<uint64_t>(Image(), I.Pos) & HashMask) != (File & HashMask)) continue;
             std::vector<uint8_t> Bytes;
             if (!RawBytes(I.Pos, { 0x10, 0x18, 0xc }, Bytes)) continue;
-            const std::string Text(Bytes.begin(), Bytes.end());
-            static const std::regex Line(R"re(#x0([0-9a-f]{1,16})\s+"([^"]*)")re");
-            for (auto It = std::sregex_iterator(Text.begin(), Text.end(), Line); It != std::sregex_iterator(); ++It)
-            {
-                const uint64_t Key = std::stoull((*It)[1].str(), nullptr, 16);
-                std::string Name = "0x" + (*It)[1].str();
-                for (const char* K : Known)
-                    if (ExportNaming::Fnv1a(K) == Key) Name = K;
-                Scene.Vision.Dvars[Name] = (*It)[2].str();
-            }
+            IwVision::Parse(std::string(Bytes.begin(), Bytes.end()), Scene.Vision);
             Scene.Vision.Name = Scene.Name;
             return;
         }
     }
 
-    // The map's exposure and sun over its lightmap. The exposure: the middle of the range its auto-exposure meters
-    // (EV100), what meters there (0.125 2^EV cd/m^2) shown at 0.18, the view's middle grey (a choice), then the game's
-    // adjustment (added: inferred, its curve then keeps the exposure near one value over the range; taken away it
-    // would double the adaptation). A baked light of 1 is 1 000 cd/m^2, or 1 on a map made in that unit (mp_bio_lab,
-    // whose range is -1.5 to 3.5): the one that puts the map's median light on an albedo of 0.3 inside its own range
-    // (inferred: the five maps read fit one each); neither does: no exposure from the file.
-    // The sun: its intensity times its hue, on a white surface facing it, in the lightmap's unit (inferred:
-    // mp_jup_afghan_v2's 22.28 on an albedo of 0.3 meters at EV 15.7, its middle EV being 15.75). No page holds it
-    // or its shadow
+    // The map's metering (IwVision), its sun and lamps over its lightmap, which holds their bounce only: the sun's
+    // intensity times its hue, on a white surface facing it, in the lightmap's unit; the lamps' in candela, a
+    // thousandth of it (inferred: 2 500 lumens would light a wall seven times mp_jup_trainingfacility's day)
     void FamilyZone::ReadExposureAndSun(Maps::MapScene& Scene)
     {
-        if (Scene.Lightmaps.empty() || Scene.Lightmaps.front().Median <= 0) return;
-        const auto Dvar = [&](const char* Name, float& Out) {
-            const auto It = Scene.Vision.Dvars.find(Name);
-            if (It == Scene.Vision.Dvars.end()) return false;
-            Out = std::strtof(It->second.c_str(), nullptr);
-            return true;
-        };
-        float Dark = 0, Mid = 0, Light = 0, Adjust = 0;
-        if (!Dvar("tonemapdarkev", Dark) || !Dvar("tonemapmidev", Mid) || !Dvar("tonemaplightev", Light)) return;
-        Dvar("tonemapmidexposureadjust", Adjust);
-        for (const float Unit : { 1000.0f, 1.0f })
-        {
-            const float Meters = std::log2(Unit * Scene.Lightmaps.front().Median * 0.3f / 0.125f);
-            if (Meters < Dark - 1 || Meters > Light + 1) continue;
-            Scene.Vision.HasExposure = true, Scene.Vision.Exposure = std::log2(Unit * 0.18f / 0.125f) - Mid + Adjust;
-            break;
-        }
-        if (!Scene.Vision.HasExposure)
-        {
-            Counter("map_exposure_out_of_its_range") += 1;
-            return;
-        }
-        const auto Sun = std::find_if(Scene.Lights.begin(), Scene.Lights.end(), [](const Maps::Light& L) { return L.Kind == Maps::Light::Type::Sun; });
-        if (Sun == Scene.Lights.end()) return;
-        Maps::SunFromLights(Scene);
-        Scene.Sky.HasLight = Scene.Sky.SunLive = true;
-        Scene.Sky.SunLight = Sun->Intensity * (std::max)({ Sun->Color[0], Sun->Color[1], Sun->Color[2] });
-        Scene.Sky.Exposure = -Scene.Vision.Exposure;
+        IwVision::Look(Scene, [this](const std::string& N) -> size_t& { return Counter(N); });
+        if (!Scene.Lightmaps.empty()) BakedPages::LiveLights(Scene, 1.0f, 0.001f);
     }
 
     // The collision: Havok shapes (Games/Common/HavokTagfile.h): col_map's shape list, each collisiontile's

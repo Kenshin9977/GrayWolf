@@ -3,6 +3,8 @@
 #include "MaterialDescription.h"
 #include "Games/IW/BlendedLayer.h"
 #include "Games/IW3/StoredNormals.h"
+#include "Games/Treyarch/CompositeLayers.h"
+#include "Games/Treyarch/LitSets.h"
 
 // World at War materials: colour, normal and a pre-PBR specular map (MaterialDescription.h, LegacySpecularAdapter),
 // its alpha a gloss as in CoD4 (the pixel shaders: specular power exp2(9.38 a), reflection mip
@@ -69,7 +71,17 @@ namespace
     void Foliage(const Materials::Source& M, Materials::Description& D)
     {
         const bool Ambient = M.Techset.rfind("mc_ambient", 0) == 0;
-        if (!Ambient && M.Techset.find("treecanopy") == std::string::npos) return;
+        // by the normal between the vertex's and its direction from 400 inches under the model's origin; all of
+        // the light times 1 + treeCanopyAmbientOcclusion.x (alpha - 1), the sun lerp(1, sat(n.l),
+        // treeCanopyLightingAmount.x) (vs 3d90d617554281a6, ps 0a19070e37bb924d of the sha1 listings)
+        if (LitSets::Canopy(M.Techset))
+        {
+            float V[4];
+            D.Canopy.On = D.Canopy.OccludesSun = true, D.Canopy.Bend = 0.5f, D.Canopy.Up = 400;
+            if (LitSets::Constant(M, "treeCanopyAmbientOcclusion", V)) D.Canopy.Occlusion = V[0];
+            if (LitSets::Constant(M, "treeCanopyLightingAmount", V)) D.Canopy.SunScale = V[0], D.Canopy.SunBias = 1 - V[0];
+        }
+        if (!Ambient && !D.Canopy.On) return;
         if (Ambient) D.Normal = {};
         D.Specular = D.Roughness = {};
         D.LegacySpecular = false, D.SpecularScale = 1.0f, D.Matte = true;
@@ -89,6 +101,13 @@ namespace
         {
             D.Additive = true;
             if (D.Alpha == Materials::AlphaMode::Auto) D.Alpha = Materials::AlphaMode::Blend;
+            // wc_unlit_falloff_add (ch_godray01: vs be63dc993ed4a69e of the sha1 listings): fading as its card turns away
+            if (float P[4], A[4], B[4]; M.Techset.find("falloff_add") != std::string::npos && LitSets::Constant(M, "falloffParms", P) &&
+                LitSets::Constant(M, "falloffBeginColor", A) && LitSets::Constant(M, "falloffEndColor", B))
+            {
+                D.FacingFade.Scale = P[2], D.FacingFade.Bias = P[3];
+                std::copy(A, A + 3, D.FacingFade.Begin), std::copy(B, B + 3, D.FacingFade.End);
+            }
         }
         else if (Unlit && !D.Multiply)
         {
@@ -107,6 +126,13 @@ namespace
         {
             Materials::Description D = Inner.Describe(M);
             State(M, D);
+            // the composites' layers (lm_r0c0n0s0b1c1n1s1_nc_sm3, b17ddf88b813e8cc): Black Ops' operations and
+            // semantics, on display values: the colours mixed as stored, before their gamma
+            if (Composites::Layers(M, D, Composites::Shaders::BlackOps); !D.Layers.empty()) D.AlbedoGamma = 2.2f;
+            LitSets::VertexColor(M, D);
+            LitSets::Detail(M, D);
+            LitSets::Reflection(M, D);
+            if (float V[4]; !D.Specular.Empty() && LitSets::Constant(M, "envMapParms", V)) std::copy(V, V + 3, D.Reflect);
             IwBlended::Fade(M, D);   // reads the alpha mode State sets
             Foliage(M, D);
             Water(M, D);

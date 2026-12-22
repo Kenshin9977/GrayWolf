@@ -2,6 +2,7 @@
 
 #include "ExportWriters.h"
 
+#include "BlockEncoder.h"
 #include "CoDAssetType.h"
 #include "CoDXModelTranslator.h"
 #include "ExportNaming.h"
@@ -143,10 +144,14 @@ namespace ExportWriters
 
     bool ReadBytes(const std::filesystem::path& P, std::vector<uint8_t>& Out)
     {
-        std::ifstream F(P, std::ios::binary);
+        // one read of the whole file, not a byte at a time through the stream's iterators
+        std::ifstream F(P, std::ios::binary | std::ios::ate);
         if (!F) return false;
-        Out.assign(std::istreambuf_iterator<char>(F), std::istreambuf_iterator<char>());
-        return true;
+        const std::streamoff Size = F.tellg();
+        if (Size < 0) return false;
+        Out.resize((size_t)Size);
+        F.seekg(0);
+        return Size == 0 || (bool)F.read(reinterpret_cast<char*>(Out.data()), Size);
     }
 
 namespace
@@ -218,9 +223,104 @@ namespace
         for (const auto& F : Due) F(Dds);
     }
 
+    // ---- the image cache (ImageCacheDir). An entry is <dir>/<k>/<key>_<facts>_<size>_<write
+    // time><ext> (k: the key's first two hex digits; facts: PackFacts): the size and write time it had when stored,
+    // checked against the file's own when it is served, so that a file written since through one
+    // of its hard links (an export's copy) is dropped instead.
+    constexpr uint64_t ImageCacheVersion = 2;
+    std::mutex CacheStampLock;
+    std::string CacheStamp;   // ImageCacheScope's; "" no scope
+    int CacheScopes = 0;
+
+    std::filesystem::path CacheFolder(const std::string& Dir, uint64_t Key, std::string& Hex)
+    {
+        Hex = std::format("{:016x}", Key);
+        return std::filesystem::path(Dir) / Hex.substr(0, 2);
+    }
+
+    bool FileFacts(const std::wstring& P, uint64_t& Size, uint64_t& Time)
+    {
+        WIN32_FILE_ATTRIBUTE_DATA A{};
+        if (!GetFileAttributesExW(P.c_str(), GetFileExInfoStandard, &A)) return false;
+        Size = ((uint64_t)A.nFileSizeHigh << 32) | A.nFileSizeLow;
+        Time = ((uint64_t)A.ftLastWriteTime.dwHighDateTime << 32) | A.ftLastWriteTime.dwLowDateTime;
+        return true;
+    }
+
+    // alpha + 1, and 4 times the image's variance (ImageVariance) in millionths + 1
+    unsigned PackFacts(int Alpha, float Variance)
+    {
+        return (unsigned)(Alpha + 1) + 4u * (Variance < 0.0f ? 0u : 1u + (unsigned)std::lround(std::min(Variance, 1.0f) * 1e6f));
+    }
+
+    // Path made the cache's entry for Key (a hard link, else a copy); Alpha its DdsAlpha as stored.
+    // False: none, or one no longer what it was (removed)
+    bool FetchCached(const std::string& Dir, uint64_t Key, const std::string& Path, int& Alpha)
+    {
+        std::string Hex;
+        const std::filesystem::path Folder = CacheFolder(Dir, Key, Hex);
+        WIN32_FIND_DATAW D{};
+        const HANDLE F = FindFirstFileW((Folder / (Hex + "_*")).wstring().c_str(), &D);
+        if (F == INVALID_HANDLE_VALUE) return false;
+        const std::wstring Name = D.cFileName;
+        FindClose(F);
+        const std::wstring Entry = (Folder / Name).wstring();
+        // "<key>_<facts>_<size>_<time>.<ext>"
+        unsigned Facts = 0;
+        unsigned long long Size = 0, Time = 0;
+        if (swscanf_s(Name.c_str() + Hex.size(), L"_%u_%llu_%llu", &Facts, &Size, &Time) != 3) return false;
+        uint64_t NowSize = 0, NowTime = 0;
+        if (!FileFacts(Entry, NowSize, NowTime)) return false;
+        if (NowSize != Size || NowTime != Time)
+        {
+            DeleteFileW(Entry.c_str());
+            return false;
+        }
+        const std::wstring To = Strings::ToUnicodeString(Path);
+        MakeDirs(std::filesystem::path(Path).parent_path());
+        DeleteFileW(To.c_str());   // an earlier run's file (never written through: it may be an entry's link)
+        if (!CreateHardLinkW(To.c_str(), Entry.c_str(), nullptr) && !CopyFileW(Entry.c_str(), To.c_str(), FALSE)) return false;
+        Alpha = (int)(Facts & 3u) - 1;
+        if (Facts >= 4u) NoteImageVariance(Path, (float)(Facts / 4u - 1u) * 1e-6f);
+        return true;
+    }
+
+    // Path (just written) put in the cache under Key: linked (else copied) to a temporary name, then
+    // renamed; an entry another process stored meanwhile is kept
+    void StoreCached(const std::string& Dir, uint64_t Key, const std::string& Path, int Alpha)
+    {
+        std::string Hex;
+        const std::filesystem::path Folder = CacheFolder(Dir, Key, Hex);
+        if (!MakeDirs(Folder)) return;
+        const std::wstring From = Strings::ToUnicodeString(Path);
+        const std::wstring Tmp = (Folder / std::format("tmp-{}-{}-{}", GetCurrentProcessId(), GetCurrentThreadId(), Hex)).wstring();
+        DeleteFileW(Tmp.c_str());
+        if (!CreateHardLinkW(Tmp.c_str(), From.c_str(), nullptr) && !CopyFileW(From.c_str(), Tmp.c_str(), FALSE)) return;
+        uint64_t Size = 0, Time = 0;
+        if (FileFacts(Tmp, Size, Time))
+        {
+            const std::filesystem::path Entry =
+                Folder / std::format("{}_{}_{}_{}{}", Hex, PackFacts(Alpha, ImageVariance(Path)), Size, Time, std::filesystem::path(Path).extension().string());
+            if (MoveFileExW(Tmp.c_str(), Entry.wstring().c_str(), 0))
+            {
+                Times().CacheStored++;
+                return;
+            }
+        }
+        DeleteFileW(Tmp.c_str());
+    }
+
+    bool Watched(const std::string& Path)
+    {
+        if (Watching.load() == 0) return false;
+        std::lock_guard<std::mutex> G(WatchLock);
+        return Watches().count(ExportNaming::Lower(Path)) != 0;
+    }
+
     // WriteImage, but a DDS already there with the very same bytes is not rewritten (the other
-    // formats are encoded straight to the file, so theirs are not known before writing).
-    bool Put(const XImageDDS& Dds, const std::string& Path, const std::string& Format)
+    // formats are encoded straight to the file, so theirs are not known before writing). Unlink:
+    // a file there is removed first, not written through (it may be a cache entry's hard link).
+    bool Put(const XImageDDS& Dds, const std::string& Path, const std::string& Format, bool Unlink = false)
     {
         Seen(Dds, Path);
         if (Format == "DDS" && Dds.DataBuffer && Dds.DataSize &&
@@ -230,8 +330,44 @@ namespace
             Times().Unchanged++;
             return true;
         }
+        if (Unlink && MayExist(Path)) DeleteFileW(Strings::ToUnicodeString(Path).c_str());
         return WriteImage(Dds, Path, Format);
     }
+}
+
+std::string ImageCacheDir()
+{
+    return SettingsManager::GetSetting("image_cache");
+}
+
+ImageCacheScope::ImageCacheScope(const std::string& Stamp)
+{
+    std::lock_guard<std::mutex> G(CacheStampLock);
+    if (CacheScopes++ == 0) CacheStamp = Stamp;
+}
+
+ImageCacheScope::~ImageCacheScope()
+{
+    std::lock_guard<std::mutex> G(CacheStampLock);
+    if (--CacheScopes == 0) CacheStamp.clear();
+}
+
+void ImageCacheScope::More(const std::string& Text)
+{
+    std::lock_guard<std::mutex> G(CacheStampLock);
+    if (CacheScopes > 0 && CacheStamp.find("\n" + Text) == std::string::npos) CacheStamp += "\n" + Text;
+}
+
+std::string ExeStamp()
+{
+    static const std::string Stamp = [] {
+        wchar_t Exe[MAX_PATH * 2] = {};
+        GetModuleFileNameW(nullptr, Exe, (DWORD)std::size(Exe));
+        uint64_t Size = 0, Time = 0;
+        FileFacts(Exe, Size, Time);
+        return std::to_string(Size) + " " + std::to_string(Time);
+    }();
+    return Stamp;
 }
 
 WriterTimes& Times()
@@ -339,6 +475,30 @@ void NoteImageAlpha(const std::string& Path, const XImageDDS& Dds)
     NoteImageAlpha(Path, DdsAlpha(reinterpret_cast<const uint8_t*>(Dds.DataBuffer), Dds.DataSize));
 }
 
+namespace
+{
+    std::mutex VarianceLock;
+    std::unordered_map<std::string, float>& Variances()
+    {
+        static std::unordered_map<std::string, float> All;
+        return All;
+    }
+}
+
+void NoteImageVariance(const std::string& Path, float Variance)
+{
+    if (Variance < 0.0f) return;
+    std::lock_guard<std::mutex> G(VarianceLock);
+    Variances()[AlphaKey(Path)] = Variance;
+}
+
+float ImageVariance(const std::string& Path)
+{
+    std::lock_guard<std::mutex> G(VarianceLock);
+    const auto It = Variances().find(AlphaKey(Path));
+    return It == Variances().end() ? -1.0f : It->second;
+}
+
 int ImageAlpha(const std::string& Path)
 {
     {
@@ -375,9 +535,11 @@ bool WriteImage(const XImageDDS& Dds, const std::string& Path, const std::string
     // an engine built-in ("$identitynormalmap", "$white"), 1x1 in the zone: written 4x4 of its pixel,
     // the smallest a mod tool's linker takes (BO3's refuses a normal map under 4x4)
     const bool BuiltIn = std::filesystem::path(Path).filename().string().rfind('$', 0) == 0;
-    return Image::ConvertImageMemory(Dds.DataBuffer, Dds.DataSize, ImageFormat::DDS_WithHeader, Path,
-                                     Format == "TGA" ? ImageFormat::Standard_TGA : ImageFormat::Standard_PNG,
-                                     Dds.ImagePatchType, BuiltIn ? 4 : 0);
+    const bool Done = Image::ConvertImageMemory(Dds.DataBuffer, Dds.DataSize, ImageFormat::DDS_WithHeader, Path,
+                                                Format == "TGA" ? ImageFormat::Standard_TGA : ImageFormat::Standard_PNG,
+                                                Dds.ImagePatchType, BuiltIn ? 4 : 0);
+    NoteImageVariance(Path, Image::TakeNormalVariance());
+    return Done;
 }
 
 bool WritePixels(const void* Pixels, uint32_t W, uint32_t H, bool Float, const std::string& Path, const std::string& Format)
@@ -506,15 +668,22 @@ struct ImageSink::State
     std::mutex StatsLock;
     std::vector<std::tuple<std::string, std::string, size_t>> Links;   // link, target, tag
     ImageSinkStats Stats;
+    std::string CacheDir;
+    std::unordered_map<std::string, uint64_t> CacheKeys;   // a path LinkIfKnown found in no cache: its key there
     WorkerPool Pool;   // last: destroyed (drained) first, while its jobs' stats are still there
 };
 
-ImageSink::ImageSink(std::string Format) : St(std::make_unique<State>()), Fmt(std::move(Format))
+ImageSink::ImageSink(std::string Format, bool Cacheable) : St(std::make_unique<State>()), Fmt(std::move(Format))
 {
     Ext = ImageExtension(Fmt);
     UseDedup = !EnvSet("GH_NODEDUP", "GH_BO4_NODEDUP");
     KeepPrevious = KeepPreviousImages();
     Times().Workers = St->Pool.Workers();
+    if (Cacheable && !(St->CacheDir = ImageCacheDir()).empty())
+    {
+        std::lock_guard<std::mutex> G(CacheStampLock);
+        if (!CacheStamp.empty()) CacheSeed = ContentKey().Mix(ImageCacheVersion).Mix(Fmt).Mix(CacheStamp).Key();
+    }
 }
 
 bool KeepPreviousImages()
@@ -534,22 +703,56 @@ ImageSink::~ImageSink() = default;
 
 bool ImageSink::LinkIfKnown(uint64_t Key, const std::string& Path, size_t Tag)
 {
-    if (!UseDedup || Key == 0) return false;
-    std::lock_guard<std::mutex> G(DedupLock);
-    const auto [It, New] = Written().try_emplace(Key, Path);
-    if (New) return false;
-    // the same bytes to the same file (a name shared by zones): it is already there
-    if (It->second != Path) St->Links.emplace_back(Path, It->second, Tag);
-    return true;
+    if (Key == 0) return false;
+    if (UseDedup)
+    {
+        std::lock_guard<std::mutex> G(DedupLock);
+        const auto [It, New] = Written().try_emplace(Key, Path);
+        if (!New)
+        {
+            // the same bytes to the same file (a name shared by zones): it is already there
+            if (It->second != Path) St->Links.emplace_back(Path, It->second, Tag);
+            return true;
+        }
+    }
+    if (CacheSeed == 0) return false;
+    // another export's file for the same key, format and stamp (not for a watched file: its watch
+    // wants the pixels); a '$' engine image is written 4x4 (WriteImage), whatever its key
+    const uint64_t Cached = ContentKey(CacheSeed).Mix(Key).Mix(std::filesystem::path(Path).filename().string().rfind('$', 0) == 0 ? 1 : 0).Key();
+    if (int Alpha = -1; !Watched(Path) && FetchCached(St->CacheDir, Cached, Path, Alpha))
+    {
+        NoteImageAlpha(Path, Alpha);
+        Times().CacheHits++;
+        return true;
+    }
+    std::lock_guard<std::mutex> G(St->StatsLock);
+    St->CacheKeys[Path] = Cached;
+    return false;
+}
+
+namespace
+{
+    // the key LinkIfKnown gave Path in the cache (taken), 0 none
+    uint64_t TakeCacheKey(std::mutex& Lock, std::unordered_map<std::string, uint64_t>& Keys, const std::string& Path)
+    {
+        std::lock_guard<std::mutex> G(Lock);
+        const auto It = Keys.find(Path);
+        if (It == Keys.end()) return 0;
+        const uint64_t K = It->second;
+        Keys.erase(It);
+        return K;
+    }
 }
 
 void ImageSink::Write(std::unique_ptr<XImageDDS> Dds, const std::string& Path)
 {
     if (Kept(Path)) return;
+    const uint64_t Cached = CacheSeed ? TakeCacheKey(St->StatsLock, St->CacheKeys, Path) : 0;
     // a std::function is copyable: the image goes in shared
-    St->Pool.Post([S = St.get(), F = Fmt, D = std::shared_ptr<XImageDDS>(std::move(Dds)), Path]() {
+    St->Pool.Post([S = St.get(), F = Fmt, D = std::shared_ptr<XImageDDS>(std::move(Dds)), Path, Cached, Unlink = CacheSeed != 0]() {
         const auto Start = std::chrono::steady_clock::now();
-        const bool Ok = D && Put(*D, Path, F);
+        const bool Ok = D && Put(*D, Path, F, Unlink);
+        if (Ok && Cached) StoreCached(S->CacheDir, Cached, Path, DdsAlpha(reinterpret_cast<const uint8_t*>(D->DataBuffer), D->DataSize));
         Times().ConvertUs += Micros(Start);
         Times().Converted++;
         std::lock_guard<std::mutex> G(S->StatsLock);
@@ -561,14 +764,16 @@ void ImageSink::Write(std::unique_ptr<XImageDDS> Dds, const std::string& Path)
 void ImageSink::Write(std::function<std::unique_ptr<XImageDDS>()> Build, const std::string& Path)
 {
     if (Kept(Path)) return;
-    St->Pool.Post([S = St.get(), F = Fmt, B = std::move(Build), Path]() {
+    const uint64_t Cached = CacheSeed ? TakeCacheKey(St->StatsLock, St->CacheKeys, Path) : 0;
+    St->Pool.Post([S = St.get(), F = Fmt, B = std::move(Build), Path, Cached, Unlink = CacheSeed != 0]() {
         const auto Start = std::chrono::steady_clock::now();
         std::unique_ptr<XImageDDS> D;
         std::string Threw;
         try { D = B(); }
         catch (const std::exception& E) { Threw = E.what(); }   // the game's Oodle found nowhere, ...
         if (!D && Threw.empty()) return;
-        const bool Ok = D && Put(*D, Path, F);
+        const bool Ok = D && Put(*D, Path, F, Unlink);
+        if (Ok && Cached) StoreCached(S->CacheDir, Cached, Path, DdsAlpha(reinterpret_cast<const uint8_t*>(D->DataBuffer), D->DataSize));
         Times().ConvertUs += Micros(Start);
         Times().Converted++;
         std::lock_guard<std::mutex> G(S->StatsLock);
@@ -593,6 +798,7 @@ ImageSinkStats ImageSink::Finish(const std::function<std::unique_ptr<XImageDDS>(
         if (CreateHardLinkW(W.c_str(), Strings::ToUnicodeString(Target).c_str(), nullptr))
         {
             NoteImageAlpha(LinkPath, ImageAlpha(Target));
+            NoteImageVariance(LinkPath, ImageVariance(Target));
             St->Stats.Written++;
             St->Stats.Linked++;
             continue;
@@ -814,6 +1020,7 @@ namespace
         if (!Out->Generic) return 1;
         Out->Lod = CoDXModelTranslator::CalculateBiggestLodIndex(Out->Generic);
         if (Out->Lod < 0) return 1;
+        Out->Generic->ModelLods[(size_t)Out->Lod].DrawnColors = true;
         Out->Mesh = CoDXModelTranslator::TranslateXModel(Out->Generic, (uint32_t)Out->Lod);
         return Out->Mesh ? 0 : 1;
     }
@@ -836,7 +1043,7 @@ int ReadModel(const CoDModel_t& Model, LiveModel& Out, std::string& Crash)
 size_t PngCopies(const std::vector<std::pair<std::string, std::string>>& SourceTarget, size_t& Failed)
 {
     namespace fs = std::filesystem;
-    ImageSink Sink("PNG");
+    ImageSink Sink("PNG", false);   // keyed by the source's path: no cache
     size_t Done = 0, Missing = 0;
     std::error_code Ec;
     for (const auto& [Source, Target] : SourceTarget)
@@ -887,10 +1094,9 @@ size_t UnsignedDdsCopies(const std::vector<std::pair<std::string, std::string>>&
         { 31, 28, 4, { 0, 1, 2, 3 } },      // R8G8B8A8_SNORM
     };
     constexpr size_t Header = 148;   // "DDS " + DDS_HEADER + DDS_HEADER_DXT10
-    size_t Done = 0;
-    std::error_code Ec;
-    for (const auto& [Source, Target] : SourceTarget)
-    {
+    std::atomic<size_t> Done{ 0 }, Fails{ 0 };
+    const auto One = [&](const std::string& Source, const std::string& Target) {
+        std::error_code Ec;
         // its header first: only a signed format's file is read whole (a map's every texture is
         // listed: mp_rew_sierra's 15 516 files, 8.6 GB read a byte at a time for 1 signed one, took
         // 582 s in Dev, 39 s now)
@@ -898,28 +1104,27 @@ size_t UnsignedDdsCopies(const std::vector<std::pair<std::string, std::string>>&
         const uint64_t Size = In ? (uint64_t)fs::file_size(Source, Ec) : 0;
         if (Ec || Size == 0)
         {
-            Ec.clear();
-            Failed++;   // not written (a dependency not found)
-            continue;
+            Fails++;   // not written (a dependency not found)
+            return;
         }
         std::vector<char> Data((size_t)std::min<uint64_t>(Size, Header));
         In.read(Data.data(), (std::streamsize)Data.size());
-        if (!In || Data.size() < Header || std::memcmp(Data.data(), "DDS ", 4) != 0 || std::memcmp(Data.data() + 84, "DX10", 4) != 0) continue;
+        if (!In || Data.size() < Header || std::memcmp(Data.data(), "DDS ", 4) != 0 || std::memcmp(Data.data() + 84, "DX10", 4) != 0) return;
         uint32_t Format = 0;
         std::memcpy(&Format, Data.data() + 128, 4);
         const auto R = std::find_if(Remaps.begin(), Remaps.end(), [&](const Remap& M) { return M.From == Format; });
-        if (R == Remaps.end()) continue;
+        if (R == Remaps.end()) return;
         if (fs::exists(Target, Ec))
         {
             Done++;
-            continue;
+            return;
         }
         Data.resize((size_t)Size);
         In.read(Data.data() + Header, (std::streamsize)(Size - Header));
         if (!In)
         {
-            Failed++;
-            continue;
+            Fails++;
+            return;
         }
         std::memcpy(Data.data() + 128, &R->To, 4);
         for (size_t At = Header; At + R->Block <= Data.size(); At += R->Block)
@@ -928,8 +1133,24 @@ size_t UnsignedDdsCopies(const std::vector<std::pair<std::string, std::string>>&
         std::ofstream Out(Target, std::ios::binary | std::ios::trunc);
         Out.write(Data.data(), (std::streamsize)Data.size());
         if (Out) Done++;
-        else Failed++;
+        else Fails++;
+    };
+    // the files side by side: opened one by one, thousands no longer in the OS's file cache (linked
+    // from the image cache) take their time in turn. A target listed twice waits for the first
+    std::set<std::string> Targets;
+    std::vector<size_t> First, Again;
+    for (size_t K = 0; K < SourceTarget.size(); K++)
+        (Targets.insert(ExportNaming::Lower(SourceTarget[K].second)).second ? First : Again).push_back(K);
+    {
+        std::atomic<size_t> Next{ 0 };
+        WorkerPool Pool(WorkerPool::DefaultWorkers(), 64);
+        for (unsigned W = 0; W < std::max(1u, WorkerPool::DefaultWorkers()); W++)
+            Pool.Post([&]() {
+                for (size_t I; (I = Next++) < First.size();) One(SourceTarget[First[I]].first, SourceTarget[First[I]].second);
+            });
     }
+    for (const size_t K : Again) One(SourceTarget[K].first, SourceTarget[K].second);
+    Failed += Fails;
     return Done;
 }
 
@@ -953,71 +1174,180 @@ namespace
         }
         return Device.Get();
     }
+
+    // Mips (as Decompress and GenerateMipMaps leave them) compressed to To by BlockEncoder; false for
+    // a format it has not got (BC2, BC6H, the signed ones, the uncompressed): DirectXTex's then
+    bool FastCompress(const DirectX::ScratchImage& Mips, DXGI_FORMAT To, DirectX::ScratchImage& Out)
+    {
+        using BlockEncoder::Format;
+        Format F;
+        switch (To)
+        {
+        case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC1_UNORM_SRGB: F = Format::Bc1; break;
+        case DXGI_FORMAT_BC3_UNORM: case DXGI_FORMAT_BC3_UNORM_SRGB: F = Format::Bc3; break;
+        case DXGI_FORMAT_BC4_UNORM: F = Format::Bc4; break;
+        case DXGI_FORMAT_BC5_UNORM: F = Format::Bc5; break;
+        case DXGI_FORMAT_BC7_UNORM: case DXGI_FORMAT_BC7_UNORM_SRGB: F = Format::Bc7; break;
+        default: return false;
+        }
+        DirectX::TexMetadata Meta = Mips.GetMetadata();
+        const DXGI_FORMAT Texel = DirectX::MakeTypeless(Meta.format);
+        const DXGI_FORMAT Reads = F == Format::Bc4 ? DXGI_FORMAT_R8_TYPELESS : F == Format::Bc5 ? DXGI_FORMAT_R8G8_TYPELESS : DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        Meta.format = To;
+        if (Texel != Reads || FAILED(Out.Initialize(Meta))) return false;
+        for (size_t K = 0; K < Mips.GetImageCount(); K++)
+        {
+            const DirectX::Image& I = Mips.GetImages()[K];
+            BlockEncoder::Encode(F, I.pixels, I.width, I.height, I.rowPitch, Out.GetImages()[K].pixels);
+        }
+        return true;
+    }
 }
 
 size_t ResizedDdsCopies(const std::vector<std::pair<std::string, std::string>>& SourceTarget, uint32_t MaxSize,
-                        size_t& Failed, double& Seconds, bool& Gpu)
+                        bool Fast, size_t& Failed, double& Seconds, bool& Gpu, size_t* MipsPicked, size_t* FromCache)
 {
     namespace fs = std::filesystem;
     using namespace DirectX;
     const auto T0 = std::chrono::steady_clock::now();
-    size_t Done = 0;
-    std::error_code Ec;
-    for (const auto& [Source, Target] : SourceTarget)
-    {
-        const std::wstring From = Strings::ToUnicodeString(fs::exists(Target, Ec) ? Target : Source);
+    std::atomic<size_t> Done{ 0 }, Fails{ 0 }, Picked{ 0 }, Hits{ 0 };
+    std::atomic<bool> UsedGpu{ false };
+    std::mutex GpuLock;   // the device's immediate context: one compression at a time
+    // the image cache (ImageCacheDir): a copy keyed by its source's bytes, the size and this exe
+    const std::string Cache = ImageCacheDir();
+    const uint64_t Seed = Cache.empty() ? 0 : ContentKey().Mix(std::string(Fast ? "resized dds fast" : "resized dds")).Mix(ImageCacheVersion).Mix(MaxSize).Mix(ExeStamp()).Key();
+    const auto One = [&](const std::string& Source, const std::string& Target) {
+        std::error_code Ec;
+        const std::string From = fs::exists(Target, Ec) ? Target : Source;
+        const std::wstring FromW = Strings::ToUnicodeString(From);
         TexMetadata Meta;
-        ScratchImage Src;
-        if (FAILED(GetMetadataFromDDSFile(From.c_str(), DDS_FLAGS_NONE, Meta)))
+        if (FAILED(GetMetadataFromDDSFile(FromW.c_str(), DDS_FLAGS_NONE, Meta)))   // its header alone
         {
-            if (!fs::exists(Source, Ec)) Failed++;   // not written (a dependency not found)
-            continue;
+            if (!fs::exists(Source, Ec)) Fails++;   // not written (a dependency not found)
+            return;
         }
         if ((std::max)(Meta.width, Meta.height) <= MaxSize || Meta.dimension != TEX_DIMENSION_TEXTURE2D ||
             Meta.arraySize != 1 || Meta.depth != 1)
-            continue;
+            return;
+        // with the cache, the source file's identity first: an image the image cache gave (a hard
+        // link to its entry) is the same file (volume, file id, size, write time) from one export to
+        // the next, so its copy is found without reading it. A file written in place since has
+        // another write time; one written anew another id.
+        uint64_t Key = 0;
+        if (Seed)
+        {
+            const HANDLE F = CreateFileW(Strings::ToUnicodeString(From).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                         nullptr, OPEN_EXISTING, 0, nullptr);
+            BY_HANDLE_FILE_INFORMATION I{};
+            if (F != INVALID_HANDLE_VALUE && GetFileInformationByHandle(F, &I))
+                Key = ContentKey(Seed)
+                          .Mix(I.dwVolumeSerialNumber)
+                          .Mix(((uint64_t)I.nFileIndexHigh << 32) | I.nFileIndexLow)
+                          .Mix(((uint64_t)I.nFileSizeHigh << 32) | I.nFileSizeLow)
+                          .Mix(((uint64_t)I.ftLastWriteTime.dwHighDateTime << 32) | I.ftLastWriteTime.dwLowDateTime)
+                          .Key();
+            if (F != INVALID_HANDLE_VALUE) CloseHandle(F);
+            if (int Alpha = -1; Key && FetchCached(Cache, Key, Target, Alpha))
+            {
+                Hits++, Done++;
+                Times().CacheHits++;
+                return;
+            }
+        }
+        std::vector<uint8_t> Bytes;
+        if (!ReadBytes(From, Bytes))
+        {
+            Fails++;
+            return;
+        }
+        ScratchImage Src;
+        if (FAILED(LoadFromDDSMemory(Bytes.data(), Bytes.size(), DDS_FLAGS_NONE, &Meta, Src)))
+        {
+            Fails++;
+            return;
+        }
+        Bytes = std::vector<uint8_t>();
+        const std::wstring To = Strings::ToUnicodeString(Target);
+        MakeDirs(fs::path(Target).parent_path());
+        DeleteFileW(To.c_str());   // never written through (it may be a cache entry's hard link)
+        // the first of the source's mips at most MaxSize, with the ones below: the game's own blocks,
+        // nothing decoded or encoded again
+        size_t Level = 0;
+        while (Level < Meta.mipLevels && (std::max)(Src.GetImage(Level, 0, 0)->width, Src.GetImage(Level, 0, 0)->height) > MaxSize) Level++;
+        if (Level > 0 && Level < Meta.mipLevels)
+        {
+            TexMetadata Small = Meta;
+            Small.width = Src.GetImage(Level, 0, 0)->width;
+            Small.height = Src.GetImage(Level, 0, 0)->height;
+            Small.mipLevels = Meta.mipLevels - Level;
+            if (FAILED(SaveToDDSFile(Src.GetImage(Level, 0, 0), Small.mipLevels, Small, DDS_FLAGS_NONE, To.c_str())))
+            {
+                Fails++;
+                return;
+            }
+            Picked++, Done++;
+            if (Key) StoreCached(Cache, Key, Target, -1);
+            return;
+        }
+        // no such mip (the source holds its top one alone): decoded, resized, mips made, encoded again
         const DXGI_FORMAT Format = Meta.format;
         const double Scale = (double)MaxSize / (double)(std::max)(Meta.width, Meta.height);
         const size_t W = (std::max<size_t>)(4, (size_t)(Meta.width * Scale)), H = (std::max<size_t>)(4, (size_t)(Meta.height * Scale));
         ScratchImage Raw, Small, Mipped, Out;
-        const bool Ok = SUCCEEDED(LoadFromDDSFile(From.c_str(), DDS_FLAGS_NONE, &Meta, Src)) &&
-            (!IsCompressed(Format) ? SUCCEEDED(Raw.InitializeFromImage(*Src.GetImage(0, 0, 0)))
-                                   : SUCCEEDED(Decompress(*Src.GetImage(0, 0, 0), DXGI_FORMAT_UNKNOWN, Raw))) &&
+        const bool Ok = (!IsCompressed(Format) ? SUCCEEDED(Raw.InitializeFromImage(*Src.GetImage(0, 0, 0)))
+                                               : SUCCEEDED(Decompress(*Src.GetImage(0, 0, 0), DXGI_FORMAT_UNKNOWN, Raw))) &&
             SUCCEEDED(Resize(*Raw.GetImage(0, 0, 0), W, H, TEX_FILTER_FORCE_NON_WIC, Small)) &&
             SUCCEEDED(GenerateMipMaps(*Small.GetImage(0, 0, 0), TEX_FILTER_FORCE_NON_WIC, 0, Mipped));
         if (!Ok)
         {
-            Failed++;
-            continue;
+            Fails++;
+            return;
         }
+        Src.Release(), Raw.Release(), Small.Release();
         const ScratchImage* Final = &Mipped;
-        if (IsCompressed(Format))
+        if (Fast && FastCompress(Mipped, Format, Out)) Final = &Out;
+        else if (IsCompressed(Format))
         {
             const bool Bc67 = Format >= DXGI_FORMAT_BC6H_TYPELESS && Format <= DXGI_FORMAT_BC7_UNORM_SRGB;
             ID3D11Device* Device = Bc67 ? CompressDevice() : nullptr;
             HRESULT Hr = E_FAIL;
             if (Device)
+            {
+                std::lock_guard<std::mutex> G(GpuLock);
                 Hr = Compress(Device, Mipped.GetImages(), Mipped.GetImageCount(), Mipped.GetMetadata(), Format,
                               TEX_COMPRESS_DEFAULT, TEX_ALPHA_WEIGHT_DEFAULT, Out);
+            }
             if (FAILED(Hr))
                 Hr = Compress(Mipped.GetImages(), Mipped.GetImageCount(), Mipped.GetMetadata(), Format,
-                              TEX_COMPRESS_PARALLEL | (Bc67 ? TEX_COMPRESS_BC7_QUICK : TEX_COMPRESS_DEFAULT), TEX_THRESHOLD_DEFAULT, Out);
+                              Bc67 ? TEX_COMPRESS_BC7_QUICK : TEX_COMPRESS_DEFAULT, TEX_THRESHOLD_DEFAULT, Out);
             else
-                Gpu = true;
+                UsedGpu = true;
             if (FAILED(Hr))
             {
-                Failed++;
-                continue;
+                Fails++;
+                return;
             }
             Final = &Out;
         }
-        MakeDirs(fs::path(Target).parent_path());
-        if (SUCCEEDED(SaveToDDSFile(Final->GetImages(), Final->GetImageCount(), Final->GetMetadata(), DDS_FLAGS_NONE,
-                                    Strings::ToUnicodeString(Target).c_str())))
-            Done++;
-        else
-            Failed++;
+        if (FAILED(SaveToDDSFile(Final->GetImages(), Final->GetImageCount(), Final->GetMetadata(), DDS_FLAGS_NONE, To.c_str())))
+        {
+            Fails++;
+            return;
+        }
+        Done++;
+        if (Key) StoreCached(Cache, Key, Target, -1);
+    };
+    {
+        // the copies side by side (each one's own files), at most six at once: a 4K BC6H decoded is
+        // 256 MB of floats
+        WorkerPool Pool((std::min)(WorkerPool::DefaultWorkers(), 6u), 16);
+        for (const auto& [Source, Target] : SourceTarget)
+            Pool.Post([&One, Source, Target]() { One(Source, Target); });
     }
+    Failed += Fails;
+    if (UsedGpu) Gpu = true;
+    if (MipsPicked) *MipsPicked += Picked;
+    if (FromCache) *FromCache += Hits;
     Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - T0).count();
     return Done;
 }

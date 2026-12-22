@@ -4,13 +4,16 @@
 // xmodelmesh asset per LOD, and that asset may be a name-only header (its name hash, no surface, no
 // mesh): Black Ops 4's battery heads in core_frontend, whose 8 LODs core_common defines. The game
 // loads the common zones first; here the definitions are copied out of them and served beside the
-// zone's image, so the readers find whole LODs. The games differ by their structs' places
+// zone's image, so the readers find whole LODs. A common zone is read once: every mesh it defines is
+// kept in a book on disk (Cold War's core_common, 14 s to read, was read again for each map and each
+// zone of its dependencies, even to find nothing there). The games differ by their structs' places
 // (MeshLayout), their string tables and their common zones (User).
 
 #include "ByteView.h"
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -44,6 +47,7 @@ namespace Treyarch
             uint64_t Origin = 0;                           // where it is served
             std::vector<int64_t> Models;                   // the xmodels to export
             const char* Profile = "";                      // the game's zonekit profile
+            std::string BookDir;                           // where the common zones' books are kept
             bool DerefAssetPointers = false;               // ZonekitZone::DerefAssetPointers
             std::function<std::vector<std::string>()> CommonZones;                 // the fast files to look in, in turn
             std::function<std::vector<std::string>(ByteView)> StringTable;         // a zone's script strings by slot
@@ -55,8 +59,8 @@ namespace Treyarch
 
         explicit MeshesElsewhere(const MeshLayout& Layout) : L(Layout) {}
 
-        // Copies the meshes U's models name and U does not define out of the common zones, each read
-        // once and only while a mesh is still wanted, and points the models' LODs at them. The
+        // Copies the meshes U's models name and U does not define out of the common zones, each asked
+        // only while a mesh is still wanted, and points the models' LODs at them. The
         // meshes asked, and those no common zone defined (not looked for again)
         std::pair<size_t, size_t> Load(const User& U);
         // Serves them beside the current session's image (again for each new session)
@@ -65,9 +69,24 @@ namespace Treyarch
     private:
         // whether the xmodelmesh at Pos is a name-only header
         bool IsHeader(ByteView Zone, int64_t Pos) const;
-        // Copies the Wanted meshes of a common zone, its instances and links given, and takes them out of Wanted
-        void Take(ByteView Zone, const std::vector<int64_t>& Meshes, const std::vector<std::pair<int64_t, int64_t>>& Links,
-                  const User& U, std::set<uint64_t>& Wanted);
+        // A mesh as a zone defines it, apart from it: what is copied, each piece 16-byte aligned
+        struct Mesh
+        {
+            uint64_t Name = 0;
+            std::vector<uint8_t> Bytes;
+            // where the pieces are in Bytes, -1 for one it has not got
+            int64_t Surfaces = -1, Info = -1, Lod = -1, Buffer = -1, Shapes = -1, ShapeData = -1;
+            std::vector<std::string> ShapeNames;
+        };
+        using Strings = std::optional<std::vector<std::string>>;   // a zone's string table, once read
+        // The xmodelmesh at Pos; false for a header, or one whose pieces the zone has not got
+        bool Read(ByteView Zone, int64_t Pos, const std::unordered_map<int64_t, int64_t>& Links, const User& U, Strings& Names, Mesh& Out) const;
+        // Takes the Wanted meshes of a common zone out of Wanted: from its book, else from the zone,
+        // its book then written
+        bool TakeFrom(const std::string& Ff, const User& U, std::set<uint64_t>& Wanted, std::string& Error);
+        bool TakeFromBook(const std::string& Book, const User& U, std::set<uint64_t>& Wanted);
+        // Keeps M beside the zone served
+        void Keep(const Mesh& M, const User& U);
 
         MeshLayout L;
         uint64_t Base = 0;             // where they are served from: the first Load's, kept

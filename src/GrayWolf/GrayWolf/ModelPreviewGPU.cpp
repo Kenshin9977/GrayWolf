@@ -289,7 +289,7 @@ float4 PSMain(PSIn i, out uint Coverage : SV_Coverage) : SV_Target0
             float f0 = 0.04;
             if (GlossParams.z > 0.5)   // Materials::FromReflectance
             {
-                float r = GlossParams.z < 1.5 ? metal * metal : metal;
+                float r = GlossParams.z < 1.5 ? metal * metal : metal + (GlossParams.z - 2);   // (its scale in MetalMask)
                 metal = saturate((r - 0.1) / 0.9);
                 f0 = min(r, 0.1);
             }
@@ -508,12 +508,13 @@ namespace
         for (int c = 0; c < 3; c++) M.C.EmissiveColor[c] = D.EmissiveColor[c];
         Mask(M.C.RoughMask, D.Roughness.Channel);
         Mask(M.C.MetalMask, D.Metalness.Channel);
+        for (float& Each : M.C.MetalMask) Each *= D.ReflectanceRange[0];
         Mask(M.C.OcclusionMask, D.Occlusion.Channel);
         M.C.RoughInvert = D.Roughness.Invert ? 1.0f : 0.0f;
         M.C.GlossParams[0] = D.GlossRange[0], M.C.GlossParams[1] = D.GlossRange[1];
         M.C.GlossParams[3] = D.GlossRange[0] < 0.0f ? 2.0f : D.GlossSqrt ? -D.GlossBias : D.GlossBias;
         M.C.GlossParams[2] = D.MetalEnc == Materials::Description::MetalEncoding::Reflectance ? 1.0f
-                           : D.MetalEnc == Materials::Description::MetalEncoding::ReflectanceLinear ? 2.0f : 0.0f;
+                           : D.MetalEnc == Materials::Description::MetalEncoding::ReflectanceLinear ? 2.0f + D.ReflectanceRange[1] : 0.0f;
         if (D.RoughnessRange[0] >= 0.0f) M.C.RoughSpan[0] = D.RoughnessRange[0], M.C.RoughSpan[1] = D.RoughnessRange[1];
         for (int c = 0; c < 2; c++)
         {

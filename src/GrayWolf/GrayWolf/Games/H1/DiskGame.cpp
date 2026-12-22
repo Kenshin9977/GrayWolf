@@ -56,10 +56,8 @@ namespace
         L.Profile = "h1";
         L.ImageCount = 0x120, L.Images = 0x130, L.ImageName = ImageNameAt;
         L.WithSlotsOnly = true;
-        // MaterialInfo's sort key u8 9, atlas rows 0xa and columns 0xb, the techset at 0x128, the states
-        // at 0x140
-        L.SortKey = 9, L.AtlasRows = 0xa, L.AtlasCols = 0xb, L.Techset = 0x128;
-        L.State = GameModernWarfareRM::StateOf, L.States = 0x140, L.StateSize = 0x28, L.StateWord = 0xc;
+        // MaterialInfo's atlas rows 0xa and columns 0xb
+        L.AtlasRows = 0xa, L.AtlasCols = 0xb, L.Whole = &IwMaterial::Remastered;
         return L;
     }
 
@@ -170,6 +168,10 @@ namespace
         M.Clip = "col_map_mp", M.DynSize = 0x88;
         M.Lights.Size = 0x90, M.Lights.Color = 8, M.Lights.Dir = 20, M.Lights.Origin = 44, M.Lights.Radius = 80, M.Lights.CosHalfFov = 84, M.Lights.Shadow = 1;
         M.Lights.Unit = Maps::CandelaAtOneInch;
+        M.Baked.Count = 0xb0 + 0x38, M.Baked.Pages = 0xb0 + 0x40, M.Baked.EnvCount = 0x18, M.Baked.Envs = 0x20;   // Games/IW/IwBaked.h
+        M.Baked.InverseSquare = true, M.Baked.LightExponent = 3;
+        M.LightGrid.Grid = 0x1b0, M.LightGrid.Flags = 0x42, M.LightGrid.Light = 0x748 + 0x2c0;   // Games/IW/IwLightGrid.h
+        M.MaterialConstants = 0x138, M.MaterialConstantCount = 0x121;
         M.ImageNameAt = ImageNameAt;
         M.EntityKeys = H1Keys::EntityKeys;
         // Advanced Warfare's shapes, its partitions and AABB tree too (h1 f377c40 and f377e90, the
@@ -194,7 +196,6 @@ namespace
             G.Aliases = AliasLayout(), G.AliasEntrySize = sizeof(MWRSoundAliasEntry);
             G.Level = Level();
             G.ImagesElsewhere = []() -> GameReaders::ImagesElsewhereFn& { return GameModernWarfareRM::ImagesElsewhere; };
-            G.DetailsElsewhere = []() -> RemasteredZone::Title::DetailsElsewhereFn& { return GameModernWarfareRM::DetailsElsewhere; };
             return G;
         }();
         return G;

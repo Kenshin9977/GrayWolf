@@ -12,7 +12,7 @@ namespace MWIIIFamily
     // The materials (name hashes) read with a layer left unpainted (MWIIIReaders.h, UnpaintedTally)
     struct Unpainted
     {
-        std::set<uint64_t> Modes, Headers;
+        std::set<uint64_t> Headers;
     };
 #pragma pack(push, 1)
     struct XModelLod

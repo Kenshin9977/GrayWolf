@@ -25,13 +25,18 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   and `models_without_mesh=` the model files written with bones only, the first ones named on a `warning` line.
 - `--camo <name>` with `--type model`: the weapon camo the models wear, by its name or its display name,
   as `render-model --gpu` and the viewport draw it; `--camo list` writes each model's camos (name,
-  display name, `animated`) in its `camos.txt` instead. The games (Black Ops 4, Cold War, Black Ops 6 and 7,
+  display name, `animated`) in its `camos.txt` instead. The camos are the install's (`--install`), whichever
+  zone the model is in. The games (Black Ops 4, Cold War, Black Ops 6 and 7,
   Infinite Warfare, Modern Warfare 2019, II, III and 4, Vanguard): [Camos in the viewport](games.md).
 - Without `--install`, a game that keeps data in its install's packages is exported without it: a
   `warning` line says so, and each texture or sound left out has an `absent` line.
 - A map's geometry alone, fast (no image read or written), for top-down and navigation tools:
   `disk-export --game <id> <map .ff> --type map --map-textures none [--map-collision on] [--map-navmesh on]`
   ([Maps](maps.md#geometry-only); `--map-navmesh`, Black Ops III and 4: [AI navigation mesh](maps.md#ai-navigation-mesh)).
+- Many maps of one game in a row (a sweep, renders in Blender): `--image-format dds --map-textures 1k
+  --map-textures-encoder fast --image-cache <folder>` keeps the game's own compressed blocks, takes the 1K mip where the texture
+  holds one (else makes it fast), and links each image an earlier export of the same game wrote from the cache folder
+  instead of converting it again ([Maps](maps.md#where-a-map-goes)).
 - Black Ops III's baked lighting is in every map's `.glb` (`--map-lighting on`, the default);
   `--map-lighting off` leaves it out, `raw` also writes the game's volumes as DDS (command line only,
   the GUI always bakes: [Baked lighting](maps.md#baked-lighting-black-ops-iii)).
@@ -96,5 +101,6 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
 | `GRAYWOLF_NO_UPDATE=1` | no update check |
 | `GRAYWOLF_NO_STRING_CIPHER=1` | no string table download ([Updates and network](updates-and-network.md#string-tables)) |
 | `GRAYWOLF_OFFLINE_IMAGES=1` | neither the game's image cache nor its CDN |
+| `GRAYWOLF_FREE_MEMORY_MB=<n>` | for tests: act as if `n` MB of memory were free. A zone that does not fit is left out, and the report says the export is incomplete |
 | `GRAYWOLF_GITHUB_TOKEN` | a token for a private `update_repo` |
 | `GRAYWOLF_MCP_OUT` | the MCP server's output folder |

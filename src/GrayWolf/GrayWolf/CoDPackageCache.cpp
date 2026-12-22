@@ -13,6 +13,14 @@
 #include <filesystem>
 #include <fstream>
 
+namespace
+{
+    std::mutex FaultsLock;
+    size_t FaultCount = 0;
+    std::vector<std::string> FaultExamples;
+    std::string OpenedLast;
+}
+
 CoDPackageCache::CoDPackageCache()
 {
     HasLoaded = false;
@@ -88,9 +96,35 @@ void CoDPackageCache::SetLoadedState()
     printf("SetLoadedState(): Cache loaded %zu objects.\n", CacheObjects.size());
 #endif
 
+    {
+        std::lock_guard<std::mutex> Opened(FaultsLock);
+        OpenedLast = Describe() + (KeptRows != nullptr ? ", table kept" : ", table read now");
+    }
     HasLoaded = true;
     CacheLoading = false;
     CacheLoaded.notify_all();
+}
+
+void CoDPackageCache::NoteFault(const std::string& Package, const std::string& What, unsigned long Error)
+{
+    std::lock_guard<std::mutex> Lock(FaultsLock);
+    FaultCount++;
+    if (FaultExamples.size() < 8)
+        FaultExamples.push_back(std::filesystem::path(Package).filename().string() + ": " + What +
+                                (Error != 0 ? " (Windows error " + std::to_string(Error) + ")" : ""));
+}
+
+std::string CoDPackageCache::LastOpened()
+{
+    std::lock_guard<std::mutex> Lock(FaultsLock);
+    return OpenedLast;
+}
+
+size_t CoDPackageCache::Faults(std::vector<std::string>* Examples)
+{
+    std::lock_guard<std::mutex> Lock(FaultsLock);
+    if (Examples != nullptr) *Examples = FaultExamples;
+    return FaultCount;
 }
 
 std::string CoDPackageCache::Describe() const
@@ -170,8 +204,8 @@ bool CoDPackageCache::Find(uint64_t CacheID, PackageCacheObject& Out) const
 
 namespace
 {
-    // bumped when what a kept table file holds changes
-    constexpr char KeptMagic[8] = { 'G', 'W', 'P', 'K', 'G', '2', '\n', 0 };
+    // bumped when what a kept table file holds changes (3: a table made while a package did not open is no more kept)
+    constexpr char KeptMagic[8] = { 'G', 'W', 'P', 'K', 'G', '3', '\n', 0 };
 
     template <class T>
     bool Take(const uint8_t*& At, const uint8_t* End, T& Out)
@@ -201,7 +235,10 @@ std::string CoDPackageCache::KeptKey(const char* Pattern, const char* Format) co
         FileSystem->EnumerateFiles(Pattern, [&](const std::string& Name, const size_t Size) {
             std::error_code Ec;
             const auto Time = std::filesystem::last_write_time(Name, Ec).time_since_epoch().count();
-            H = Fnv1a(Name + '\0' + std::to_string(Size) + '\0' + std::to_string(Time) + '\n', H);
+            // the install spelled another way (C:/ or C:\, its case) is the same install: the table is not made again
+            std::string Same = ExportNaming::Lower(Name);
+            std::replace(Same.begin(), Same.end(), '/', '\\');
+            H = Fnv1a(Same + '\0' + std::to_string(Size) + '\0' + std::to_string(Time) + '\n', H);
         });
     return ExportNaming::Hex16(H);
 }

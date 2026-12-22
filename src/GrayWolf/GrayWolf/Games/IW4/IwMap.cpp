@@ -8,8 +8,11 @@
 #include "Games/IW4/IwDiskZone.h"
 
 #include "ExportNaming.h"
+#include "Games/T5/LightGrid.h"
 #include "MapLive.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <unordered_map>
@@ -120,6 +123,50 @@ namespace Iw64
         }
     }
 
+    namespace
+    {
+        using ExportNaming::At;
+        // The light grid: Black Ops' rows and entries (Games/T5/LightGrid.h), its sets 56 r, g, b bytes b whose light is
+        // (2 b / 255)^2 (lp_i_fog_r0c0n0s0_sm3), given to that reader packed as Black Ops': a luminance's square
+        // root in 12 bits, two chromas in 6
+        std::shared_ptr<Maps::BakedLight> LightGridOf(ByteView Z, int64_t G, int PointerSize, const IwBaked::Source& Baked, const Maps::MapScene& Scene)
+        {
+            T5LightGrid::Raw R;
+            // {bounds u16 8 and 14, axes 0x14, 0x18}, then pointers and counts a word apart: row starts, rows' bytes and
+            // rows, entries, sets
+            const int64_t Word = PointerSize, First = Word == 8 ? 0x20 : 0x1c;
+            for (int A = 0; A < 3; A++) R.Mins[A] = At<uint16_t>(Z, G + 8 + A * 2), R.Maxs[A] = At<uint16_t>(Z, G + 14 + A * 2);
+            R.RowAxis = At<uint32_t>(Z, G + 0x14), R.ColAxis = At<uint32_t>(Z, G + 0x18);
+            if (R.RowAxis > 2 || R.Maxs[R.RowAxis] < R.Mins[R.RowAxis]) return nullptr;
+            const auto Array = [&](int64_t K, uint64_t Size, auto& Out) { return T5LightGrid::CopyArray(Z, Baked.Target(G + First + K * Word), Size, Out); };
+            const auto Count = [&](int64_t K) { return (uint64_t)At<uint32_t>(Z, G + First + K * Word); };
+            if (!Array(0, ((uint64_t)R.Maxs[R.RowAxis] - R.Mins[R.RowAxis] + 1) * 2, R.RowStart) || !Array(2, Count(1), R.Rows) || !Array(4, Count(3) * 4, R.Entries) ||
+                !Array(6, Count(5) * 168, R.Colors))
+                return nullptr;
+            if (FILE* Dbg = Maps::DebugFile())
+            {
+                std::map<int, size_t> Lights;   // the entries by the light they see
+                for (size_t K = 2; K < R.Entries.size(); K += 4) Lights[R.Entries[K]]++;
+                for (const auto& [Light, N] : Lights) std::fprintf(Dbg, "[grid] light %d: %zu entries\n", Light, N);
+            }
+            // a map's stages each have their sun (mp_rust: 108 thousand of its 147 thousand entries see the second); the
+            // reader knows the sun as light 1
+            for (size_t K = 2; K < R.Entries.size(); K += 4)
+                if (R.Entries[K] < Baked.Lamps.size() && Baked.Lamps[R.Entries[K]].Type == 1) R.Entries[K] = 1;
+            for (size_t K = 0; K + 2 < R.Colors.size(); K += 3)
+            {
+                float C[3];
+                for (size_t J = 0; J < 3; J++) C[J] = (float)R.Colors[K + J] * 2 / 255, C[J] *= C[J];
+                const float L = C[0] / 4 + C[1] / 2 + C[2] / 4;
+                const auto Chroma = [L](float V) { return L > 0 ? (uint32_t)std::lround(std::clamp(V / (4 * L), 0.0f, 1.0f) * 63) : 21u; };
+                const uint32_t V = (uint32_t)std::lround(std::sqrt((std::min)(L / 31.875f, 1.0f)) * 4095) << 12 | Chroma(C[0]) << 6 | Chroma(C[2]);
+                R.Colors[K] = (uint8_t)V, R.Colors[K + 1] = (uint8_t)(V >> 8), R.Colors[K + 2] = (uint8_t)(V >> 16);
+            }
+            for (int K = 0; K < 3; K++) R.Sun[K] = Scene.Sky.SunColor[K] * Scene.Sky.SunBrightness, R.SunDir[K] = Scene.Sky.Sun[K];
+            return T5LightGrid::Make(std::move(R));
+        }
+    }
+
     bool IwDiskZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
     {
         const int64_t World = Root("gfx_map");
@@ -191,6 +238,22 @@ namespace Iw64
             if (!It->second && Skip.insert(S).second) Counter("map_surfaces_undrawn")++;
         }
         L.Skip = &Skip;
+        LightLayout Lights;
+        Lights.Size = M.LightSize, Lights.Color = LightColor, Lights.Dir = LightDir, Lights.Origin = M.LightOrigin;
+        Lights.Radius = M.LightRadius, Lights.CosHalfFov = M.LightCosOuter, Lights.Def = M.LightSize - Game.Readers->PointerSize;
+        Lights.Count = M.LightCount, Lights.Array = M.Lights, Lights.Shadow = 1;
+        // the lightmaps (Games/IW/IwBaked.h): a surface's light two bytes after its page (1 the sun)
+        IwBaked::Layout Baked;
+        Baked.Count = M.LightmapCount, Baked.Pages = M.Lightmaps, Baked.Surface = M.SurfaceLightmap, Baked.Light = M.SurfaceLightmap + 2, Baked.LightBytes = 1;
+        Baked.Slopes = true, Baked.LightExponent = 2;
+        const auto& ImageAt = Game.Readers->Image;
+        Baked.Pixels = ImageAt.LoadDef, Baked.Width = ImageAt.Width, Baked.Height = ImageAt.Height, Baked.Name = ImageAt.Name;
+        IwBaked::Source Light = BakedSource(World, Lights, "com_map", Baked.LightExponent);
+        IwBaked::Surfaces(Light, Baked, L, [&](uint32_t I, float* Out) {
+            if (I >= VertexCount || Vertices < 0) return false;
+            for (int K = 0; K < 2; K++) Out[K] = At<float>(Img, Vertices + (int64_t)I * VertexSize + Baked.VertexUv + K * 4);
+            return true;
+        });
         if (const size_t Bad = Maps::AddWorld(Scene, L, Fetch, MaterialOf)) Counter("map_triangles_unread") += Bad;
 
         AddStaticModels(Scene, Models, Off(PointerAt(Dpvs + M.DpvsSModels)), At<uint32_t>(Img, Dpvs + DpvsSModelCount),
@@ -200,12 +263,14 @@ namespace Iw64
         // col_map_sp, or col_map_mp in a multiplayer zone (MW2's other type; MW3's one type as the
         // multiplayer exe names it)
         AddDynamicEntities(Scene, Models, Root("col_map_sp") >= 0 ? "col_map_sp" : "col_map_mp", M.DynCount, M.Dyns, M.DynSize);
-        LightLayout Lights;
-        Lights.Size = M.LightSize, Lights.Color = LightColor, Lights.Dir = LightDir, Lights.Origin = M.LightOrigin;
-        Lights.Radius = M.LightRadius, Lights.CosHalfFov = M.LightCosOuter, Lights.Def = M.LightSize - Game.Readers->PointerSize;
-        Lights.Count = M.LightCount, Lights.Array = M.Lights, Lights.Shadow = 1;
         AddPrimaryLights(Scene, Lights);
+        ReadDisplayLook(Scene, { Game.Readers->PointerSize + 4, Game.Readers->PointerSize + 8, Game.Readers->PointerSize });
+        // (sky.hlsl's pixel shader: Modern Warfare 3's image squared, 2's times its alpha first)
+        Scene.Sky.Look.Texels = (Game.Readers == &Mw2 || Game.Readers == &Mw2x86) ? Maps::SkyTexels::TimesAlpha : Maps::SkyTexels::Squared;
         Maps::SunFromLights(Scene);   // the sun primary light: the import script's sun lamp
+        for (IwBaked::Lamp& Lamp : Light.Lamps) DisplayLight(Scene, Lamp.Color);
+        IwBaked::Read(Light, Baked, L, Fetch, Scene);
+        Scene.Lighting = LightGridOf(Img, World + M.LightGrid, L.PointerSize, Light, Scene);
 
         // ---- the entity string, and the models its script and misc models place
         AddMapEnts(Scene);

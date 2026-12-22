@@ -93,7 +93,9 @@ struct MW6XMaterialMP
     uint64_t Hash;
     uint8_t Padding[4];
     uint32_t SurfaceFlags;          // 0xc (GameReaders::NoDrawFlags)
-    uint8_t Padding1[8];
+    uint8_t Padding1[5];
+    uint8_t SortKey;                // 0x15 (Games/IW/IwMaterialAlpha.h)
+    uint8_t Padding4[2];
     uint8_t ImageCount;             // 0x18
     uint8_t ConstantSlotCount;
     uint8_t Unk1A;

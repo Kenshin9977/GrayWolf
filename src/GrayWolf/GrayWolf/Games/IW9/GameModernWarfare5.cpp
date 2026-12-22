@@ -10,6 +10,7 @@
 #include "CoDAssets.h"
 #include "Games/MWIII/MWIIICamo.h"
 #include "Games/MWIII/MWIIIReaders.h"
+#include "Games/IW/IwLayerRow.h"
 #include "ModernIwReaders.h"
 #include "PackedXAnim.h"
 #include "SABSupport.h"
@@ -70,15 +71,16 @@ const XMaterial_t GameModernWarfare5::ReadXMaterial(uint64_t MaterialPointer)
     XMaterial_t Result = Read(M);
     if (M.ImageCount == 0 && M.TechsetPtr == 0) return Result;   // (a header: its flags as its definition's)
     Result.NoDraw = GameReaders::NoDrawFlags(M.SurfaceFlags);
-    std::vector<std::pair<uint32_t, uint32_t>> Rows;
+    Result.SortKey = M.SortKey;
     for (uint32_t K = 0; K < M.ConstantCount && M.ConstantsPtr != 0; K++)
     {
         const auto C = CoDAssets::GameInstance->Read<MW5XMaterialConstant>(M.ConstantsPtr + K * sizeof(MW5XMaterialConstant));
-        Rows.emplace_back(C.Semantic, C.Value[0]);
+        if (Result.Constants.empty()) Result.Constants.emplace_back();
+        Result.Constants[0].insert(Result.Constants[0].end(), (const uint8_t*)&C, (const uint8_t*)&C + sizeof(C));   // (the rows' form: GameReaders::ConstantRows)
         constexpr auto Camo = MWIIICamo::ModernWarfareII;
         if (C.Semantic == Camo.Semantic) Result.TakesCamo = Camo.Takes(C.Value[Camo.Component]);
     }
-    MWIIIFamily::AddPaints(Result, M.Hash, Rows, { .Curve = 0x2000000, .Overlay = 0x8000000 });
+    IwLayerRow::Weigh(Result, IwLayerRow::ModernWarfare2);
     return Result;
 }
 

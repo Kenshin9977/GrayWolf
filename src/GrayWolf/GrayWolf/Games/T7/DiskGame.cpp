@@ -9,7 +9,6 @@
 // snd/<locale> banks (Bo3ExportZoneSounds, zm_genesis' Salsa20 bank included).
 
 #include "Bo3AnimOwners.h"
-#include "Bo3BakedLight.h"
 #include "Bo3SlotStrings.h"
 #include "Bo3SoundAliases.h"
 #include "Bo3SoundNames.h"
@@ -23,10 +22,12 @@
 #include "DiskGameSizes.h"
 #include "Gdt.h"
 #include "Games/Common/WeaponFiles.h"
+#include "Games/Treyarch/TreyarchAir.h"
 #include "Games/Treyarch/TreyarchEffects.h"
 #include "GameBlackOps3.h"
 #include "LuaExport.h"
 #include "Games/Treyarch/TreyarchMaps.h"
+#include "Games/Treyarch/TreyarchProbeLight.h"
 #include "MapLive.h"
 #include "MapSky.h"
 #include "MaterialDescription.h"
@@ -34,12 +35,15 @@
 #include "XboxPackages.h"
 #include "ZonekitZone.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <unordered_map>
 
 namespace fs = std::filesystem;
@@ -881,8 +885,47 @@ namespace
     // light. The view is turned by skyRotationTransition, which the game sets as it runs: taken as
     // the sun's yaw (inferred: the panoramas of the 14 maps compared have their sun near +X,
     // whatever the map's).
+    // The level's cover (moss, snow: the first volume_weathergrime entity that is enabled and names its maps, the
+    // whole level's; the others only clear a place of it) given to the materials whose shader lays it: its three
+    // maps under the names that shader has for them, and its direction and tint after the techniques' constants.
+    // The direction is the entity's pitch and yaw as the exe turns them into its weatherVector (0x7ff627863e18:
+    // cos pitch cos yaw, cos pitch sin yaw, sin pitch).
+    void AddWeather(Maps::MapScene& Scene)
+    {
+        std::vector<Maps::Entity> Ents;
+        if (Scene.MapEnts.find("volume_weathergrime") == std::string::npos || !Maps::ParseEntities(Scene.MapEnts, Ents)) return;
+        const auto Value = [](const Maps::Entity& E, const char* K) { const auto It = E.find(K); return It == E.end() ? std::string() : It->second; };
+        const auto Volume = std::find_if(Ents.begin(), Ents.end(), [&](const Maps::Entity& E) {
+            return Value(E, "classname") == "volume_weathergrime" && Value(E, "enabled") == "1" && !Value(E, "weatherColorMap").empty();
+        });
+        if (Volume == Ents.end()) return;
+        constexpr float Radian = 3.14159265f / 180;
+        const float Pitch = std::strtof(Value(*Volume, "weatherPitch").c_str(), nullptr) * Radian, Yaw = std::strtof(Value(*Volume, "weatherYaw").c_str(), nullptr) * Radian;
+        float Level[6] = { std::cos(Pitch) * std::cos(Yaw), std::cos(Pitch) * std::sin(Yaw), std::sin(Pitch), 1, 1, 1 };
+        if (const std::string Tint = Value(*Volume, "weatherTint"); !Tint.empty())
+        {
+            std::istringstream In(Tint);
+            In >> Level[3] >> Level[4] >> Level[5];
+        }
+        for (auto& [Name, M] : Scene.Materials)
+        {
+            const std::string Techset = !M.Techset.empty() && M.Techset[0] == ',' ? M.Techset.substr(1) : M.Techset;
+            const Materials::Recipe* R = Materials::SurfaceRecipe("t7", Techset);
+            if (R == nullptr || R->count("s_cover_color") == 0 || M.Constants.size() != 12) continue;
+            for (const auto& [Slot, Key] : { std::pair("s_cover_color", "weatherColorMap"), { "s_cover_gloss", "weatherGlossMap" }, { "s_cover_normal", "weatherNormalMap" } })
+                if (const std::string Image = Value(*Volume, Key); !Image.empty() && R->count(Slot) != 0)
+                {
+                    M.Textures.push_back({ (uint32_t)std::stoul(R->at(Slot), nullptr, 16), Image });
+                    Scene.Images[Image];
+                }
+            const auto* Bytes = reinterpret_cast<const uint8_t*>(Level);
+            M.Constants.emplace_back(Bytes, Bytes + sizeof(Level));
+        }
+    }
+
     void T7Zone::CompleteMapMaterials(Maps::MapScene& Scene)
     {
+        AddWeather(Scene);
         const auto Model = Scene.Models.find(Scene.Sky.Model);
         if (Scene.Sky.Model.empty() || Model == Scene.Models.end()) return;
         for (const auto& Surface : Model->second.Surfaces)
@@ -1035,8 +1078,22 @@ namespace
 
         // ---- the baked lighting (probe volumes and reflection probes), read when map_lighting asks
         Packages();
-        Scene.Lighting = Bo3BakedLight::Read(Img, World, [this](uint64_t Address) { return Off(Address); }, HeldPackages,
-                                             fs::path(FastFilePath()).stem().string(), Scene.MapEnts);
+        const Treyarch::ProbeLight::Source Light{ Img, [this](int64_t Field) { return Off(PointerAt(Field)); },
+            [Cache = HeldPackages, Stem = fs::path(FastFilePath()).stem().string()](const std::string& Image, uint64_t, uint64_t Bytes, std::string& Why) {
+                XPAKCache::NamedObject Named;
+                std::unique_ptr<uint8_t[]> Data;
+                if (!Cache || !Cache->FindNamed(Image, Stem, Named))
+                {
+                    Why = "no package names " + Image;
+                    return Data;
+                }
+                uint32_t Got = 0;
+                Data = Cache->ExtractPackageObject(Named.Key, (int32_t)Bytes, Got);
+                if (Data && Got == Bytes) return Data;
+                Why = Image + ": " + std::to_string(Got) + " bytes read of " + std::to_string(Bytes);
+                return std::unique_ptr<uint8_t[]>();
+            } };
+        Scene.Lighting = Treyarch::ProbeLight::Read(Treyarch::ProbeLight::BlackOps3, Light, World, Scene.MapEnts);
         const int LightState = Scene.Lighting ? Scene.Lighting->State() : 0;
         // ---- the sky: the one the lighting state shown names, else the first named, a model of this zone found by name
         const int64_t State = Off(At<uint64_t>(Img, World + WorldStates));
@@ -1051,8 +1108,12 @@ namespace
                 }
 
         // ---- the sun (its direct light, which the probes leave out): the import script's sun lamp
-        Bo3BakedLight::Sun(Img, World, [this](uint64_t Address) { return Off(Address); }, LightState, Scene.Sky);
+        Treyarch::ProbeLight::Sun(Treyarch::ProbeLight::BlackOps3, Light, World, LightState, Scene.Sky);
         if (Scene.Sky.SunBrightness <= 0.0f) Scene.Sky.SunBrightness = Treyarch::UsualSun;
+        Treyarch::Decals(Img, World, { .Count = 0x5c8, .List = 0x5d0, .Size = 0xb8, .Axis = 0, .Half = 0x60, .Feather = 0x6c, .Reveal = 0x78, .Uv = 0x88, .Placed = true,
+                                       .Facing = -1, .Material = 0x98, .Paint = 0x5d8, .PaintPixels = 0xd8, .PaintWidth = 0xc0 },
+                         [this](int64_t P) { return PointerAt(P); }, [this](uint64_t A) { return Off(A); },
+                         [&](uint64_t Address) { return Off(Address) < 0 ? std::string() : Treyarch::DecalMaterial(Scene, GameBlackOps3::ReadXMaterial(Address)); }, Scene);
 
         // ---- the models the entities name and no placement holds (a script_model: Nacht's help room
         // door, its debris couches, the radio), this zone's: exported with the placed ones, for the
@@ -1164,7 +1225,7 @@ namespace
         // the anims' AI types, scenes, barriers, weapons and player bodies (Bo3AnimOwners.h)
         std::vector<std::string> AnimOwnerDocuments() const override { return Bo3AnimOwners::Documents(); }
         // the char_heads setting (its zones' CharacterHeads), map_lighting and map_lighting_state (the maps' probe
-        // volumes, Bo3BakedLight; Hidden: the GUI always bakes state 0, the command line's --map-lighting chooses)
+        // volumes, Treyarch::ProbeLight; Hidden: the GUI always bakes state 0, the command line's --map-lighting chooses)
         const std::vector<DiskGame::Setting>& Settings() const override
         {
             static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::MapLighting, DiskGame::MapLightingState };

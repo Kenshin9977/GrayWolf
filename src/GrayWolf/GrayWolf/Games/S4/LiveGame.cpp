@@ -20,12 +20,21 @@
 #include <cmath>
 
 thread_local GameReaders::ImagesElsewhereFn S4Readers::ImagesElsewhere;
+thread_local IwLayerStack::ElsewhereFn S4Readers::RecordsElsewhere;
 
 // an image's name pointer first in it (GfxImage 0); a slot's semantic 0 the colour map
 const XMaterial_t S4Readers::ReadXMaterial(uint64_t MaterialPointer)
 {
-    return GameReaders::ReadNamedMaterial<S4XMaterial, S4XMaterialImage>(
+    XMaterial_t M = GameReaders::ReadNamedMaterial<S4XMaterial, S4XMaterialImage>(
         MaterialPointer, 0, ImagesElsewhere, [](uint32_t Semantic) { return Semantic == 0 ? ImageUsageType::DiffuseMap : ImageUsageType::Unknown; });
+    // the 0x80-byte material: its technique set 0x30, its constants 0x40
+    IwLayerStack::ReadAsset(M, MaterialPointer, { .Techset = 0x30, .Constants = 0x40 }, RecordsElsewhere);
+    // a lit set of vertex colours ("tmco/lit_3_lit_...") weighs its layers by them, its first layer by the red
+    // (its lit pixel shaders multiply no colour by them)
+    const auto Set = IwLayerStack::Named(M.TechsetName);
+    if (Set.Lit() && Set.Folder.find('c') != std::string::npos) M.Vertices = XMaterial_t::VertexUse::Weights;
+    M.ReadsSecondUVs = Set.SecondUVs();
+    return M;
 }
 
 namespace
@@ -82,6 +91,7 @@ namespace
                                                                          Submesh.FaceCount = Info.FacesCount;
                                                                          Submesh.VertexPtr = Info.Offsets[0];
                                                                          Submesh.VertexUVsPtr = Info.Offsets[1];
+                                                                         Submesh.VertexSecondUVsPtr = Info.Offsets[7];
                                                                          Submesh.VertexNormalsPtr = Info.Offsets[2];
                                                                          Submesh.FacesPtr = Info.Offsets[3];
                                                                          Submesh.VertexColorPtr = Info.Offsets[6];

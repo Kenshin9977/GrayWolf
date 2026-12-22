@@ -92,6 +92,7 @@ public:
         int64_t LightmapArraySize = 8;
         std::function<bool(int64_t Array, Maps::Lightmap& Lm)> LightmapRead;
         int64_t ProbeCount = -1, Probes = -1, ProbeSize = 0, ProbeImage = 0;
+        int64_t SurfaceProbe = -1, SModelProbe = -1;   // the probe (u8) a GfxSurface and a static model's record name (-1: not read)
         // clipMap_t (col_map_mp, col_map_sp): its brushes (MapCollision.h), none when BrushSize is 0
         Maps::ClipLayout Clip;
     };

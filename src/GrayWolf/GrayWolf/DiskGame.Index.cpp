@@ -1107,6 +1107,49 @@ std::unique_ptr<ZoneIndex> ZoneIndex::Kept(const IDiskGame& Game, const ExportOp
     return Out;
 }
 
+std::string CamoIndex::Label(const std::string& Camo) const
+{
+    const auto It = Labels.find(Lower(Camo));
+    return It != Labels.end() ? It->second : std::string();
+}
+
+std::shared_ptr<const CamoIndex> CamoIndex::Of(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install, const ZoneIndex* Read)
+{
+    struct Held
+    {
+        std::chrono::steady_clock::time_point When;
+        std::string Files;
+        std::shared_ptr<const CamoIndex> Said;
+    };
+    static std::mutex Lock;
+    static std::map<std::string, Held> Known;
+    const std::string File = KeptFile(Game, Options, Install, ".gwi");
+    std::string Files;
+    for (const std::string& F : { File, KeptFile(Game, Options, Install, ".idx"), File + ".side" })
+    {
+        std::error_code Ec;
+        const auto When = fs::last_write_time(F, Ec);
+        Files += Ec ? " -" : " " + std::to_string(When.time_since_epoch().count());
+    }
+    const std::lock_guard<std::mutex> G(Lock);
+    Held& H = Known[File];
+    const auto Now = std::chrono::steady_clock::now();
+    if (H.Said && H.Files == Files && Now - H.When < std::chrono::minutes(5)) return H.Said;
+    H = {};
+    const auto Own = Read != nullptr ? nullptr : ZoneIndex::Kept(Game, Options, Install);
+    const ZoneIndex* Ix = Read != nullptr ? Read : Own.get();
+    if (Ix == nullptr) return nullptr;
+    auto Out = std::make_shared<CamoIndex>();
+    Out->File = Ix->File;
+    for (size_t Z = 0; Z < Ix->Zones().size(); Z++)
+        if (Game.IndexRereads(Kind::Camo, Ix->Zones()[Z]))
+            if (const auto& A = Ix->SideAssets[Z]; std::any_of(A.begin(), A.end(), [](const auto& I) { return I.K == Kind::Camo; })) Out->Zones.push_back(Ix->Zones()[Z]);
+    for (const auto& [Of, Roles] : Ix->Labels)
+        if (const auto Name = Roles.find("name"); Of.first == Kind::Camo && Name != Roles.end()) Out->Labels.emplace(Of.second, Name->second);
+    H = { Now, Files, Out };
+    return Out;
+}
+
 std::unique_ptr<ZoneIndex> ZoneIndex::Build(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install,
                                             const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel,
                                             std::string& Error)
@@ -1287,6 +1330,14 @@ namespace
 std::string ZoneFilesStamp(const std::string& Install, const std::vector<std::string>& Names)
 {
     return FilesStamp(Install, Names);
+}
+
+std::string InstallFilesStamp(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install)
+{
+    std::vector<std::string> Names;
+    std::string Error;
+    if (Install.empty() || !Game.IndexedZones(Install, Options, Names, Error) || Names.empty()) return std::string();
+    return ListedFilesStamp(Install, Names);
 }
 
 ZoneIndex::ReporterScope::ReporterScope(Reporter R)

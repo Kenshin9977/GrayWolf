@@ -6,7 +6,6 @@
 // by name and the images they use, the sky, the ambient colour and the entity string. Positions
 // stay in the game's space (Z up, inches); triangles keep the game's winding.
 
-#include "LayerPaint.h"
 #include "MapSky.h"
 
 #include <array>
@@ -62,6 +61,7 @@ namespace Maps
         static constexpr int16_t NoPrimary = 0x100;
         std::vector<int16_t> Lightmaps;
         std::vector<float> LightmapUvs;
+        std::vector<float> Probes;   // the reflection probe each vertex's surface names (MapScene::Reflections), or empty
         size_t Triangles() const { return Indices.size() / 3; }
     };
 
@@ -72,6 +72,8 @@ namespace Maps
         std::vector<Surface> Surfaces;
         int Group = -1;   // world geometry: the MapScene::Groups node it sits under, -1 at the scene's root
     };
+
+    struct SplineBend;
 
     // A model placed in the world: Axis rows are its local X, Y and Z in world space.
     struct Instance
@@ -87,6 +89,10 @@ namespace Maps
         // reaching a surface facing +X, -X, +Y, -Y, +Z, -Z (world axes), three linear floats each;
         // empty when none
         std::vector<float> LightCube;
+        // what else a placement carries to its shader (empty: nothing), three floats: how much of the sun
+        // reaches it (BakedLight::SunAt), its reflection probe (MapScene::Reflections)
+        std::vector<float> Extra;
+        int Probe = -1;   // that probe, -1: none named
         // what the game says of that light, when it does (Black Ops II): where it takes it (world
         // space, three floats; empty: the model's bounds' centre), or its own light at each vertex of
         // the model's first level, in order (three linear floats each), which stands for the level's
@@ -95,6 +101,8 @@ namespace Maps
         // the probes' exposure there (BakedLight::Exposure) and where it was taken (world space):
         // four floats, empty when none
         std::vector<float> LightExposure;
+        // a model the game bends along a curve (MapSplines.h): in SplinedInstances until its model is read, then empty
+        std::shared_ptr<const SplineBend> Bend;
     };
 
     // A node grouping instances (a scriptable, one of its states): placed in world space like an
@@ -169,6 +177,7 @@ namespace Maps
         float Dir[3] = { 0, 0, 1 };
         float Color[3] = { 1, 1, 1 };   // as the game gives it (HDR: its brightness is its intensity)
         float Intensity = 0.0f;         // where the game keeps it apart from the colour (Modern Warfare II, III); 0 not read
+        bool IntensityInColor = false;  // Color holds it already (BakedPages::LiveLights)
         float GivenAt = 1.0f;           // the distance (inches) its brightness is given at (MapScene::LampUnit)
         float Radius = 0.0f;
         float CosHalfFovOuter = 0.0f;
@@ -247,6 +256,16 @@ namespace Maps
         }
     };
 
+    // One of the materials a ground is laid with (Material::Ground), over those before it by the vertices' layer
+    // weight of its place in the list: its maps on the mesh's UV set 1, scaled and turned (radians), its
+    // colour times Tint, by its own alpha or, Whole, everywhere
+    struct GroundLayer
+    {
+        std::string Material;
+        float Scale = 1, Turn = 0, Tint[3] = { 1, 1, 1 };
+        bool Whole = false;
+    };
+
     struct Material
     {
         std::string Name;
@@ -256,14 +275,15 @@ namespace Maps
         std::string ColorMap;   // the image drawn as the base colour ("" when none)
         std::vector<Texture> Textures;
         std::vector<std::vector<uint8_t>> Constants;   // the game's constant blocks (the adapter's tint, layers)
-        std::vector<LayerPaint> Paints;                 // XMaterial_t::Paints
         int SortKey = -1;                               // the game's sort key, -1 when unknown
         bool MultipliesTarget = false;                  // XMaterial_t::MultipliesTarget
         bool AlphaTested = false;                       // XMaterial_t::AlphaTested
         bool AddsTarget = false;                        // XMaterial_t::AddsTarget
         bool BlendsTarget = false;                      // XMaterial_t::BlendsTarget
         bool LiesOnOthers = false;                      // XMaterial_t::LiesOnOthers
+        bool Projected = false;                         // a projected decal's (Decals): faded by its vertices' alpha
         std::shared_ptr<const TexelLayers> Texels;      // a terrain's layers by texel, null when none
+        std::vector<GroundLayer> Ground;                // what it is laid with, at most eight; empty: its own maps
     };
 
     // An image's pixels: PNG bytes embedded in the .glb, or files (absolute paths, which may be
@@ -287,6 +307,7 @@ namespace Maps
         // the lightmaps' unit, when the map holds them (HasLight: Black Ops II)
         bool HasLight = false;
         float SunLight = 0.0f, Exposure = 0.0f;   // SunLight: SunColor times it
+        bool ExposureUnread = false;  // the sun's light is known, the map's exposure is not (the script meters)
         bool SunLive = false;         // no page holds where it shines: the import script's sun lamp lights the lightmapped world too
         // the sun's brightness as the game gives it, in the unit its lamps' candela light a surface in
         // (MapScene::LampUnit; 0: not read)
@@ -372,6 +393,9 @@ namespace Maps
         // the game's exposure reference at P (Black Ops III: its probes' exposures, weighted as the
         // light is): the light a camera there would expose for, before the map's EV limits; 0: none
         virtual float Exposure(const float P[3]) const { (void)P; return 0; }
+        // how much of the sun, which Irradiance leaves out, reaches P (0 to 1), when the light is kept so
+        // (Black Ops' and World at War's grids; Describe's "sun"); < 0: not kept
+        virtual float SunAt(const float P[3]) const { (void)P; return -1; }
         // it lights the placed models only (Black Ops' light grid): the world keeps its own light
         virtual bool ModelsOnly() const { return false; }
         // a placed model's ambient cube (Instance::LightCube) when the light is kept by model, not by
@@ -437,6 +461,11 @@ namespace Maps
         // Ambient, Highlight and Slope are the display's values too, summed as Black Ops' are, the sun over
         // them (SunVisibility, BasisSun), and only then multiplied by the colour map (World at War)
         bool Display = false;
+        // Slope is instead the x and y of a unit tangent-space direction l (byte / 127.5 - 1), its z sqrt(1 - x^2 - y^2):
+        // "direction_space": "tangent_unit", the light ambient + highlight sat(n . l), n the unit normal (Infinity Ward's
+        // games from Modern Warfare 2 on). AmbientFacing: ambient times n.z; Squared: the sum of the two squared.
+        // SunVisibility and BasisSun: the sun, added in linear light where the surface names it
+        bool Unit = false, AmbientFacing = false, Squared = false;
     };
 
     // A reflection probe: where it was captured (world space) and its cube image (a key of
@@ -445,6 +474,21 @@ namespace Maps
     {
         float Origin[3] = { 0, 0, 0 };
         std::string Image;
+    };
+
+    // The probes a level's surfaces and models reflect, each the panorama of its cube, Width x Height linear
+    // RGB floats, one under the other in one image ("<map>_reflections.hdr"): how a lit shader uses its texel is
+    // the game's (Formula "waw", "bo1", "bo2": the import script's, docs/games/T4.md, T5.md, T6.md).
+    // Harmonics: twelve floats a probe, the light it was captured in (Black Ops II)
+    struct ReflectionAtlas
+    {
+        uint32_t Width = 128, Height = 64;
+        std::string Formula, File;
+        std::vector<float> Rgb, Harmonics;
+        std::vector<float> Origins;   // three a probe: a model that names none (0: the games' stand-in) takes the nearest
+        size_t Count() const { return Rgb.size() / ((size_t)Width * Height * 3); }
+        // the cube of a DDS as the next probe (black when it is not read)
+        bool Add(const void* Dds, size_t Size, int Texels, uint32_t Mip);
     };
 
     // The level's height fog as the game's scripts set it (setVolFog, game units): the fog reaches
@@ -462,12 +506,35 @@ namespace Maps
         // the light let through min(1, 2^(Start / HalfDistance - ln 2 distance / HalfDistance density))
         bool Linear = false;
         float LinearColor[3] = { 0, 0, 0 }, SunColor[3] = { 0, 0, 0 }, SunDir[3] = { 0, 0, 1 }, SunCos[2] = { 1, 1 };
+        // LightUnit: those colours are in the unit of the map's sun and lamps (Sky::SunBrightness; Black Ops
+        // 4, Cold War). The sky has its own half height and most opacity there (SkyOpacity < 0: this fog's)
+        bool LightUnit = false;
+        float SkyHalfHeight = 0, SkyOpacity = -1;
         // a fog drawn on display values (Display): even at every height without a HalfHeight (Call of Duty
         // 1 and 2), e^(-ln 2 (distance - Start) / HalfDistance) let through, or, with End, whole at End and
         // none at Start, the rest straight between; with one (World at War), the light let through is
         // Linear's; the sky is not fogged
         bool Display = false;
         float End = 0;
+        // the Infinity Ward games' from Modern Warfare 2 on (Ray), even at every height: the light let through is
+        // max(1 - Opacity, 2^(-(distance - Start) / half)), half HalfDistance, SunHalf where the view is at the sun
+        // (sat((cos - SunCos[1]) / (SunCos[0] - SunCos[1])); equal cosines: no sun fog), LinearColor drawn towards
+        // SunColor by the same; the sky covered by SkyIntensity x sat((angle from straight up - SkyMin) / (SkyMax - SkyMin))
+        bool Ray = false;
+        float SunHalf = 0, SkyIntensity = 0, SkyMin = 0, SkyMax = 0;
+        // the haze of Advanced Warfare to WWII and the Remastered games (Atmosphere), as the exe hands it to the post
+        // that draws it (postopaquefx_fog_hf): what a ray of d units goes through, T = (d DistanceScale - Start) x
+        // 2^(-max(eye - BaseHeight, 0) / HalfHeight) x (1 - 2^(-rise / HalfHeight)) / (ln 2 rise / HalfHeight), rise the
+        // ray's; the sky at SkyDistance (its Start and scale left out), faded by sat((sin(elevation) SkyFade[0]) +
+        // SkyFade[1]). Let through, per channel: sat(1 - Opacity + Opacity e^(-T Extinction)); added in the rest's
+        // place: InScatter x (3 / 16 pi (1 + cos^2) Air + (1 - g^2) / (4 pi (1 + g cos)^2) Haze), cos the view . SunDir,
+        // g HazeSpread
+        bool Atmosphere = false;
+        float DistanceScale = 1, SkyDistance = 0, SkyFade[2] = { 0, 0 }, Extinction[3] = {}, InScatter[3] = {}, Air[3] = {}, Haze[3] = {}, HazeSpread = 0;
+        // Modern Warfare 2019 and Vanguard: the ray's units past Start stop at MaxDistance (0: no limit), and SkyFade
+        // is over the elevation in radians, not its sine
+        float MaxDistance = 0;
+        bool SkyFadeByAngle = false;
     };
 
     // The level's vision set (the game's post: film tints, saturation, tone curve): its name and
@@ -498,12 +565,62 @@ namespace Maps
             // lerp(y, l, Desaturation) lerp(Dark, Light, l) + Bias, y the display value as lit (no curve)
             bool Ramp = false;
             float Contrast = 1, Desaturation = 0, Bias = 0, Dark[3] = { 1, 1, 1 }, Light[3] = { 1, 1, 1 };
+            // the Infinity Ward games' film from Modern Warfare 2 on, in place of it (Tints): the tints a curve
+            // Dark + 2 (Mid - Dark) l + (Light + Dark - 2 Mid) l^2, the desaturation from DesaturationDark (l 0)
+            // to Desaturation (l 1)
+            bool Tints = false;
+            float Mid[3] = { 1, 1, 1 }, DesaturationDark = 0;
+            // no film at all: the curve (and the metering) alone
+            bool NoFilm = false;
+            // y the frame's sRGB display values (a game drawing 8 bits with an sRGB write), the light clamped at 1
+            bool Srgb = false;
+            // The games' own exposure of each frame from Advanced Warfare on (Meter; the exe's compute shader
+            // logaccumfinish): the frame's mean log light, in cd/m^2 (over Unit, 1000 times it when 0), exposed by
+            // three EVs (dark, mid, light; L = 2^(EV - 2.84)) and their adjustments (EV); Auto false: at Exposure;
+            // Lock: at the middle grey; MaxExposure: the least EV it exposes for
+            bool Meter = false, Auto = true, Lock = false;
+            float AutoAdjust = 0, Exposure = 0, ExposureAdjust = 0, MaxExposure = -10, Unit = 0;
+            float Ev[3] = {}, Adjust[3] = {}, MinAdjust = 0, MaxAdjust = 0;
+            // Ghosts' (Iris, its pixel shader update_dynamic_iris_adaptation_hq): the light times Target over the
+            // frame's mean log light, within IrisLeast and IrisMost
+            bool Iris = false;
+            float IrisTarget = 0, IrisLeast = 0, IrisMost = 0;
+            // the filmic curve that goes with it (Segments), 1 the exposed middle grey over 0.18:
+            // y = (a x + b) / (c x + d), Low under Crossover, High from it
+            bool Segments = false;
+            float Crossover = 0, Low[4] = {}, High[4] = {};
             // Bloom, added to the tone curve's input x (Bloom false: none): v = sat(x Input), per
             // channel r = Break sat(v / Break)^LoPower + (1 - Break) sat((v - Break) / (1 - Break))^HiPower,
             // blurred (a Gaussian, Sigma of the frame's height; PreSigma before the remap), times Gain
             bool Bloom = false;
             float Input = 1, Break[3] = {}, LoPower[3] = {}, HiPower[3] = {}, Gain[3] = {}, Sigma = 0, PreSigma = 0;
         } Film;
+    };
+
+    // The water of an open sea, as the level says it (its materials have waves and no colour: the sidecar's
+    // "sea"): what it scatters and absorbs per world unit, and its height
+    struct SeaWater
+    {
+        bool Set = false;
+        float Scatter[3] = { 0, 0, 0 }, Absorb[3] = { 0, 0, 0 }, Level = 0;
+    };
+
+    // A decal the game projects on its world as it draws (MapDecals.h)
+    struct DecalBox
+    {
+        std::string Material;
+        // the box: Axis rows its directions (0 what the decal faces, 1 and 2 its plane), unit; Half its half sizes
+        float Axis[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, Origin[3] = { 0, 0, 0 }, Half[3] = { 1, 1, 1 };
+        // the UVs of its corners: with a = (y + 1) / 2 and b = (1 - z) / 2 (y, z the place in the box, -1..1),
+        // u = lerp(lerp(U0, U2, a), lerp(U1, U3, a), b), v = lerp(lerp(V0, V1, b), lerp(V2, V3, b), a)
+        float U[4] = { 0, 0, 1, 1 }, V[4] = { 0, 1, 0, 1 };
+        // it fades toward its sides from this part of its half sizes on (1: it does not)
+        float Feather[3] = { 1, 1, 1 };
+        // a surface turned away from it by more than this cosine is left alone
+        float Facing = 0.5f;
+        // what the level's artist painted of it, over (a, b): PaintWidth x PaintHeight bytes; empty: whole
+        std::vector<uint8_t> Paint;
+        uint32_t PaintWidth = 0, PaintHeight = 0;
     };
 
     struct MapScene
@@ -521,6 +638,15 @@ namespace Maps
         // is established: the .glb then holds the game's own, with the sun they go with (Sky::SunBrightness);
         // 0: not, the .glb holds a rough one
         float LampUnit = 0.0f;
+        // the lightmaps hold the lamps' bounce only, the game draws the lamps over them, in the lightmaps' own unit
+        // (Modern Warfare 2019 on: extras.lightmaps.lamps "live")
+        bool LampsLive = false;
+        // what the sky panorama's texels are times to be the light the game adds, in the sun's unit (its sky
+        // material's or its vision's factor; below 0: not established)
+        float SkyUnit = -1.0f;
+        // the map's exposure when its game has a fixed one (EV: a light of x shows as x 2^EV; 0: display values)
+        bool FixedExposure = false;
+        float LightExposure = 0.0f;
         // the lights' colours are in gamma space, as the game lights (its Radiant's _color, normalised to
         // its brightest channel, times intensity, unconverted: CoD4, 102 of 102 scripted lights on
         // killhouse, launchfacility_b, cargoship, mp_cargoship; World at War, 173 of 173 on
@@ -538,8 +664,11 @@ namespace Maps
         std::vector<NavBuffer> Navigation;          // the navigation assets' buffers, when the game reads them
         float NavigationScale = 1;                  // world units per navigation unit (Black Ops 4: inches per metre)
         std::vector<Lightmap> Lightmaps;            // the baked lightmaps, when the game's reader reads them
+        ReflectionAtlas Reflections;
         std::vector<ReflectionProbe> Probes;        // the reflection probes, when the game's reader reads them
         Maps::Fog Fog;                              // the level's fog, when the game's reader finds it
+        SeaWater Sea;                               // its sea's water, when the game's reader finds it
+        std::vector<DecalBox> Decals;               // the decals it projects (ProjectDecals makes them Objects)
         Maps::Vision Vision;                        // the level's vision set, when the game's reader finds it
         std::string ViewTransform;                  // Blender's view transform, 0 EV and no look; empty: the import script's choice
 
@@ -584,6 +713,8 @@ namespace Maps
         size_t I = 0;
         if (I < Name.size() && Name[I] == ',') I++;
         if (I < Name.size() && Name[I] == '*') I++;
+        // Ghosts' and Infinite Warfare's two passes over one patch ("*r71n_72dn", then "*a71n_72dn" added to it)
+        if (I > 0 && Name[I - 1] == '*' && I < Name.size() && (Name[I] == 'a' || Name[I] == 'r')) I++;
         return I > 0 && I < Name.size() && Name[I] >= '0' && Name[I] <= '9';
     }
     // A light's hue channel (its colour over its brightest channel) in linear light: a gamma-space

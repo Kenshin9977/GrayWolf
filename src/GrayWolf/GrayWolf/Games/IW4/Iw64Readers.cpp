@@ -69,6 +69,7 @@ namespace Iw64
             L.Aliases = Aliases64(Mw3);
             L.Shapes = Shapes64();
             L.XFileSize = Mw3 ? 0x2c : 0x28;
+            if (Mw3) L.Map.LightmapCount = 0x78 + 0x38, L.Map.Lightmaps = 0x78 + 0x40, L.Map.LightGrid = 0x120;
             return L;
         }
 
@@ -102,6 +103,7 @@ namespace Iw64
             M.SkySize = 0x10, M.SkySurfs = 4, M.SkyImage = 8;
             M.DpvsSurfaces = 0x54, M.DpvsSModels = 0x5c, M.SurfaceSize = 0x18, M.SurfaceMaterial = 0x10, M.SModelSize = 0x4c, M.SModelModel = 0x34;
             M.LightCount = 8, M.Lights = 0xc, M.Triggers = 0xc;
+            M.LightmapCount = 0x50 + 0x10, M.Lightmaps = 0x50 + 0x14, M.SurfaceLightmap = 0x14, M.LightGrid = 0x98;
             L.PointerSize = 4;
             L.Image = { 0x0, 0x4, 0x5, 0x14, 0x16, 0x1c };
             L.Loaded = { 0x4, 0x18, 0x10, 0x14, 0xc, 0x28 };
@@ -132,6 +134,7 @@ namespace Iw64
             M.BrushCount = 0xdc, M.Brushes = 0xe0, M.Dpvs = 0x1d4;
             M.LightSize = 0x50, M.LightOrigin = 40, M.LightRadius = 52, M.LightCosOuter = 56;
             M.DynCount = 0xc4, M.Dyns = 0xc8, M.DynSize = 0x60;
+            M.LightmapCount = 0x50 + 0x1c, M.Lightmaps = 0x50 + 0x20, M.LightGrid = 0xa4;
             auto& A = L.Aliases;
             A.Size = 0x70;
             A.PitchMin = 0x28, A.PitchMax = 0x2c, A.DistMin = 0x30, A.DistMax = 0x34, A.Flags = 0x3c;

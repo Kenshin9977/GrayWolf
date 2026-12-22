@@ -22,6 +22,7 @@ namespace DiskGame
         size_t Seen = 0, Written = 0, Known = 0, Linked = 0, References = 0, Failed = 0;
         uint64_t Wrote = 0, Read = 0;
         uint64_t ConvertUs = 0, Converted = 0, Unchanged = 0, QueueWaitUs = 0, DrainUs = 0, LinkUs = 0;
+        uint64_t CacheHits = 0;   // images taken from the image cache (ExportWriters::ImageCacheDir)
         void Add(const KindSample& O);
         std::string Describe() const;
     };

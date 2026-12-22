@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "MaterialDescription.h"
+#include "Games/IW/IwLitSets.h"
 #include "Games/IW/IwMaterialAlpha.h"
 
 #include <string_view>
@@ -88,6 +89,15 @@ namespace
                 D.Alpha = Materials::AlphaMode::Opaque;
             // the "cs" colour's alpha: a reflectance, not a metalness (IwMaterialAlpha::ColourReflectance)
             if (P.PackedColor && !D.Metalness.Empty()) D.MetalEnc = Materials::Description::MetalEncoding::ReflectanceLinear;
+            // colorTint: times the diffuse colour, what the reflectance leaves of it (lmap_specenv_*: r6 = c^2 (1 - metal)
+            // tint); an unlit set's, times the colour
+            if (float C[4]; IwLit::Constant(M, "colorTint", C) && (C[0] != 1.0f || C[1] != 1.0f || C[2] != 1.0f))
+                D.Color.Whole = true, D.Color.Diffuse = P.PackedColor, std::copy_n(C, 3, D.Color.Color);
+            IwLit::State(M, D);
+            IwLit::Title Reads{ 0, true, true };
+            IwLit::Lit(M, D, Reads);
+            // (through its occlusion table, on the reflections alone)
+            if (!D.Occlusion.Empty()) D.OcclusionReflections = true;
         }
     };
     const IW7Materials Adapter;

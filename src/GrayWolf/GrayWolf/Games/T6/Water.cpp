@@ -73,14 +73,17 @@ namespace
         return P;
     }
 
-    // The depth (g) a control map has in the mean; the deep water's without it, a choice
-    float MeanDepth(const Texels& Control)
+    // An image's channel in the mean, 1 without it
+    float Mean(const Texels& Map, int Channel)
     {
-        if (Control.Empty()) return 1;
+        if (Map.Empty()) return 1;
         double Sum = 0;
-        for (size_t K = 1; K < Control.Rgba.size(); K += 4) Sum += Control.Rgba[K];
-        return (float)(Sum / (double)(Control.Rgba.size() / 4));
+        for (size_t K = Channel; K < Map.Rgba.size(); K += 4) Sum += Map.Rgba[K];
+        return (float)(Sum / (double)(Map.Rgba.size() / 4));
     }
+
+    // The depth (g) a control map has in the mean; the deep water's without it, a choice
+    float MeanDepth(const Texels& Control) { return Mean(Control, 1); }
 
     uint8_t Byte(float V) { return (uint8_t)std::lround(std::clamp(V, 0.0f, 1.0f) * 255); }
 }
@@ -165,19 +168,35 @@ void ShoreColor(Maps::MapScene& Scene, Maps::Material& Material, const Texels& C
     {
         // One depth for the whole sheet: its map's mean, what the smallest mips give the far sheet
         // (its UVs reach 7 500 repeats on mp_castaway); without the map the deep water's, a choice.
-        // Seen at a grazing angle the body is weighed by 1 - F = 0: there the scatter, F's small part left out
-        const float T = MeanDepth(Control);
+        // Seen at a grazing angle the body is weighed by 1 - F = 0: there the scatter, F's small part left out.
+        // Over the foam by the map's a, its reflection too, as the near sheet's texels below: 0.416 on
+        // mp_hijacked's far sheet as at the near one's edge (taken for 1 it was a pale band past a dark sea)
+        const float T = MeanDepth(Control), Shown = Foam.Empty() || !Foams ? 1.0f : Mean(Control, 3);
         float Grazing[3], Facing[3];
-        for (int K = 0; K < 3; K++) Grazing[K] = Scattered(T, K) * Light(0, K), Facing[K] = Water(T, 1, K);
+        for (int K = 0; K < 3; K++)
+        {
+            const float Texel = Foam.Empty() ? 0.0f : Mean(Foam, K);
+            float Bubbles = Texel * Texel * Light(1, K);
+            Bubbles += (Bubbles * Colour(T, K) - Bubbles) * Shown;
+            Grazing[K] = Bubbles + (Scattered(T, K) * Light(0, K) - Bubbles) * Shown;
+            Facing[K] = Bubbles + (Water(T, 1, K) - Bubbles) * Shown;
+        }
+        const float Whole[3] = { Shown, Shown, Shown };
+        SetConstant(Material.Constants, "graywolfShown", Whole);
         SetConstant(Material.Constants, "graywolfColor", Grazing);
         SetConstant(Material.Constants, "graywolfFacing", Facing);
         return;
     }
 
-    // What is under the reflection at each texel of the control map, as a colour map of gamma 2 (cut
-    // over 1): the water, over the foam by the map's a, seen at n.v 0.5 (a choice: one image, one view)
-    constexpr float Seen = 0.5f;
-    std::vector<uint8_t> Rgb(Control.Rgba.size() / 4 * 3), Over(Rgb.size());
+    // What is under the reflection at each texel of the control map, as two colour maps of gamma 2 (cut
+    // over 1), at a grazing view and straight down, as the far sheet's two colours (one at n.v 0.5 left a seam
+    // between the two sheets): the water, over the foam by the map's a. The reflection takes 1 - F of it,
+    // F's small part of the grazing scatter left out as there
+    std::vector<uint8_t> Rgb(Control.Rgba.size() / 4 * 3), Down(Rgb.size()), Over(Rgb.size());
+    // (their texels are over the brightest the depths give: the grazing scatter passes 1)
+    float Brightest = 1;
+    for (int K = 0; K < 3; K++)
+        for (const float T : { 0.0f, 1.0f }) Brightest = (std::max)({ Brightest, Scattered(T, K) * Light(0, K), Water(T, 1, K) });
     const auto Wrap = [](double X, uint32_t N) { return (std::min)((uint32_t)((X - std::floor(X)) * N), N - 1); };
     for (uint32_t Y = 0; Y < Control.H; Y++)
         for (uint32_t X = 0; X < Control.W; X++)
@@ -190,14 +209,22 @@ void ShoreColor(Maps::MapScene& Scene, Maps::Material& Material, const Texels& C
             const float* Texel = &Foam.Rgba[(Row * Foam.W + Column) * 4];
             for (int K = 0; K < 3; K++)
             {
-                float Bubbles = Texel[K] * Texel[K] * Light(Seen, K);
-                Bubbles += (Bubbles * Colour(T, K) - Bubbles) * Shown;
-                Rgb[At * 3 + K] = Byte(std::sqrt((std::max)(0.0f, Bubbles + (Water(T, Seen, K) - Bubbles) * Shown)));
+                for (int Facing = 0; Facing < 2; Facing++)
+                {
+                    float Bubbles = Texel[K] * Texel[K] * Light(1, K);   // (lit from above, whatever the view)
+                    Bubbles += (Bubbles * Colour(T, K) - Bubbles) * Shown;
+                    const float Under = Facing ? Water(T, 1, K) : Scattered(T, K) * Light(0, K);
+                    (Facing ? Down : Rgb)[At * 3 + K] = Byte(std::sqrt((std::max)(0.0f, Bubbles + (Under - Bubbles) * Shown) / Brightest));
+                }
                 Over[At * 3 + K] = Byte(Shown);
             }
         }
-    const std::string BodyName = Material.Name + "_water", CoverName = Material.Name + "_water_cover";
+    const std::string BodyName = Material.Name + "_water", CoverName = Material.Name + "_water_cover", DownName = Material.Name + "_water_facing";
     Maps::RgbPng(Rgb, Control.W, Control.H, Scene.Images[BodyName].Png);
+    Maps::RgbPng(Down, Control.W, Control.H, Scene.Images[DownName].Png);
+    Material.Textures.push_back({ BodyFacing, DownName });
+    const float Scale[3] = { Brightest, Brightest, Brightest };
+    SetConstant(Material.Constants, "graywolfBody", Scale);
     Maps::RgbPng(Over, Control.W, Control.H, Scene.Images[CoverName].Png);
     Material.Textures.push_back({ Body, BodyName });
     Material.Textures.push_back({ Cover, CoverName });

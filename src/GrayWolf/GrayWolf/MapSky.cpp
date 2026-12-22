@@ -102,7 +102,10 @@ namespace Maps
                     float A = Look.Scale;
                     if (Float) {}
                     else if (Look.Texels == SkyTexels::Squared) T[0] *= T[0], T[1] *= T[1], T[2] *= T[2];
+                    else if (Look.Texels == SkyTexels::TimesAlpha)
+                        for (int X = 0; X < 3; X++) T[X] = T[X] * T[3] * T[X] * T[3];
                     else if (Look.Texels == SkyTexels::OverAlpha) A /= T[3] + 1e-6f;
+                    else if (Look.Texels == SkyTexels::StoredTimesAlpha) A *= T[3];
                     T[0] *= A, T[1] *= A, T[2] *= A;
                     if (Look.Tinted)
                     {
@@ -139,15 +142,31 @@ namespace Maps
         }
 
         // A panorama's texel toward D (a unit vector), across its seam too
-        void LatLong(const Face& F, const float* D, float* Out)
+        void LatLong(const Face& F, const float* D, float Span, float* Out)
         {
-            const float U = 0.5f - (std::atan2(D[1], D[0]) / (2 * Pi)), V = std::acos(std::clamp(D[2], -1.0f, 1.0f)) / Pi;
+            const float U = 0.5f - (std::atan2(D[1], D[0]) / (2 * Pi)), V = std::min(std::acos(std::clamp(D[2], -1.0f, 1.0f)) / Pi * Span, 1.0f);
             const float Half = 0.5f / F.W;
             if (U >= Half && U <= 1 - Half) return F.Sample(U, V, Out);
             float First[3], Last[3];
             F.Sample(Half, V, First), F.Sample(1 - Half, V, Last);
             const float T = 0.5f + ((U < 0.5f ? U : U - 1) * F.W);   // from the last texel's centre to the first's
             for (int K = 0; K < 3; K++) Out[K] = (Last[K] * (1 - T)) + (First[K] * T);
+        }
+
+        // An unfolded octahedron's texel toward D (SkyMapping::Octahedral)
+        void Octahedral(const Face& F, const SkyLook& Look, const float* D, float* Out)
+        {
+            const float Z = Look.Upper ? std::fabs(D[2]) : D[2];
+            const float S = std::fabs(D[0]) + std::fabs(D[1]) + std::fabs(Z);
+            const float X = D[0] / S, Y = D[1] / S;
+            float U = (Z >= 0 ? Y - X + 1 : X - Y + 1) * 0.5f, V = (X + Y + 1) * 0.5f;
+            if (!Look.Upper)
+            {
+                U = U * 0.5f + (Z >= 0 ? 0.0f : 0.5f);
+                const float In[2] = { Look.Inset[0] + Look.InsetTexels[0] / F.W, Look.Inset[1] + Look.InsetTexels[1] / F.H };
+                U = U * (1 - 2 * In[0]) + In[0], V = V * (1 - 2 * In[1]) + In[1];
+            }
+            F.Sample(U, V, Out);
         }
 
         // The panorama of the faces, W x W / 2 RGBA floats, as Look turns and flips them
@@ -169,7 +188,8 @@ namespace Maps
                     const float Back[3] = { Cos * G[0] + Sin * G[1], -Sin * G[0] + Cos * G[1], Look.Flip ? -G[2] : G[2] };
                     float* P = &Pixels[((size_t)J * W + I) * 4];
                     if (F.size() == 6) Lookup(F, Back, P);
-                    else if (Look.Mapping == SkyMapping::LatLong) LatLong(F[0], Back, P);
+                    else if (Look.Mapping == SkyMapping::LatLong) LatLong(F[0], Back, Look.Span, P);
+                    else if (Look.Mapping == SkyMapping::Octahedral) Octahedral(F[0], Look, Back, P);
                     else Dome(F[0], Back, P);
                     P[3] = 1;
                 }
@@ -226,6 +246,29 @@ namespace Maps
         for (size_t K = 0; K < (size_t)W * H; K++)
             for (int C = 0; C < 3; C++) Rgb[K * 3 + C] = (uint8_t)std::lround(std::clamp(Pixels[K * 4 + C], 0.0f, 1.0f) * 255);
         return RgbPng(Rgb, W, H, Png);
+    }
+
+    bool CubePanorama(const void* Dds, size_t Size, SkyTexels Texels, uint32_t Mip, uint32_t W, std::vector<float>& Rgb)
+    {
+        SkyLook Look;
+        Look.Texels = Texels;
+        SkyPanorama R;
+        std::vector<Face> F;
+        if (Dds == nullptr || Size == 0 || !Faces(Dds, Size, Look, F, R, Mip) || F.size() != 6) return false;
+        const std::vector<float> Pixels = PanoramaOf(F, Look, W);
+        Rgb.clear();
+        for (size_t K = 0; K < Pixels.size(); K++)
+            if (K % 4 != 3) Rgb.push_back(Pixels[K]);
+        return true;
+    }
+
+    bool ReflectionAtlas::Add(const void* Dds, size_t Size, int Texels, uint32_t Mip)
+    {
+        std::vector<float> One;
+        const bool Read = CubePanorama(Dds, Size, (SkyTexels)Texels, Mip, Width, One);
+        One.resize((size_t)Width * Height * 3);
+        Rgb.insert(Rgb.end(), One.begin(), One.end());
+        return Read;
     }
 
     WorldspawnSky SkyOfWorldspawn(const MapScene& Scene)

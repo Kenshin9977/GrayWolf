@@ -3,6 +3,7 @@
 #include "GameAdvancedWarfare.h"
 
 #include "GameReaders.h"
+#include "Games/IW/IwMaterial64.h"
 #include "PAKSupport.h"
 
 // Traces every image decode to GH_AWTRACE when that variable names a file: tells which step
@@ -116,10 +117,8 @@ const XMaterial_t GameAdvancedWarfare::ReadXMaterial(uint64_t MaterialPointer)
     // Image name pointer: end of image - 8
     XMaterial_t Result = GameReaders::ReadNamedMaterial<AWXMaterial, AWXMaterialImage>(MaterialPointer, sizeof(AWGfxImage) - 8, ImagesElsewhere,
                                                                                        GameReaders::SemanticUsage);
-    // its technique set's name (",<name>": another zone defines the set)
-    if (const auto Techset = CoDAssets::GameInstance->Read<AWXMaterial>(MaterialPointer).TechsetPtr)
-        Result.TechsetName = CoDAssets::GameInstance->ReadNullTerminatedString(CoDAssets::GameInstance->Read<uint64_t>(Techset));
-    if (!Result.TechsetName.empty() && Result.TechsetName[0] == ',') Result.TechsetName.erase(0, 1);
+    const auto Data = CoDAssets::GameInstance->Read<AWXMaterial>(MaterialPointer);
+    IwMaterial::Fill(Result, MaterialPointer, IwMaterial::AdvancedWarfare, CoDAssets::GameInstance->ReadNullTerminatedString(Data.NamePtr), Data.ImageCount == 0);
     return Result;
 }
 

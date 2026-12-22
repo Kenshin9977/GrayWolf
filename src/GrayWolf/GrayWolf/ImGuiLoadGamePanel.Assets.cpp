@@ -711,7 +711,7 @@ void LoadGamePanel::SyncCamos(PreviewCamos& C)
     C.Busy = Busy.load();
 }
 
-// Worker: the previewed model's zone read whole (its preview written again, unchanged, when the zone is
+// Worker: the previewed model's zone read for it (its preview written again, unchanged, when the zone is
 // not kept yet), asked for the camos the model can wear, and kept
 void LoadGamePanel::DoListCamos()
 {
@@ -722,12 +722,18 @@ void LoadGamePanel::DoListCamos()
         DoPreview();
         CamoListing = false;
     }
+    ListCamos(CamoZone->Zone.get());
+    if (CamoZone->Zone && !CamoZone->Zone->Park()) CamoZone->Zone.reset();
+}
+
+// Worker: the camos the previewed model can wear, by the zone read for it; none without one
+void LoadGamePanel::ListCamos(DiskGame::IDiskZone* Zone)
+{
     std::vector<DiskGame::IDiskZone::CamoChoice> List;
-    if (CamoZone->Zone)
+    if (Zone != nullptr)
     {
-        CamoZone->Zone->Resume();
-        List = CamoZone->Zone->CamosOf(PreviewWanted.Name);
-        if (!CamoZone->Zone->Park()) CamoZone->Zone.reset();
+        Zone->Resume();
+        List = Zone->CamosOf(PreviewWanted.Name);
     }
     std::lock_guard<std::mutex> Lock(Mutex);
     if (DiskCancel.load()) return;
@@ -846,8 +852,10 @@ void LoadGamePanel::DoPreview()
         if (!CamosKnown) Camos = {};
     }
     if (!CamosKnown) CamoZone.reset();   // another model's
-    if (!CamoWanted.empty() && !CamoZone) CamoZone = std::make_shared<DiskGame::Context::HeldZone>();
+    const bool Listing = Dressable && !CamosKnown && CamoWanted.empty();   // its camos listed too, while its zone is read
+    if ((Listing || !CamoWanted.empty()) && !CamoZone) CamoZone = std::make_shared<DiskGame::Context::HeldZone>();
     C.Held = CamoZone;
+    const auto Held = Listing ? std::move(CamoZone) : nullptr;   // (not kept after: a zone's memory for every weapon looked at)
     // the images as the game stores them (DDS), whatever the export setting: no full size decode
     // and PNG encode for the viewer to decode again (Cold War's skybox: 1.9 s -> 0.6 s)
     SettingsManager::SetRunSetting("exportimg", "DDS");
@@ -887,4 +895,6 @@ void LoadGamePanel::DoPreview()
         else Camos = {};
     }
     if (!CamoListing) PreviewReady.store(true);
+    // (shown already; without the install's camos kept, their zones are read only when the list is asked: DoListCamos)
+    if (Held && Held->Zone && Game.CamosKept(Options)) ListCamos(Held->Zone.get());
 }

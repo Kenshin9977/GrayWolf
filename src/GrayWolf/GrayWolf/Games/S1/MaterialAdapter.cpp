@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "MaterialDescription.h"
+#include "Games/IW/IwLitSets.h"
 
 // Advanced Warfare materials (MaterialDescription.h): the semantic hashes the live
 // reader names (GameAdvancedWarfare::ReadXMaterial): colour, normal, and the specular map,
@@ -28,6 +29,12 @@ namespace
             // its technique set's letter, as the older games' (mp_seoul2's state bits: 427 r0 without an
             // alpha test, 44 t0 with one, 107 b0 blended, no exception)
             Materials::AlphaFromTechset(M.Techset, D);
+            IwLit::State(M, D);
+            // the shaders (lmo_sm_lmpb_*): the colour maps squared, times the vertices' colour; the occlusion squared,
+            // on the reflections alone; the reveal maps' green
+            constexpr IwLit::Title Reads{ 1 };
+            IwLit::Lit(M, D, Reads);
+            if (!D.Occlusion.Empty()) D.OcclusionReflections = true, D.OcclusionGamma = 2.0f;
             if (!D.Roughness.Empty() && D.Roughness.Invert) D.GlossRange[0] = 0.0f, D.GlossRange[1] = 16.0f;
         }
     };

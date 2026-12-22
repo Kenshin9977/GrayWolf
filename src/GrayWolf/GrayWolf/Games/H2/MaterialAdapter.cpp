@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "MaterialDescription.h"
+#include "Games/IW/IwLitSets.h"
 
 // Modern Warfare 2 Campaign Remastered materials (MaterialDescription.h), as its lit pixel shaders
 // read them (techsets_ending, opl_lprobe_rim_..._sm_ld0; graywolf-tools docs/games/H2.md): colour,
@@ -68,6 +69,12 @@ namespace
                 D.Layers = { Base, Camo };
             }
             if (!D.Albedo.Empty()) D.AlbedoGamma = 2.0f;
+            IwLit::State(M, D);
+            // Advanced Warfare's shaders, the reveal maps' red
+            IwLit::Title Reads{ 0 };
+            Reads.Linear = true;
+            if (D.Layers.empty()) IwLit::Lit(M, D, Reads);
+            if (!D.Occlusion.Empty()) D.OcclusionReflections = true, D.OcclusionGamma = 2.0f;
             if (!D.Specular.Empty()) D.SpecularGamma = 2.0f;
             if (!D.Roughness.Empty() && D.Roughness.Invert) D.GlossRange[0] = 0.0f, D.GlossRange[1] = 16.0f;
         }

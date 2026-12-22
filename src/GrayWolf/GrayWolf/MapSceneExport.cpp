@@ -132,6 +132,7 @@ namespace
             if (In->LightAt.size() == 3) std::copy(In->LightAt.begin(), In->LightAt.end(), P);
             In->LightCube.resize(18);
             if (L.InstanceCube(*In, P, Half, In->LightCube.data())) return;
+            if (const float Sun = L.SunAt(P); Sun >= 0) In->Extra = { Sun, 0, 0 };
             for (int F = 0; F < 6; F++)
             {
                 float N[3] = { 0, 0, 0 };
@@ -211,6 +212,29 @@ namespace
         if (Scene.Lightmaps.empty()) return;
         std::error_code Ec;
         std::filesystem::create_directories(Dir, Ec);
+        if (ReflectionAtlas& A = Scene.Reflections; A.Count() > 0)
+        {
+            std::vector<float> Hdr(A.Rgb.size() / 3 * 4, 1.0f);
+            for (size_t K = 0; K < A.Rgb.size() / 3; K++)
+                for (int C = 0; C < 3; C++) Hdr[K * 4 + C] = A.Rgb[K * 3 + C];
+            // a model without a probe of its own (an entity's), the nearest: probe 0 is the games' stand-in, black or red
+            for (auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances, &Scene.SplinedInstances })
+                for (Instance& In : *List)
+                {
+                    float Best = FLT_MAX;
+                    for (size_t K = 1; In.Probe <= 0 && K < A.Count() && K * 3 + 2 < A.Origins.size(); K++)
+                    {
+                        float Far = 0;
+                        for (int J = 0; J < 3; J++) Far += (In.Origin[J] - A.Origins[K * 3 + J]) * (In.Origin[J] - A.Origins[K * 3 + J]);
+                        if (Far < Best) Best = Far, In.Probe = -(int)K - 1;
+                    }
+                    if (In.Probe < -1) In.Probe = -In.Probe - 1;
+                }
+            const std::filesystem::path File = Dir / ExportNaming::SafeFileName(Map + "_reflections.hdr");
+            if (ExportWriters::WritePixels(Hdr.data(), A.Width, (uint32_t)(A.Height * A.Count()), true, File.string()))
+                A.File = File.string(), Counters["map_reflection_probes"] = A.Count();
+            else Counters["map_reflection_probes_failed"]++;
+        }
         for (Lightmap& L : Scene.Lightmaps)
         {
             const size_t Texels = (size_t)L.Width * L.Height;
@@ -386,12 +410,15 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
     // copies, which they start from)
     const std::string Cap = DiskGame::MapTextures.Of(C.Settings);
     if (!Unsigned.empty() && Cap != "full" && !Geometry)
-        C.After([Unsigned, Max = Cap == "1k" ? 1024u : 2048u, &T]() {
+        C.After([Unsigned, Max = Cap == "1k" ? 1024u : 2048u, Fast = DiskGame::MapTexturesEncoder.Of(C.Settings) == "fast", &T]() {
             size_t Failed = 0;
             double Seconds = 0;
             bool Gpu = false;
-            T.Counters["map_textures_resized"] += ExportWriters::ResizedDdsCopies(Unsigned, Max, Failed, Seconds, Gpu);
+            size_t Picked = 0, Cached = 0;
+            T.Counters["map_textures_resized"] += ExportWriters::ResizedDdsCopies(Unsigned, Max, Fast, Failed, Seconds, Gpu, &Picked, &Cached);
             T.Counters["map_textures_resize_ms"] += (size_t)(Seconds * 1000);
+            if (Picked) T.Counters["map_textures_mip_picked"] += Picked;
+            if (Cached) T.Counters["map_textures_resize_cached"] += Cached;
             if (Gpu) T.Counters["map_textures_resize_gpu"] = 1;
             if (Failed) T.Counters["map_textures_resize_failed"] += Failed;
         }, "the map's textures made smaller");
@@ -429,7 +456,10 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
         const Maps::WriteProgress Progress = [&](const std::string& Stage, size_t Done, size_t Count) {
             return C.Working(Stage.empty() ? Writing : Writing + ": " + Stage, Done, Count);
         };
+        const auto Start = std::chrono::steady_clock::now();
         const bool Ok = Progress(std::string(), 0, 0) && W->Write(Scene, Stem + W->Extension(), Adapter, Result, Error, Progress);
+        Counters[std::string("map_ms_write_") + (W->Extension() + 1)] +=
+            (size_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Start).count();
         C.Working(std::string());
         if (!Ok)
         {

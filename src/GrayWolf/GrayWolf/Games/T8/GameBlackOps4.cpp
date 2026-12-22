@@ -702,7 +702,7 @@ struct Bo4BlendShapeInfo
 
 void GameBlackOps4::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel)
 {
-    bool ExportColors = (SettingsManager::GetSetting("exportvtxcolor", "true") == "true");
+    const bool ExportColors = MeshDecode::KeepsColors();
     // a LOD whose mesh is a name-only header no common zone defined (TreyarchMeshes.h): no LOD the game
     // ships whole is without surfaces (53 732 meshes over 33 zones)
     if (ModelLOD.Submeshes.empty()) throw std::runtime_error("its mesh is in another zone, not found");

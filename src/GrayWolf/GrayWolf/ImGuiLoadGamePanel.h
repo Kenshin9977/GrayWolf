@@ -136,8 +136,9 @@ private:
     void Search();
     // Worker: one asset exported alone to the preview folder (PreviewWanted)
     void DoPreview();
-    // Worker: the camos the previewed model can wear, its zone read whole and kept for the next one
+    // Worker: the camos the previewed model can wear, its zone read for it and kept for the next one
     void DoListCamos();
+    void ListCamos(DiskGame::IDiskZone* Zone);
     void StartPreview(const DiskGame::AssetId& A, const std::string& Zone = {});
     // The export of what the tab shown picks, on the worker
     void StartExport();

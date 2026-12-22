@@ -2,7 +2,9 @@
 
 #include "FileSystems.h"
 
+#include <cstring>
 #include <fstream>
+#include <vector>
 
 #include "Strings.h"
 
@@ -71,6 +73,30 @@ std::string FileSystems::GetApplicationPath()
     return GetDirectoryName(Strings::ToNormalString(Buffer));
 }
 
+bool FileSystems::Replace(const std::filesystem::path& From, const std::filesystem::path& To)
+{
+    std::error_code Ec;
+    const std::wstring Name = std::filesystem::absolute(To, Ec).make_preferred().wstring();
+    const HANDLE F = Ec ? INVALID_HANDLE_VALUE
+                        : CreateFileW(From.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (F != INVALID_HANDLE_VALUE)
+    {
+        // a POSIX rename (NTFS, Windows 10 1607): MoveFileEx refuses a file open in place elsewhere
+        std::vector<uint8_t> Buffer(sizeof(FILE_RENAME_INFO) + Name.size() * sizeof(wchar_t));
+        auto* Info = reinterpret_cast<FILE_RENAME_INFO*>(Buffer.data());
+        Info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+        Info->FileNameLength = (DWORD)(Name.size() * sizeof(wchar_t));
+        std::memcpy(Info->FileName, Name.data(), Info->FileNameLength);
+        constexpr auto RenameInfoEx = static_cast<FILE_INFO_BY_HANDLE_CLASS>(22);   // FileRenameInfoEx, past this project's _WIN32_WINNT
+        const bool Done = SetFileInformationByHandle(F, RenameInfoEx, Info, (DWORD)Buffer.size()) != 0;
+        CloseHandle(F);
+        if (Done) return true;
+    }
+    // another file system
+    return MoveFileExW(From.c_str(), To.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
 bool FileSystems::WriteReplacing(const std::filesystem::path& Path, const std::function<void(std::ostream&)>& Write)
 {
     std::error_code Ec;
@@ -82,7 +108,7 @@ bool FileSystems::WriteReplacing(const std::filesystem::path& Path, const std::f
         if (Out) Write(Out);
         if (!Out) Ec = std::make_error_code(std::errc::io_error);
     }
-    if (!Ec) std::filesystem::rename(Temp, Path, Ec);
-    if (Ec) std::filesystem::remove(Temp, Ec);
-    return !Ec;
+    if (!Ec && Replace(Temp, Path)) return true;
+    std::filesystem::remove(Temp, Ec);
+    return false;
 }

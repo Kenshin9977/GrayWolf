@@ -6,6 +6,7 @@
 
 #include "AnimOwners.h"
 #include "CdnObjects.h"
+#include "CoDPackageCache.h"
 #include "DiskGame.Materials.h"
 #include "DiskGame.Monitor.h"
 #include "ExportNaming.h"
@@ -32,6 +33,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -116,6 +118,9 @@ const Setting MapPng{ "map_png", "Map textures", { { "off", "Blender (DDS)" }, {
 const Setting MapTextures{ "map_textures", "Map texture size", { { "full", "Full" }, { "2k", "2K" }, { "1k", "1K" }, { "none", "None (geometry only)" } },
                            "full", { Kind::Map } };
 
+const Setting MapTexturesEncoder{ "map_textures_encoder", "2K/1K texture copies", { { "best", "Best quality" }, { "fast", "Fast (a little less exact)" } },
+                                  "best", { Kind::Map } };
+
 const Setting MapCast{ "map_cast", "Map scene", { { "off", ".glb (Blender)" }, { "on", "+ Cast (Maya, Cast plugins)" } },
                        "off", { Kind::Map } };
 
@@ -197,7 +202,7 @@ const Setting CharacterHeads{ "char_heads", "Character heads",
 
 const std::vector<Setting>& CommonSettings()
 {
-    static const std::vector<Setting> All = { MapPng, MapTextures, MapCast, MapRadiant, MapSurfaces, MapProps, MapFit, GdtMaterials, SoundAliases, ModToolsOutput, Bo3Usermap, Bo3UsermapDebug, MapCollision, MapNavmesh, MapContent, ScriptDecompile, SplitMaps, ModelImagesFolder, VideoMp4 };
+    static const std::vector<Setting> All = { MapPng, MapTextures, MapTexturesEncoder, MapCast, MapRadiant, MapSurfaces, MapProps, MapFit, GdtMaterials, SoundAliases, ModToolsOutput, Bo3Usermap, Bo3UsermapDebug, MapCollision, MapNavmesh, MapContent, ScriptDecompile, SplitMaps, ModelImagesFolder, VideoMp4 };
     return All;
 }
 
@@ -715,6 +720,7 @@ std::string Report(const Totals& T)
     if (const size_t Zones = PackedZones::NotDownloaded())
         Os << "zones_not_downloaded=" << Zones << "\nwarning " << Zones << (Zones == 1 ? " zone is" : " zones are")
            << " only on the game's CDN and need a download: --cdn-images (or the setting cdn_images=on) downloads them\n";
+    if (const std::string Packages = CoDPackageCache::LastOpened(); !Packages.empty()) Os << "packages=" << Packages << "\n";
     Os << "failures=" << T.Failures.size() << "\n";
     for (const auto& F : T.Failures) Os << "failure " << F << "\n";
     if (!T.Absent.empty()) Os << "absent_from_install=" << T.Absent.size() << "\n";
@@ -1059,6 +1065,10 @@ namespace
         Parked.clear();
         for (const auto& [A, Not] : Pending) T.Unresolved.push_back(Describe(A, "cancelled"));
         if (!T.Unresolved.empty()) Mon.Log(std::to_string(T.Unresolved.size()) + " dependencies unresolved (see the report)");
+        if (const auto It = T.Counters.find("deps_refused_memory"); It != T.Counters.end())
+            T.Warnings.push_back("the export is incomplete: not enough free memory to open a zone its dependencies are in (" +
+                                 std::to_string(It->second) + " times, " + std::to_string(T.Unresolved.size()) +
+                                 " dependencies missing); close other programs and export again");
         for (const auto& [K, V] : Deps.Kinds)
             if (V.Written) T.Pulled[K] += V.Written;
         T.Failures.insert(T.Failures.end(), Deps.Failures.begin(), Deps.Failures.end());
@@ -1337,7 +1347,21 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         if (!Install.empty())
             Game.OodleFromInstall() ? Siren::AddSearchDir(fs::path(Install).wstring()) : Siren::NeverSearch(fs::path(Install).wstring());
     }
+    // the image cache (--image-cache): what besides an image's content key decides its file, so
+    // that an entry is never served to a run that would write other bytes: the game, its install's
+    // files (an update), this exe; the reader's tables added once a zone opened (ReaderKey below)
+    std::optional<ExportWriters::ImageCacheScope> ImageCache;
+    if (!ExportWriters::ImageCacheDir().empty())
+    {
+        const std::string Install = !Options.Install.empty() ? Options.Install : !Zones.empty() ? Game.InstallOfZone(Zones.front()) : std::string();
+        std::string Files = InstallFilesStamp(Game, Options, Install);
+        // no install listed: the exported zones' own files (a re-export of the same zones alone)
+        if (Files.empty()) Files = "zones " + ZoneFilesStamp(std::string(), Zones);
+        ImageCache.emplace(std::string(Game.Id()) + "\n" + ExportNaming::Lower(Install.empty() ? std::string() : fs::absolute(Install).string()) +
+                           "\n" + Files + "\nexe " + ExportWriters::ExeStamp());
+    }
     const auto SoundsBefore = ExportWriters::SoundCounters();   // the sound writer's, this run's share added at the end
+    const size_t FaultsBefore = CoDPackageCache::Faults();
     ExportWriters::ForgetDirs();   // a folder deleted since the last run is made again
     ExportWriters::MakeDirs(C.OutRoot);
     RunMonitor Mon(RunLogPath(C), [&](const std::string& Stalled) {
@@ -1592,7 +1616,11 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         double FirstS = 0;
         const bool Hold = I == 0 && C.Held != nullptr;
         std::unique_ptr<IDiskZone> Zone;
-        if (Hold && C.Held->Zone && C.Held->Path == Path)
+        // the camos come from the install's book of them (IwCamoBook, Treyarch::CamoBook), not from the zone the
+        // model is in; without an install, from that zone, read whole
+        const auto Asked = !C.Camo.empty() && C.Camo != "none" && Options.Install.empty() ? nullptr : C.Only;
+        if (Hold && C.Held->Zone && C.Held->Path == Path &&
+            (!C.Held->Only || (Asked && std::includes(C.Held->Only->begin(), C.Held->Only->end(), Asked->begin(), Asked->end()))))
         {
             Zone = std::move(C.Held->Zone);
             Zone->Resume();
@@ -1600,8 +1628,7 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         else
         {
             if (Hold) C.Held->Zone.reset();
-            // (a camo is in no resume index: the zone whole)
-            Zone = OpenZone(Game, Path, Options, Hold || (!C.Camo.empty() && C.Camo != "none") ? nullptr : C.Only, Error, FirstS);
+            Zone = OpenZone(Game, Path, Options, Asked, Error, FirstS);
         }
         if (FirstS > 0)
         {
@@ -1625,6 +1652,7 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
             if (Stopped++ == 0) FirstStop = P.ZoneName + " (" + Why + ")";
         }
         if (ReaderKey.empty()) ReaderKey = Zone->IndexKey();
+        if (ImageCache) ExportWriters::ImageCacheScope::More("reader " + ReaderKey);
         for (Kind K : AllKinds())
         {
             if (!C.Kinds.count(K) || !Declared.count(K) || Cancelled()) continue;
@@ -1659,7 +1687,11 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         const auto Closing = std::chrono::steady_clock::now();
         // a partial open's needs may be its own assets it did not walk: it may be asked them
         const bool AskAgain = Zone->OpenedPartially();
-        if (Hold && Zone->Park()) C.Held->Path = Path, C.Held->Zone = std::move(Zone);
+        if (Hold && Zone->Park())
+        {
+            C.Held->Path = Path, C.Held->Only = AskAgain ? C.Only : nullptr;
+            C.Held->Zone = std::move(Zone);
+        }
         Zone.reset();        // one zone open at a time
         Mon.AddTime("close", Seconds(Closing));
         for (const auto& A : L.Settle())
@@ -1761,6 +1793,15 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         const auto Start = std::chrono::steady_clock::now();
         ModelImages::LinkForRun(Run, T);
         Mon.AddTime("model_images", Seconds(Start));
+    }
+    // the game's packages that did not read: their images, meshes and sounds are missing or smaller
+    std::vector<std::string> FaultExamples;
+    if (const size_t Faults = CoDPackageCache::Faults(&FaultExamples) - FaultsBefore; Faults != 0)
+    {
+        T.Counters["package_faults"] = Faults;
+        std::string First;
+        for (const auto& E : FaultExamples) First += (First.empty() ? "" : "; ") + E;
+        T.Warnings.push_back("the export is incomplete: " + std::to_string(Faults) + " reads of the game's packages failed: " + First);
     }
     for (const auto& [Name, N] : ExportWriters::SoundCounters())
     {

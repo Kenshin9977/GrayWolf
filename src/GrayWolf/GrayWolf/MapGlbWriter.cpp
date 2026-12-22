@@ -80,6 +80,7 @@ namespace
                             S.MoreWeights.insert(S.MoreWeights.end(), Sf.MoreWeights.begin() + I * 4, Sf.MoreWeights.begin() + I * 4 + 4);
                         if (Sf.Light.size() == Nv * 3) S.Light.insert(S.Light.end(), Sf.Light.begin() + I * 3, Sf.Light.begin() + I * 3 + 3);
                         if (Sf.Exposure.size() == Nv) S.Exposure.push_back(Sf.Exposure[I]);
+                        if (Sf.Probes.size() == Nv) S.Probes.push_back(Sf.Probes[I]);
                     }
                     S.Indices.push_back(Local[I]);
                 }
@@ -106,6 +107,13 @@ namespace
             {
                 nlohmann::json J = { { "index", L.Index }, { "source", L.Source }, { "width", L.Width }, { "height", L.Height } };
                 for (const auto& [Page, File] : L.Files) J[Page] = RelativeTo(File, Dir);
+                if (L.Unit && L.Files.count("direction"))
+                {
+                    J["direction_space"] = "tangent_unit";
+                    if (L.AmbientFacing) J["ambient_by"] = "normal_z";
+                    if (L.Squared) J["light_space"] = "squared";
+                    if (L.Files.count("sun_visibility")) J["sun_light"] = { L.BasisSun[0], L.BasisSun[1], L.BasisSun[2] };
+                }
                 if ((L.TangentSlope || L.Octahedral) && L.Files.count("direction")) J["direction_space"] = L.Octahedral ? "tangent_octahedral" : "tangent_slope";
                 if (L.Files.count("basis_r"))
                 {
@@ -140,20 +148,32 @@ namespace
                 Extras["lightmaps"]["diffuse"] = "tangent_octahedral (n the tangent-space normal, d = direction.rg * 2 - 1, "
                                                  "l = normalize(x = (d.x + d.y) / 2, y = (d.x - d.y) / 2, max(0.0341, 1 - |x| - |y|))): "
                                                  "ambient * (1 + n.z) / 2 + highlight * saturate(dot(n, l))";
+            if (std::any_of(Scene.Lightmaps.begin(), Scene.Lightmaps.end(), [](const Lightmap& L) { return L.Unit; }))
+                Extras["lightmaps"]["diffuse"] = "tangent_unit (n the tangent-space normal, l = (d.x, d.y, sqrt(1 - d.x^2 - d.y^2)), d = direction.rg * 2 - 1): "
+                                                 "s = ambient (times n.z where ambient_by is normal_z) + highlight * saturate(dot(n, l)), squared where "
+                                                 "light_space is squared; + sun_visibility * sun_light * saturate(dot(toward the sun, normal)), not over a "
+                                                 "primitive whose extras hold primary_light false; + primary";
             if (const Sky& S = Scene.Sky; S.HasLight)
                 Extras["lightmaps"]["sun"] = {
                     { "light", { S.SunColor[0] * S.SunLight, S.SunColor[1] * S.SunLight, S.SunColor[2] * S.SunLight } },
                     { "toward", { S.Sun[0], S.Sun[1], S.Sun[2] } },
-                    { "exposure", S.Exposure },
+                    { "exposure", S.ExposureUnread ? nlohmann::json() : nlohmann::json(S.Exposure) },
                     { "formula", S.SunLive ? "diffuse += light * saturate(dot(toward, normal)) where the sun reaches (its shadow is drawn live)" : Scene.Lightmaps.front().Files.count("basis_r") ? "a lamp's, for what no lightmap covers; the lightmaps' own: their diffuse"
                                  : "diffuse += the direction page's alpha * light * saturate(dot(toward, normal)); shown: colour * 2^-exposure" } };
             if (Scene.Sky.HasLight && Scene.Sky.SunLive) Extras["lightmaps"]["sun"]["live"] = true;
+            if (Scene.LampsLive) Extras["lightmaps"]["lamps"] = "live";   // the pages hold their bounce only
             if (std::any_of(Scene.Lightmaps.begin(), Scene.Lightmaps.end(), [](const Lightmap& L) { return L.Files.count("primary") != 0; }))
                 Extras["lightmaps"]["pages"]["primary"] = "HDR colour, linear: the light the game's primary lights add at run time, "
                                                          "added to diffuse; not over a primitive whose extras hold primary_light false";
             for (nlohmann::json& J : Extras["lightmaps"]["maps"])   // (World at War's: its lamps alone, the sun's beside)
                 if (J.is_object() && J.contains("primary") && J.value("light_space", "") == "display")
                     Extras["lightmaps"]["pages"]["primary"] = "HDR colour, display values: the light the game's lamps add at run time, added to diffuse";
+        }
+        if (const ReflectionAtlas& A = Scene.Reflections; !A.File.empty())
+        {
+            Extras["reflections"] = { { "file", RelativeTo(A.File, Dir) }, { "count", A.Count() }, { "formula", A.Formula },
+                                      { "attribute", "_REFLECTION_PROBE" }, { "instance_extra", "baked_extra[1]" } };
+            if (!A.Harmonics.empty()) Extras["reflections"]["harmonics"] = A.Harmonics;
         }
         if (!Scene.Probes.empty())
         {
@@ -162,7 +182,38 @@ namespace
                 Probes.push_back({ { "origin", { P.Origin[0], P.Origin[1], P.Origin[2] } }, { "image", P.Image }, { "file", FileOf(P.Image) } });
             Extras["reflection_probes"] = Probes;
         }
-        if (Scene.Fog.Set && Scene.Fog.Display)
+        if (Scene.Fog.Set && Scene.Fog.Atmosphere)
+        {
+            const Fog& F = Scene.Fog;
+            const auto Three = [](const float (&V)[3]) { return std::vector<float>(V, V + 3); };
+            Extras["fog"] = { { "model", "atmosphere" }, { "start", F.Start }, { "distance_scale", F.DistanceScale }, { "max_opacity", F.Opacity },
+                              { "half_height", F.HalfHeight }, { "base_height", F.BaseHeight }, { "sky_distance", F.SkyDistance },
+                              { "sky_fade", { F.SkyFade[0], F.SkyFade[1] } }, { "extinction", Three(F.Extinction) }, { "in_scatter", Three(F.InScatter) },
+                              { "air", Three(F.Air) }, { "haze", Three(F.Haze) }, { "haze_g", F.HazeSpread }, { "sun_dir", Three(F.SunDir) },
+                              { "units", "game units, the scene's own (before the root's scale); colours linear, in the lights' unit" },
+                              { "transmission", "per channel sat(1 - max_opacity + max_opacity e^(-T extinction)), T = (d distance_scale - start) h, h = "
+                                                "2^(-max(0, eye - base_height) / half_height) (1 - 2^(-rise / half_height)) / (ln 2 rise / half_height), rise the "
+                                                "ray's; the sky: d = sky_distance alone, its transmission t + (1 - t) sat(sin(elevation) sky_fade[0] + sky_fade[1])" },
+                              { "added", "(1 - transmission) in_scatter (3 / (16 pi) (1 + cos^2) air + (1 - g^2) / (4 pi (1 + g cos)^2) haze), cos the view . sun_dir" } };
+            if (F.MaxDistance > 0) Extras["fog"]["max_distance"] = F.MaxDistance;   // d distance_scale - start at most
+            if (F.SkyFadeByAngle) Extras["fog"]["sky_fade_over"] = "elevation";       // radians, in place of its sine
+        }
+        else if (Scene.Fog.Set && Scene.Fog.Ray)
+        {
+            const Fog& F = Scene.Fog;
+            auto& J = Extras["fog"] = { { "model", "ray" }, { "start", F.Start }, { "half_distance", F.HalfDistance }, { "max_opacity", F.Opacity },
+                                        { "linear", std::vector<float>(F.LinearColor, F.LinearColor + 3) },
+                                        { "units", "game units, the scene's own (before the root's scale); colours linear, in the lights' unit" },
+                                        { "opacity", "min(max_opacity, 1 - 2^-(max(0, distance - start) / half_distance)), the sun's half_distance and "
+                                                     "colour by sat((view . dir - cos[1]) / (cos[0] - cos[1])); the sky's: intensity * sat((angle from straight "
+                                                     "up - min_angle) / (max_angle - min_angle)), that angle (1 - sin(elevation)) * 90" } };
+            if (F.SunCos[0] != F.SunCos[1])
+                J["sun"] = { { "linear", std::vector<float>(F.SunColor, F.SunColor + 3) }, { "dir", std::vector<float>(F.SunDir, F.SunDir + 3) },
+                             { "cos", { F.SunCos[0], F.SunCos[1] } }, { "half_distance", F.SunHalf } };
+            if (F.SkyIntensity > 0)
+                J["sky"] = { { "intensity", F.SkyIntensity }, { "min_angle", F.SkyMin }, { "max_angle", F.SkyMax } };
+        }
+        else if (Scene.Fog.Set && Scene.Fog.Display)
         {
             const Fog& F = Scene.Fog;
             auto& J = Extras["fog"] = { { "space", "display" }, { "color", { F.Color[0], F.Color[1], F.Color[2] } },
@@ -195,8 +246,10 @@ namespace
                                                          "(1 - min(1, 2^(start / half_distance - ln 2 * distance / half_distance * mean density))), "
                                                          "colour = lerp(color, sun_color, sat((view . sun_dir - sun_cos[1]) / (sun_cos[0] - sun_cos[1]))), "
                                                          "equal sun_cos: color; the sky is fogged too, at an infinite distance, without max_opacity" } };
+            if (F.Linear && F.LightUnit) Extras["fog"]["linear"]["unit"] = "light";   // the lamps' and the sun's (light_units)
+            if (F.Linear && F.SkyOpacity >= 0) Extras["fog"]["linear"]["sky"] = { { "half_height", F.SkyHalfHeight }, { "max_opacity", F.SkyOpacity } };
         }
-        if (!Scene.Vision.Dvars.empty())
+        if (!Scene.Vision.Dvars.empty() || Scene.Vision.HasExposure || Scene.Vision.Film.Set)
         {
             Extras["vision"] = { { "name", Scene.Vision.Name }, { "dvars", Scene.Vision.Dvars } };
             if (Scene.Vision.HasExposure) Extras["vision"]["exposure"] = Scene.Vision.Exposure;
@@ -212,6 +265,27 @@ namespace
                                   { "luma", std::vector<float>(P.Luma, P.Luma + 3) },
                                   { "formula", "on display y (the scene's linear light ^ (1 / 2.2)): l = luma.y, "
                                                "out = sat(contrast * lerp(y, l, desaturation) * lerp(dark, light, l) + bias)" } };
+                if (P.Meter)
+                    J["metering"] = { { "auto", P.Auto }, { "lock", P.Lock }, { "auto_adjust", P.AutoAdjust }, { "exposure", P.Exposure },
+                                      { "exposure_adjust", P.ExposureAdjust }, { "max_exposure", P.MaxExposure }, { "unit", P.Unit },
+                                      { "ev", std::vector<float>(P.Ev, P.Ev + 3) }, { "adjust", std::vector<float>(P.Adjust, P.Adjust + 3) },
+                                      { "min_adjust", P.MinAdjust }, { "max_adjust", P.MaxAdjust },
+                                      { "formula", "the frame's mean log light L (cd/m^2: light / unit, 0: x 1000), an EV 2^(EV - 2.84): x = sat(log(L / dark) / "
+                                                   "log(light / dark)), k = (0.18 2^adjust)^(1 / 2.2), key = lerp(k dark, k light, x^p)^2.2 through k mid at "
+                                                   "mid, within 0.18 2^min_adjust and max_adjust; shown: light * key / 0.18 / mean * 2^exposure_adjust" } };
+                if (P.Iris)
+                    J["metering"] = { { "target", P.IrisTarget }, { "least", P.IrisLeast }, { "most", P.IrisMost },
+                                      { "formula", "shown: light * clamp(target / the frame's mean log light, least, most), then the tone curve, then sRGB" } };
+                if (P.Segments)
+                    J["tone"] = { { "crossover", P.Crossover }, { "low", std::vector<float>(P.Low, P.Low + 4) }, { "high", std::vector<float>(P.High, P.High + 4) },
+                                  { "formula", "y = sat((a x + b) / (c x + d)) of the exposed light x, low under the crossover, high from it; then sRGB" } };
+                if (P.Srgb) J["srgb"] = true;
+                if (P.Tints && !P.NoFilm)
+                    J["film"] = { { "contrast", P.Contrast }, { "desaturation", P.Desaturation }, { "desaturation_dark", P.DesaturationDark }, { "bias", P.Bias },
+                                  { "dark", std::vector<float>(P.Dark, P.Dark + 3) }, { "mid", std::vector<float>(P.Mid, P.Mid + 3) },
+                                  { "light", std::vector<float>(P.Light, P.Light + 3) }, { "luma", std::vector<float>(P.Luma, P.Luma + 3) },
+                                  { "formula", "on display y: l = luma.y, out = sat(lerp(y, l, lerp(desaturation_dark, desaturation, l)) * contrast * "
+                                               "(dark + 2 (mid - dark) l + (light + dark - 2 mid) l^2) + bias)" } };
                 nlohmann::json Rows = nlohmann::json::array();
                 for (const auto& Z : P.Rows)
                 {
@@ -219,7 +293,7 @@ namespace
                     for (const auto& K : Z) R.push_back(std::vector<float>(K, K + 4));
                     Rows.push_back(R);
                 }
-                if (!P.Ramp)
+                if (!P.Ramp && !P.Tints && !P.NoFilm)
                     J["film"] = { { "rows", Rows }, { "bleach", std::vector<float>(P.Bleach, P.Bleach + 3) },
                               { "zones", std::vector<float>(P.Zones, P.Zones + 4) }, { "luma", std::vector<float>(P.Luma, P.Luma + 3) },
                               { "formula", "on display y: l = luma.y, c = lerp(y, 1 - l, bleach[z]), zone z = sat(rows[z][k].(c, 1)), "
@@ -233,11 +307,18 @@ namespace
                                                 "a fraction of the frame's height" } };
             }
         }
+        if (Scene.Sea.Set)
+            Extras["sea"] = { { "scatter", std::vector<float>(Scene.Sea.Scatter, Scene.Sea.Scatter + 3) }, { "absorb", std::vector<float>(Scene.Sea.Absorb, Scene.Sea.Absorb + 3) },
+                              { "level", Scene.Sea.Level }, { "units", "per game unit of water; level: its height, game units" } };
         if (!Scene.ViewTransform.empty()) Extras["view_transform"] = Scene.ViewTransform;
         if (Scene.LampUnit > 0.0f)
             Extras["light_units"] = { { "sun", Scene.Sky.SunBrightness },
                                       { "formula", "KHR_lights_punctual intensities are the game's: a lamp lights a surface by intensity / metres^2, the "
                                                    "sun by its own intensity, both as the game's shaders add them (sun: the map's, 0 unknown)" } };
+        if (Scene.LampUnit > 0.0f && Scene.SkyUnit >= 0.0f)
+            Extras["light_units"]["sky"] = Scene.SkyUnit;
+        if (Scene.LampUnit > 0.0f && Scene.FixedExposure)
+            Extras["light_units"]["exposure"] = Scene.LightExposure;
         return Extras.empty() ? std::string() : Extras.dump();
     }
 
@@ -404,6 +485,7 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
                              S.Light.empty() ? nullptr : &S.Light, S.Exposure.empty() ? nullptr : &S.Exposure });
             if (!P.Weights.empty() && S.MoreWeights.size() == S.Vertices.size() * 4) Refs.back().layerWeights1 = &S.MoreWeights;
             Refs.back().primaryLight = !Lit || Primary;
+            if (!Scene.Reflections.File.empty() && S.Probes.size() == S.Vertices.size()) Refs.back().probes = &S.Probes;
         }
         return W.AddMesh(MeshName, Refs);
     };
@@ -437,7 +519,13 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
             std::vector<Part> Parts;
             for (const Surface& Sf : It->second.Surfaces) Parts.push_back(Convert(Sf));
             std::vector<GltfSceneWriter::Part> Refs;
-            for (const Part& P : Parts) Refs.push_back({ &P.V, &P.I, P.Material, nullptr, 0, P.Weights.empty() ? nullptr : &P.Weights });
+            for (size_t K = 0; K < Parts.size(); K++)
+            {
+                const Part& P = Parts[K];
+                const Surface& S = It->second.Surfaces[K];
+                const bool More = S.UvSets > 1 && S.MoreUvs.size() == S.Vertices.size() * (S.UvSets - 1) * 2;
+                Refs.push_back({ &P.V, &P.I, P.Material, More ? &S.MoreUvs : nullptr, More ? S.UvSets - 1 : 0, P.Weights.empty() ? nullptr : &P.Weights });
+            }
             Idx = W.AddMesh(It->second.Name, Refs);
             if (Idx >= 0)
             {
@@ -485,6 +573,12 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
             const int Node = W.AddNode(In.Name, Mesh, Matrix, Kind("model"), Parent);
             // map_lighting: its ambient cube (+X, -X, +Y, -Y, +Z, -Z, game axes, linear RGB)
             if (!In.LightCube.empty()) W.SetNodeFloats(Node, "baked_light_cube", In.LightCube);
+            if (std::vector<float> Extra = In.Extra; !Extra.empty() || (In.Probe >= 0 && !Scene.Reflections.File.empty()))
+            {
+                Extra.resize(3);
+                Extra[1] = (float)(std::max)(In.Probe, 0);
+                W.SetNodeFloats(Node, "baked_extra", Extra);
+            }
             // and the probes' exposure there, where it was taken (game space)
             if (!In.LightExposure.empty()) W.SetNodeFloats(Node, "baked_light_exposure", In.LightExposure);
             Stats.InstanceNodes++;
@@ -589,6 +683,40 @@ bool WriteGlb(const MapScene& Scene, const std::string& GlbPath, const Materials
     return true;
 }
 
+namespace
+{
+    // Where the value of Key, a member of the JSON object Text, starts and ends (an array or an
+    // object); false without one. Text is a document the writer wrote: well formed
+    bool MemberSpan(std::string_view Text, std::string_view Key, size_t& First, size_t& End)
+    {
+        int Depth = 0;
+        bool Inside = false;
+        for (size_t I = 0; I < Text.size(); I++)
+        {
+            const char Ch = Text[I];
+            if (Ch == '"')
+            {
+                const size_t From = I + 1;
+                for (I = From; I < Text.size() && Text[I] != '"'; I++)
+                    if (Text[I] == '\\') I++;
+                if (Depth == 1 && !Inside && I + 2 < Text.size() && Text[I + 1] == ':' && Text.substr(From, I - From) == Key &&
+                    (Text[I + 2] == '[' || Text[I + 2] == '{'))
+                {
+                    Inside = true;
+                    First = I + 2;
+                }
+            }
+            else if (Ch == '[' || Ch == '{') Depth++;
+            else if ((Ch == ']' || Ch == '}') && --Depth == 1 && Inside)
+            {
+                End = I + 1;
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
 size_t ResolveAlpha(const std::string& GlbPath, const std::vector<WriteStats::LaterAlpha>& Later)
 {
     // each colour map once, on a few threads
@@ -618,19 +746,27 @@ size_t ResolveAlpha(const std::string& GlbPath, const std::vector<WriteStats::La
     uint32_t JsonLen = 0;
     std::memcpy(&JsonLen, Bytes.data() + 12, 4);
     if (20 + (size_t)JsonLen > Bytes.size()) return 0;
-    nlohmann::json Doc = nlohmann::json::parse(Bytes.begin() + 20, Bytes.begin() + 20 + JsonLen, nullptr, false);
-    if (Doc.is_discarded() || !Doc.contains("materials")) return 0;
+    // the materials alone are read again and put back: a large map's whole document (41 MB, its nodes
+    // and accessors) took 11 s to parse and write for one material changed
+    std::string_view Json(Bytes.data() + 20, JsonLen);
+    while (!Json.empty() && Json.back() == ' ') Json.remove_suffix(1);
+    size_t First = 0, End = 0;
+    if (!MemberSpan(Json, "materials", First, End)) return 0;
+    nlohmann::json List = nlohmann::json::parse(Json.begin() + (ptrdiff_t)First, Json.begin() + (ptrdiff_t)End, nullptr, false);
+    if (List.is_discarded()) return 0;
     size_t Changed = 0;
-    for (auto& M : Doc["materials"])
+    for (auto& M : List)
         if (const auto It = Masked.find(M.value("name", std::string())); It != Masked.end())
         {
             M["alphaMode"] = "MASK";
             M["alphaCutoff"] = It->second;
             Changed++;
         }
-    std::string Text = Doc.dump();
+    std::string Text(Json.substr(0, First));
+    Text += List.dump();
+    Text += Json.substr(End);
     while (Text.size() % 4) Text += ' ';
-    const std::string Rest = Bytes.substr(20 + JsonLen);
+    const std::string_view Rest = std::string_view(Bytes).substr(20 + (size_t)JsonLen);
     uint32_t Header[5] = { 0x46546C67, 2, (uint32_t)(20 + Text.size() + Rest.size()), (uint32_t)Text.size(), 0x4E4F534A };
     std::ofstream Out(GlbPath, std::ios::binary | std::ios::trunc);
     Out.write(reinterpret_cast<const char*>(Header), sizeof(Header));

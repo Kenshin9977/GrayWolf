@@ -147,6 +147,8 @@ namespace
         VirtualGameSession::Handlers Handlers() override { return { SlotString, DiskImage }; }
         bool DerefAssetPointers() const override { return true; }
         void Fixups() override;
+        // surfaces drawn into shadow maps only (shadowcaster, caulk_shadow) are left out of a map
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
         // with the streamed images
         void DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const override
         {
@@ -201,6 +203,9 @@ namespace
                 std::erase_if(Out, [](const auto& I) { return I.second.starts_with('$'); });
                 return true;
             });
+            const CoDAssets::Scoped Whole(IwMaterial::Elsewhere, [this](const std::string& Name, IwMaterial::Details& Out) {
+                return MaterialsElsewhere != nullptr && MaterialsElsewhere->Whole(Name, Out);
+            });
             Work();
         }
     };
@@ -214,7 +219,7 @@ namespace
         IWMaterialBooks::Layout L;
         L.Profile = "iw6";
         L.ImageCount = 0x1c4, L.Images = 0x1d8, L.SlotSize = 0x10, L.SlotImage = 8, L.ImageName = ImageNameAt;
-        L.WithSlotsOnly = true;
+        L.WithSlotsOnly = true, L.Whole = &IwMaterial::Ghosts;
         const auto Headers = MaterialHeaders();
         IWZone::BookMaterialsElsewhere(
             Headers.size(), [&](const DiskGame::ZoneIndex& Index, size_t K) { return Index.DefinedIn({ DiskGame::Kind::Material, Headers[K] }); },
@@ -288,8 +293,14 @@ namespace
         M.SModelCount = 0x8a0, M.Surfaces = 0x968, M.SModels = 0x978, M.SModelSize = 0xb0;
         M.SortedSurfaces = 0x968 - 0x10;
         M.SurfaceTris = 14, M.SurfaceBaseIndex = 16;
+        M.Baked.Count = 0x88 + 0x38, M.Baked.Pages = 0x88 + 0x40, M.Baked.EnvCount = 0x18, M.Baked.Envs = 0x20;   // Games/IW/IwBaked.h
+        M.Baked.AmbientFacing = true, M.Baked.LightExponent = 2;
+        // Games/IW/IwLightGrid.h; its static models keep no light of their own
+        M.LightGrid.Grid = 0x138, M.LightGrid.Older = true;
+        M.LightGrid.Limits = 0x64, M.LightGrid.Entries = 0x70, M.LightGrid.Addresses = 0x78, M.LightGrid.StreamSize = 0x80, M.LightGrid.Stream = 0x88;
+        M.LightGrid.Tree = 0x5d0;
         M.Clip = "col_map_sp", M.DynSize = 0x78, M.DynDestroyed = 56;
-        M.Lights.Size = 0x78, M.Lights.Color = 4, M.Lights.Dir = 16, M.Lights.Origin = 40, M.Lights.Radius = 52, M.Lights.CosHalfFov = 56, M.Lights.Shadow = 1;
+        M.Lights.Size = 0x78, M.Lights.Color = 4, M.Lights.Dir = 16, M.Lights.Origin = 40, M.Lights.Radius = 52, M.Lights.CosHalfFov = 56, M.Lights.Shadow = 1, M.Lights.Def = 0x70;
         M.ImageNameAt = ImageNameAt;
         M.EntityKeys = IW6Keys::EntityKeys;
         // clipMap_t's brushes (the iw6 tables' col_map_sp, MW3's 64-bit shapes): a ClipInfo at 0x10
@@ -316,7 +327,9 @@ namespace
 
     bool GhostsZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
     {
-        return ReadLevel(Scene, Models, Level(), GameGhosts::ReadXMaterial);
+        MapLayout M = Level();
+        M.Look = [this](Maps::MapScene& S) { return ReadIrisLook(S); };
+        return ReadLevel(Scene, Models, M, GameGhosts::ReadXMaterial);
     }
 
     class GhostsGame final : public DiskGame::IDiskGame

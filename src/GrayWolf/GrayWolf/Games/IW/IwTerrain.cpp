@@ -10,6 +10,7 @@
 
 #include "CoDAssets.h"
 #include "MapLive.h"
+#include "DirectXTex.h"
 
 #include <stb_image_write.h>
 
@@ -344,15 +345,98 @@ namespace
     // texel, (cells + 4)^2 as the heightmap's tiles). Each layer used gets a mask (255 where it is)
     // written as a PNG beside the map, its colour the layer material's (slot 71: the terrain
     // materials' BC1 sRGB colour, 72 BC7, 74/75 BC4 not read; 82 a common material's colour).
-    // an 8-bit grey PNG in memory (stb_image_write, compiled in Core's GLTFExport.cpp)
-    bool GrayPng(ByteView Pixels, uint32_t W, uint32_t H, std::vector<uint8_t>& Out)
+    // an 8-bit PNG in memory (stb_image_write, compiled in Core's GLTFExport.cpp)
+    bool PngOf(ByteView Pixels, uint32_t W, uint32_t H, int Channels, std::vector<uint8_t>& Out)
     {
         Out.clear();
         const auto Append = [](void* Context, void* Data, int Size) {
             auto* V = static_cast<std::vector<uint8_t>*>(Context);
             V->insert(V->end(), static_cast<uint8_t*>(Data), static_cast<uint8_t*>(Data) + Size);
         };
-        return stbi_write_png_to_func(Append, &Out, (int)W, (int)H, 1, Pixels.data(), (int)W) != 0 && !Out.empty();
+        return stbi_write_png_to_func(Append, &Out, (int)W, (int)H, Channels, Pixels.data(), (int)W * Channels) != 0 && !Out.empty();
+    }
+    bool GrayPng(ByteView Pixels, uint32_t W, uint32_t H, std::vector<uint8_t>& Out) { return PngOf(Pixels, W, H, 1, Out); }
+    bool Rgba8Png(ByteView Pixels, uint32_t W, uint32_t H, std::vector<uint8_t>& Out) { return PngOf(Pixels, W, H, 4, Out); }
+
+
+    // The virtual texture (Modern Warfare III's stterrain): a record of {pages, image, page count}, the pages a
+    // quadtree's (level L 2^L x 2^L, row-major, rows along y, all levels in one list), 5 images each of 256 x 256 texels: 0 the
+    // colour (BC1), 1 the normal, 3 the colour again with the reflectance in its alpha (BC7), 4 the normal (x y z) with
+    // the gloss in its alpha. A page repeats 4 texels of its neighbours on each side; the terrain covers the first 0.9 x
+    // 256 texels of each finest node, so 230.4 of the root's 248 (mp_jup_fort: 231 there, 461 at level 1).
+    // Put together at a level of PageTexels at most, as the material's colour (semantic 0) and "nog" (4)
+    constexpr uint32_t PageSize = 256, PageBorder = 4, PageInner = PageSize - 2 * PageBorder;
+    void AddPages(Maps::MapScene& Scene, const IwTerrain::Source& Src, uint64_t St, const IwTerrain::Layout& L, Maps::Material& Mat,
+                  std::map<std::string, size_t>& Counters)
+    {
+        const uint64_t Record = Get<uint64_t>(Src, St + (uint64_t)L.Pages);
+        if (Get<uint32_t>(Src, St + (uint64_t)L.PageCount) == 0 || Src.Locate(Record, 0x18) == nullptr) return;
+        const uint64_t Pages = Get<uint64_t>(Src, Record);
+        const uint32_t Count = Get<uint32_t>(Src, Record + 0x10);
+        constexpr uint64_t PageRecord = 0x28;
+        if (Count == 0 || Src.Locate(Pages, Count * PageRecord) == nullptr) return;
+        // the root's texels the terrain covers: those before the first column all black
+        float Root = 230.4f;
+        {
+            uint32_t W = 0, H = 0, Edge = PageBorder;
+            std::vector<uint8_t> Px;
+            if (Src.Pixels(Get<uint64_t>(Src, Pages), W, H, Px) && W == PageSize && H == PageSize)
+                for (uint32_t C = PageBorder; C < W; C++)
+                    for (uint32_t R = PageBorder; R < H; R++)
+                        if (Px[((size_t)R * W + C) * 4] > 8 || Px[((size_t)R * W + C) * 4 + 1] > 8) Edge = C + 1;
+            Counters["terrain_root_texels"] = Edge - PageBorder;
+            if (Edge > PageBorder && std::abs((float)(Edge - PageBorder) - Root) > 1.5f) Root = std::min((float)(Edge - PageBorder), (float)PageInner);
+        }
+        // image Which of level Lv's pages, the terrain's part alone, N texels a side
+        const auto Put = [&](uint32_t Lv, int Which, uint32_t& N, std::vector<uint8_t>& Out) {
+            const uint32_t Side = 1u << Lv, First = ((1u << (2 * Lv)) - 1) / 3;
+            if (First + Side * Side > Count) return false;
+            N = (uint32_t)std::lround(Root * (float)Side);
+            Out.assign((size_t)N * N * 4, 0);
+            size_t Read = 0;
+            for (uint32_t Row = 0; Row < Side; Row++)
+                for (uint32_t Col = 0; Col < Side; Col++)
+                {
+                    uint32_t W = 0, H = 0;
+                    std::vector<uint8_t> Px;
+                    if (Row * PageInner >= N || Col * PageInner >= N) continue;
+                    if (!Src.Pixels(Get<uint64_t>(Src, Pages + (First + Row * Side + Col) * PageRecord + (uint64_t)Which * 8), W, H, Px) || W != PageSize || H != PageSize)
+                    {
+                        Counters["terrain_pages_unread"]++;
+                        continue;
+                    }
+                    Read++;
+                    const uint32_t Wide = std::min(PageInner, N - Col * PageInner);
+                    for (uint32_t R = 0; R < PageInner && Row * PageInner + R < N; R++)
+                        std::memcpy(&Out[((size_t)(Row * PageInner + R) * N + Col * PageInner) * 4], &Px[((size_t)(R + PageBorder) * W + PageBorder) * 4], (size_t)Wide * 4);
+                }
+            Counters["terrain_pages"] += Read;
+            return Read != 0;
+        };
+        const auto Add = [&](const char* What, uint32_t Semantic, uint32_t N, const std::vector<uint8_t>& Px) {
+            std::vector<uint8_t> Png;
+            if (!Rgba8Png(Px, N, N, Png)) return;
+            const std::string Name = Mat.Name + What;
+            Scene.Images[Name].Png = std::move(Png);
+            Mat.Textures.push_back({ Semantic, Name });
+            if (Semantic == 0) Mat.ColorMap = Name;
+        };
+        constexpr uint32_t ColourLevel = 4, NogLevel = 3;
+        uint32_t N = 0;
+        std::vector<uint8_t> Px;
+        if (Put(ColourLevel, 3, N, Px) || Put(0, 3, N, Px)) Add("_color", 0, N, Px);
+        if (Put(NogLevel, 4, N, Px) || Put(0, 4, N, Px))
+        {
+            // as the other materials' maps: gloss r, the normal folded in an octahedron and turned 45 degrees g a, occlusion b
+            for (size_t I = 0; I + 3 < Px.size(); I += 4)
+            {
+                const float X = Px[I] / 127.5f - 1.0f, Y = Px[I + 1] / 127.5f - 1.0f, Z = std::max(Px[I + 2] / 127.5f - 1.0f, 0.0f);
+                const float S = std::max(std::abs(X) + std::abs(Y) + Z, 1e-3f);
+                Px[I] = Px[I + 3], Px[I + 2] = 255;
+                Px[I + 1] = Materials::NormalByte((X + Y) / S), Px[I + 3] = Materials::NormalByte((X - Y) / S);
+            }
+            Add("_nog", 4, N, Px);
+        }
     }
 
     void AddLayers(Maps::MapScene& Scene, const IwTerrain::Source& Src, uint64_t Geo, const IwTerrain::Layout& L, Maps::Material& Mat,
@@ -431,6 +515,30 @@ namespace
 
 namespace IwTerrain
 {
+    bool RgbaOf(const XImageDDS& Image, uint32_t& W, uint32_t& H, std::vector<uint8_t>& Rgba)
+    {
+        DirectX::TexMetadata Meta;
+        DirectX::ScratchImage Loaded, Plain;
+        if (Image.DataBuffer == nullptr || FAILED(DirectX::LoadFromDDSMemory(reinterpret_cast<const uint8_t*>(Image.DataBuffer), (size_t)Image.DataSize,
+                                                                             DirectX::DDS_FLAGS_NONE, &Meta, Loaded)))
+            return false;
+        const DirectX::Image* Top = Loaded.GetImage(0, 0, 0);
+        const DXGI_FORMAT To = DirectX::IsSRGB(Meta.format) ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+        if (Top == nullptr) return false;
+        if (Meta.format != To)
+        {
+            if (FAILED(DirectX::IsCompressed(Meta.format) ? DirectX::Decompress(*Top, To, Plain)
+                                                          : DirectX::Convert(*Top, To, DirectX::TEX_FILTER_DEFAULT, 0.0f, Plain)))
+                return false;
+            Top = Plain.GetImage(0, 0, 0);
+        }
+        if (Top == nullptr) return false;
+        W = (uint32_t)Top->width, H = (uint32_t)Top->height;
+        Rgba.resize((size_t)W * H * 4);
+        for (uint32_t R = 0; R < H; R++) std::memcpy(&Rgba[(size_t)R * W * 4], Top->pixels + R * Top->rowPitch, (size_t)W * 4);
+        return true;
+    }
+
     bool Read(Maps::MapScene& Scene, const Source& Src, uint64_t Vhm, uint64_t St, const Layout& L, const Options& O,
               std::map<std::string, size_t>& Counters)
     {
@@ -458,7 +566,7 @@ namespace IwTerrain
         // each with min = max: the ground the world geometry replaces)
         uint32_t Side = 0;
         std::vector<uint8_t> Drawn;
-        if (St != 0 && Src.Locate(St, (uint64_t)L.Colors + 8) != nullptr)
+        if (St != 0 && L.NodeCount != 0 && Src.Locate(St, (uint64_t)L.Colors + 8) != nullptr)
         {
             const uint32_t Nodes = Get<uint32_t>(Src, St + (uint64_t)L.NodeCount), Records = Get<uint32_t>(Src, St + (uint64_t)L.RecordCount);
             uint64_t Total = 0, Level = 1;
@@ -776,6 +884,7 @@ namespace IwTerrain
                     Mat.Textures.push_back({ 0, Name });
                     Scene.Images[Name];
                 }
+        if (L.Pages != 0 && St != 0 && Src.Pixels) AddPages(Scene, Src, St, L, Mat, Counters);
         if (Side != 0 && L.Geometry >= 0 && L.LayerSize > 0 && Src.Vtm != 0 && Src.LayerMaterial)
             AddLayers(Scene, Src, St + (uint64_t)L.Geometry, L, Mat, Counters);
         for (uint32_t K = 0; K < Sfs.size(); K++)

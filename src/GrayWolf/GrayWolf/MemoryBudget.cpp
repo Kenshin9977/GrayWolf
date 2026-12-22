@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 
 namespace MemoryBudget
 {
@@ -12,6 +13,9 @@ uint64_t Available()
     MEMORYSTATUSEX S{};
     S.dwLength = sizeof(S);
     if (!GlobalMemoryStatusEx(&S)) return 0;
+    // GRAYWOLF_FREE_MEMORY_MB: a short machine played by the tests (zones refused for lack of memory)
+    char Said[32]{};
+    if (GetEnvironmentVariableA("GRAYWOLF_FREE_MEMORY_MB", Said, sizeof(Said)) > 0) return std::strtoull(Said, nullptr, 10) << 20;
     return std::min<uint64_t>(S.ullAvailPhys, S.ullAvailPageFile);
 }
 

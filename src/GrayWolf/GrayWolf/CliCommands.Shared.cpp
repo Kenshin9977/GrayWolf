@@ -38,6 +38,11 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                  "(setting cdn_images: ask, on, off; without --cdn-images a run downloads nothing and the report says "
                  "how many objects it skipped; the game's own xpak_cache is read either way)")
         ->group("Shared options");
+    App.add_option("--image-cache", Options.ImageCache,
+                   "a folder of image files shared by exports of one game (a sweep over its maps): an image an earlier export "
+                   "wrote in the same format, from the same install and GrayWolf build, is hard-linked from there instead of "
+                   "being read and converted again, and each image written is kept there (setting image_cache; off by default)")
+        ->group("Shared options");
     App.add_flag("--keep-images", Options.KeepImages,
                  "keep the image files an earlier run wrote: neither decoded nor written again, nor pulled from other zones "
                  "(a re-export whose geometry alone changes)")
@@ -49,6 +54,10 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    "full|2k|1k|none: map textures larger than that copied at that size with mips (maps/textures/), "
                    "which the import script reads (full: none); none: geometry only, no image read or written "
                    "(untextured materials, no .materials.json)")
+        ->group("Shared options");
+    App.add_option("--map-textures-encoder", Options.MapTexturesEncoder,
+                   "best|fast: how --map-textures 2k|1k compresses a copy the game holds no mip for: best (the GPU for BC7), "
+                   "or fast (the same formats on the CPU, several times faster, a little less exact)")
         ->group("Shared options");
     App.add_option("--map-png", Options.MapPng,
                    "on|off: also write PNG copies of map colour maps (maps/textures/) for glTF tools other than "

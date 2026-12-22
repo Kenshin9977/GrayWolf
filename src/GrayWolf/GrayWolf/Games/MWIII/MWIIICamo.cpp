@@ -244,6 +244,10 @@ IwCamoBook::Maker Wears()
     M.Make = [](std::shared_ptr<const Json> Camo, std::string Display) -> std::shared_ptr<const Materials::ICamo> {
         return std::make_shared<Wear>(std::move(Camo), std::move(Display));
     };
+    M.Takes = [](const Materials::Source& Base) {
+        const int Of = (Base.TakesCamo & Masked) != 0 && Base.BySemantic(MaskSlot) != nullptr ? Base.TakesCamo & 7 * Layer : 0;
+        return Of != 0 ? std::to_string(Of) : std::string();
+    };
     return M;
 }
 }

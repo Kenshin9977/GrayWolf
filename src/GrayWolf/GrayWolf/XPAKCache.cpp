@@ -18,6 +18,7 @@
 #include "ExportNaming.h"
 
 #include <algorithm>
+#include <format>
 #include <fstream>
 #include <vector>
 
@@ -59,11 +60,13 @@ void XPAKCache::LoadPackageCache(const std::string& BasePath)
         }
     }
 
+    const size_t Before = Faults();
     FileSystem->EnumerateFiles("*.xpak", [this](const std::string& name, const size_t size)
     {
         this->LoadPackage(name);
     });
-    if (Casc) SaveKept(Kept, Key);
+    // a table that lacks a package is this run's alone: kept, every later run would lack it too
+    if (Casc && Faults() == Before) SaveKept(Kept, Key);
 
     this->SetLoadedState();
 }
@@ -93,6 +96,11 @@ bool XPAKCache::LoadPackage(const std::string& FilePath)
 		FileSystem = std::make_unique<WinFileSystem>(FileSystems::GetDirectoryName(FilePath));
 
     auto Reader = CoDFileHandle(FileSystem->OpenFile(FilePath, "r"), FileSystem.get());
+    if (!Reader.IsValid())
+    {
+        NoteFault(FilePath, "did not open, its table was not read", GetLastError());
+        return false;
+    }
 
     auto Header = Reader.Read<BO3XPakHeader>();
 
@@ -112,7 +120,8 @@ bool XPAKCache::LoadPackage(const std::string& FilePath)
         // The whole table in one read (an entry at a time was a file system read each, a million for BO4
         // through CASC). A short read leaves the rest zero.
         std::vector<BO3XPakHashEntry> Entries((size_t)Header.HashCount);
-        Reader.Read(reinterpret_cast<uint8_t*>(Entries.data()), Entries.size() * sizeof(BO3XPakHashEntry));
+        if (Reader.Read(reinterpret_cast<uint8_t*>(Entries.data()), Entries.size() * sizeof(BO3XPakHashEntry)) != Entries.size() * sizeof(BO3XPakHashEntry))
+            NoteFault(FilePath, "its table was not read whole", GetLastError());
 
         for (const auto& Entry : Entries)
         {
@@ -165,6 +174,7 @@ CoDPackageCache::PackageObjectFinish XPAKCache::ReadPackageObject(uint64_t Cache
                 auto NewHandle = std::make_unique<CoDFileHandle>(FileSystem->OpenFile(XPAKFileName, "r"), FileSystem.get());
                 // A version 0xD package (Modern Warfare 2019) aligns each block to 4 bytes
                 Padded[CacheInfo.PackageFileIndex] = NewHandle->IsValid() && NewHandle->Read<BO3XPakHeader>().Version == 0xD;
+                if (!NewHandle->IsValid()) NoteFault(XPAKFileName, "did not open, none of its objects is read", GetLastError());
                 It = OpenPackageHandles.emplace(CacheInfo.PackageFileIndex, std::move(NewHandle)).first;
                 PackageLocks.emplace(CacheInfo.PackageFileIndex, std::make_unique<std::mutex>());
             }
@@ -191,6 +201,7 @@ CoDPackageCache::PackageObjectFinish XPAKCache::ReadPackageObject(uint64_t Cache
         Reader->Seek(CacheInfo.Offset, SEEK_SET);
 
         payload = Reader->Read(CacheInfo.CompressedSize);
+        if (!payload) NoteFault(PackageFilePaths[CacheInfo.PackageFileIndex], std::format("{} bytes not read at {:x}", CacheInfo.CompressedSize, CacheInfo.Offset), GetLastError());
     }
     if (!payload)
     {

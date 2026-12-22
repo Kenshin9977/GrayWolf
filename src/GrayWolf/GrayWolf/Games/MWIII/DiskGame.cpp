@@ -70,7 +70,7 @@ namespace
             // GfxWorld (gfx_map, 0x4fd8); a surface 40 bytes
             S.Level.Surfaces = 0xc0, S.Level.SurfArray = 0x70, S.Level.SurfMaterials = 0x98, S.Level.SurfData = 0xa8, S.Level.SurfSize = 40;
             S.Level.DtXyz = 40, S.Level.DtNormals = 44, S.Level.DtColors = 52, S.Level.DtUvs = 56;
-            S.Level.Statics = 0x230;
+            S.Level.Statics = 0x230, S.Level.Splines = &IwSplines::ModernWarfareIII();
             S.Level.TrLightmap = 0x50, S.Level.TrVolumes = 0x80;
             S.Level.ClipShapeList = 0xc8, S.Level.ClipShapeListSize = 0xc4;   // (col_map 0x2210, 0x3b25c70)
             // com_map: count u32 0x6c, 0xc8-byte records at 0x70
@@ -253,7 +253,13 @@ namespace
             IwTerrain::Source Src;
             Src.Locate = Locate();
             std::map<std::string, size_t> Read;
-            IwTerrain::Read(Scene, Src, Live().Addr((uint64_t)Vhm), 0, IwTerrain::ModernWarfare3, IwTerrain::Options(), Read);
+            Src.Pixels = [this](uint64_t A, uint32_t& W, uint32_t& H, std::vector<uint8_t>& Rgba) {
+                if (Off(A) < 0) return false;
+                const auto Dds = S.Read.Image(XImage_t(ImageUsageType::DiffuseMap, 0, A, std::string()));
+                return Dds != nullptr && IwTerrain::RgbaOf(*Dds, W, H, Rgba);
+            };
+            const int64_t St = Root("stterrain");
+            IwTerrain::Read(Scene, Src, Live().Addr((uint64_t)Vhm), St >= 0 ? Live().Addr((uint64_t)St) : 0, IwTerrain::ModernWarfare3, IwTerrain::Options(), Read);
             for (const auto& [K, N] : Read) Counter("map_" + K) += N;
         }
         // its images' records (MW6GfxImage, IwctxReaders' layout) served from the zone's heads, the zone not read
@@ -663,6 +669,12 @@ namespace
             return !Names.empty();
         }
         bool MayWearCamo(const std::string& Model) const override { return !S.Campaign && IwCamoBook::WeaponModel(Model); }
+        // (its camos kept beside the index behind the GUI, IwCamoBook)
+        bool CamosKept(const DiskGame::ExportOptions& Options) const override { return S.Campaign || IwCamoBook::Kept(*this, Options); }
+        void KeepCamos(const DiskGame::ExportOptions& Options, const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel) const override
+        {
+            if (!S.Campaign) IwCamoBook::Keep(*this, Options, Step, Cancel);
+        }
 
         // the zones holding camos (cod23\global_shared_mp 1 240 of 1 337, ingame_mp/bm/br/ob, ww_global_shared_mp,
         // global_stream_mp, code_post_gfx and two maps' *_gw* zones), which an index of before them reads again

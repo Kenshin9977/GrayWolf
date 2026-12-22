@@ -97,44 +97,6 @@ namespace MWIIIFamily
         if (!Campaign() && !Result.Images.empty() && UnpaintedTally() != nullptr) UnpaintedTally()->Headers.insert(Hash);
     }
 
-    void AddPaints(XMaterial_t& Result, uint64_t Hash, const std::vector<std::pair<uint32_t, uint32_t>>& Rows, const PaintBits& Bits)
-    {
-        constexpr uint32_t Layers = 4, PaintRow = 12, MaskSlot = 30, HasColour = 0x10, HasMask = 0x200;
-        const auto Row = [&](uint32_t Semantic, uint32_t& Value) {
-            for (const auto& [S, First] : Rows)
-                if (S == Semantic)
-                {
-                    Value = First;
-                    return true;
-                }
-            return false;
-        };
-        std::vector<LayerPaint> Paints(Layers);
-        bool Any = false;
-        for (uint32_t K = 0; K < Layers; K++)
-        {
-            uint32_t Flags = 0, Rgb = 0;
-            if (!Row(K, Flags) || (Flags & HasColour) == 0 || !Row(PaintRow + K, Rgb)) continue;
-            LayerPaint& P = Paints[K];
-            if ((Flags & (Bits.Curve | Bits.Overlay)) != 0)
-            {
-                P.How = LayerPaint::Mode::Other;
-                if (UnpaintedTally() != nullptr) UnpaintedTally()->Modes.insert(Hash);
-                continue;
-            }
-            if ((Rgb & 0xffffff) == 0xffffff) continue;   // white: the colour map as it is
-            P.How = (Flags & HasMask) != 0 ? LayerPaint::Mode::Masked : LayerPaint::Mode::Whole;
-            P.MaskSemantic = MaskSlot + K;
-            for (int I = 0; I < 3; I++)
-            {
-                const float V = (float)((Rgb >> (8 * I)) & 0xff) / 255.0f;
-                P.Color[I] = V * V;
-            }
-            Any = true;
-        }
-        if (Any) Result.Paints = std::move(Paints);
-    }
-
     XMaterial_t RecordMaterial(uint64_t Hash, uint32_t Count, uint64_t Table, bool Header, ImageUsageType (*UsageOf)(uint32_t Semantic))
     {
         XMaterial_t Result(Count);

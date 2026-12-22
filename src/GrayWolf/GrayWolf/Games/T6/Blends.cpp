@@ -210,6 +210,25 @@ namespace
         D.Specular = D.Roughness = {};
         D.LegacySpecular = false, D.Matte = true;
     }
+
+    // sw4_3d_cod7_tile_simple_ao (mp_hijacked's hull and cabins, ps 158ff50819d43ced of the sha1 listings): colour,
+    // specular and gloss (SpecularGlossMap) and normal (micro_normal_map x micro_normal_intensity) all at the UVs
+    // times micro_tile_amt; the light times saturate(ao^2 + AO_Diffuse_Adj) on the mesh's UVs, the reflection
+    // times that and reflection_amount (left out: 1 on every material met)
+    void TiledPaint(const Materials::Source& M, Materials::Description& D)
+    {
+        Materials::Map Tile = Image(M, 0xF039EC2D), Gloss = Image(M, 0xB5440557, 3), Bumps = Image(M, 0xEF281E15);
+        if (Tile.Empty()) return;
+        float Scale[4] = { 1, 1 };
+        T6Water::Constant(M.Constants, "micro_tile_amt", Scale);
+        for (Materials::Map* Each : { &Gloss, &D.Specular }) std::copy(Scale, Scale + 2, Each->UVScale);
+        D.Albedo = Tile, D.AlbedoGamma = 2.0f, D.Alpha = Materials::AlphaMode::Opaque;
+        std::copy(Scale, Scale + 2, D.AlbedoUVScale), std::copy(Scale, Scale + 2, D.NormalUVScale);
+        if (!Bumps.Empty()) D.Normal = Bumps, D.NormalStrength = Constant(M, "micro_normal_intensity", 1.0f);
+        if (!Gloss.Empty()) Gloss.Invert = true, D.Roughness = Gloss;
+        D.Occlusion = Image(M, 0xEA0AA86D), D.OcclusionGamma = 2.0f, D.OcclusionBias = Constant(M, "AO_Diffuse_Adj", 0.0f);
+        D.LitVertexColor = true;
+    }
 }
 
 namespace
@@ -272,6 +291,7 @@ void T6Blends::Describe(const Materials::Source& M, Materials::Description& D)
     else if (Has(M.Techset, "water_on_surface_simple")) Rained(M, D);
     else if (Has(M.Techset, "sw4_3d_phong_emissive")) Glowing(M, D);
     else if (Has(M.Techset, "cod7_tile_with_ao2")) TiledRock(M, D);
+    else if (Has(M.Techset, "cod7_tile_simple_ao")) TiledPaint(M, D);
     else if (Has(M.Techset, "sw4_3d_phong_rawnormal")) RawNormal(M, D);
     else if (Has(M.Techset, "cod7debrisflow")) Muddy(M, D);
     else if (Has(M.Techset, "sw4_3d_charring")) Charring(M, D);

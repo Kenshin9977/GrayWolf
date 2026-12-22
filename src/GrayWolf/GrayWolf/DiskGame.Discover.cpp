@@ -113,7 +113,7 @@ const std::vector<SearchSynonym>& SearchSynonyms()
         { "xmodel xmodel_export xmodel_bin xanim xanim_export xanim_bin", { "model_format", "anim_format" }, "" },
         { "gltf glb blender", { "model_format", "map_format" }, "" },
         { "audio opus wav flac", { "sound_format", "sound_aliases" }, "" },
-        { "texture textures png dds tga image", { "image_format", "map_png", "map_textures", "model_images" }, "" },
+        { "texture textures png dds tga image", { "image_format", "map_png", "map_textures", "map_textures_encoder", "model_images" }, "" },
         { "geometry only untextured size resolution 2k 1k", { "map_textures" }, "" },
         { "decompile decompiler gsc csc lua scripts", { "decompile" }, "" },
         { "language languages voices subtitles localized", { "languages" }, "" },

@@ -2,7 +2,6 @@
 
 #include <string>
 
-#include "LayerPaint.h"
 #include "WraithAnim.h"
 
 #include "DBGameAssets.h"
@@ -271,8 +270,6 @@ struct XMaterial_t
     // Constants[0] holds the IW engine's MaterialConstantDefs (0x20 each: name hash, name char[12],
     // float4; GameReaders::AddIwMaterialConstants), not bare floats
     bool IwNamedConstants = false;
-    // Its layers' paints, by layer, when its reader knows them (LayerPaint.h)
-    std::vector<LayerPaint> Paints;
 
     // The game's sort key for the material when its reader knows it (the draw order class the
     // adapter reads the alpha mode from), else -1.
@@ -295,6 +292,11 @@ struct XMaterial_t
     bool LiesOnOthers = false;
     // How its shader takes a weapon camo, when its reader knows (the game's own bits: MWIIICamo::Takes), 0 none
     uint8_t TakesCamo = 0;
+    // What it reads its vertices' colours as, when its reader knows: a colour and, their alpha, its upper layers'
+    // weight (Modern Warfare 2019), or its layers' weights alone, no colour (Vanguard)
+    enum class VertexUse : uint8_t { Unknown, Color, Weights };
+    VertexUse Vertices = VertexUse::Unknown;
+    bool ReadsSecondUVs = false;   // a layer of it lies on its mesh's second UV set, when its reader knows
 };
 
 struct XModelLod_t
@@ -316,6 +318,9 @@ struct XModelLod_t
 
     // Its mesh read with its second UV set, where its format holds one (a camo is laid by it)
     bool SecondUVs = false;
+    // Its mesh read with what its materials draw by: the vertices' colours (XMaterial_t::Vertices), whatever
+    // "exportvtxcolor" says, and the second UV set (ReadsSecondUVs): a map's model
+    bool DrawnColors = false;
 };
 
 struct XModel_t

@@ -6,6 +6,7 @@
 #include "Games/T6/Unlit.h"
 #include "Games/T6/Water.h"
 #include "Games/Treyarch/CompositeLayers.h"
+#include "Games/Treyarch/LitSets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -67,7 +68,10 @@ namespace
             // its light is in its colours, and it takes no lightmap
             W.Unlit = true;
             if (const auto* C = M.BySemantic(T6Water::Cover)) W.ReflectMap = { C->Path, 0, false };
+            if (const auto* Down = M.BySemantic(T6Water::BodyFacing)) W.FacingMap = { Down->Path, 0, false };
+            if (Read("graywolfBody", V)) W.BodyScale = V[0];
             if (Read("customReflectionProbeScale", V)) std::copy(V, V + 3, W.Reflect);
+            if (Read("graywolfShown", V)) for (float& R : W.Reflect) R *= V[0];
             float Near[4], Deep[4];
             if (Read("horizonColor", V) && Read("waterColorShallow", Near) && Read("waterColorDeepDelta", Deep))
                 std::copy(V, V + 3, W.Horizon), W.HorizonFade[0] = Near[3], W.HorizonFade[1] = Deep[3];
@@ -138,6 +142,22 @@ namespace
             // alpha test: cut at a 0.25, as Black Ops'
             if (M.Techset.find("treecanopy") != std::string::npos && (D.Alpha == Materials::AlphaMode::Cutout || D.Alpha == Materials::AlphaMode::Auto))
                 D.Alpha = Materials::AlphaMode::Cutout, D.AlphaCutoff = 0.25f;
+            LitSets::VertexColor(M, D);
+            LitSets::Detail(M, D);
+            LitSets::Fade(M, D);
+            // a canopy: its normal by treeCanopyLightingParms.x, the grid's light no less than 0.1, times the
+            // vertex alpha, the sun through treeCanopyScatterColor (vs 9af8276677758052, 4cbe46a0a9a08e8d of the sha1
+            // listings), its colour times colorTint. None of its pixel shaders samples a probe (434 read)
+            if (LitSets::Canopy(M.Techset))
+            {
+                float V[4];
+                D.Canopy.On = true, D.Canopy.Occlusion = 1;
+                if (D.Specular.Empty()) D.Matte = true;
+                if (M.Techset.rfind("mlv_", 0) != 0) D.Canopy.Floor = 0.1f;
+                if (LitSets::Constant(M, "treeCanopyLightingParms", V)) D.Canopy.Bend = V[0];
+                if (LitSets::Constant(M, "treeCanopyScatterColor", V)) std::copy(V, V + 3, D.Canopy.Scatter);
+                LitSets::Tint(M, D);
+            }
             Composites::Layers(M, D, Composites::Shaders::BlackOps2);
             Reflection(M, D);
             T6Blends::Describe(M, D);

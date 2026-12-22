@@ -49,6 +49,19 @@ namespace Bo4Camos
         std::function<std::string(int64_t Pos)> ImageName;      // the image at a zone offset, "" none
         std::function<std::string(int64_t Pos)> MaterialName;   // the material at a zone offset
     };
+    // A record of a weapon_camo as the zone holds it: the places of its base material, mask, channel, camo
+    // material and detail map (-1 none)
+    struct Raw
+    {
+        int64_t Base = -1, Mask = -1, Channel = -1, Material = -1, Detail = -1;
+        uint64_t MaskAddress = 0, MaterialAddress = 0;
+    };
+    // The records of the weapon_camo at Pos, by camo index and CamoMaterial (Holds: each index's count of them,
+    // before its records); false when its sets are not in the zone
+    bool Each(const ZoneView& Z, int64_t Pos, const std::function<void(uint32_t Camo, uint32_t Set, const Raw& R)>& F,
+              const std::function<void(uint32_t Camo, uint32_t Sets)>& Holds = {});
+    // the numbers of the channel at Ch, into C
+    void Lay(const ByteView& Image, int64_t Ch, Channel& C);
     // The weapon_camo at Pos (its name and weapons left to the caller); false when its sets are not
     // in the zone
     bool Read(const ZoneView& Z, int64_t Pos, WeaponCamo& Out);

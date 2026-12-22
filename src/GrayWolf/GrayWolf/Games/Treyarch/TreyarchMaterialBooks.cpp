@@ -9,6 +9,7 @@
 #include "ZonekitZone.h"
 
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -164,18 +165,23 @@ bool ReadCommonZone(const std::string& Ff, const char* Profile, const std::set<s
     return true;
 }
 
+std::string BookFile(const std::string& Ff, const char* Profile, const std::string& BookDir, const char* Kind, std::string& Error)
+{
+    const ExportWriters::LoadedProfile* Loaded = ExportWriters::ZoneProfile(Profile, Error);
+    if (Loaded == nullptr) return {};
+    std::error_code Ec;
+    fs::create_directories(BookDir, Ec);
+    const auto [Size, Patch] = FileSizes(Ff);
+    return (fs::path(BookDir) / (fs::path(Ff).stem().string() + "_" + ProfileKey(*Loaded) + "_" + std::to_string(Size * 31 + Patch) + Kind)).string();
+}
+
 std::shared_ptr<const MaterialBook> BookOf(const MaterialLayout& L, const std::string& Ff, const std::string& BookDir,
                                            bool CheckMemory, std::string& Error)
 {
     static std::mutex Lock;
     static std::map<std::string, std::shared_ptr<const MaterialBook>> Kept;   // by book file
-    const ExportWriters::LoadedProfile* Profile = ExportWriters::ZoneProfile(L.Profile, Error);
-    if (Profile == nullptr) return nullptr;
-    std::error_code Ec;
-    fs::create_directories(BookDir, Ec);
-    const auto [Size, Patch] = FileSizes(Ff);
-    const std::string File = (fs::path(BookDir) / (fs::path(Ff).stem().string() + "_" + ProfileKey(*Profile) + "_" +
-                                                   std::to_string(Size * 31 + Patch) + ".v4.book")).string();
+    const std::string File = BookFile(Ff, L.Profile, BookDir, ".v4.book", Error);
+    if (File.empty()) return nullptr;
     std::lock_guard<std::mutex> Guard(Lock);
     if (const auto It = Kept.find(File); It != Kept.end()) return It->second;
     auto Book = std::make_shared<MaterialBook>();
@@ -212,5 +218,29 @@ bool MaterialsElsewhere::Find(uint64_t Material, MaterialElsewhere& Out)
     }
     NotBooked.insert(Material);
     return false;
+}
+
+void MaterialsElsewhere::Measure(DiskGame::Totals& T, const std::string& Zone, const std::function<std::string(uint64_t)>& Name) const
+{
+    if (!Booked.empty()) T.Counters["materials_from_common"] += Booked.size();
+    if (NotBooked.empty()) return;
+    T.Counters["materials_in_no_common_zone"] += NotBooked.size();
+    if (Books.empty()) return;   // the zone read alone: they were looked for nowhere
+    // a pointer the zone leaves null (the distance models merged from several, cltp/*) has no name to give
+    const size_t Named = NotBooked.size() - NotBooked.count(0);
+    if (Named != NotBooked.size()) T.Warnings.push_back(Zone + ": meshes the zone gives no material, written as xmaterial_0, without texture");
+    if (Named == 0) return;
+    constexpr size_t Shown = 10;
+    std::string List;
+    size_t N = 0;
+    for (const uint64_t Hash : NotBooked)
+    {
+        if (Hash == 0) continue;
+        if (N++ == Shown) break;
+        const std::string Known = Name(Hash);
+        List += (List.empty() ? "" : ", ") + (Known.empty() ? std::format("xmaterial_{:x}", Hash) : Known);
+    }
+    T.Warnings.push_back(std::format("{}: {} {} no image in the zone nor in the common ones, written without texture: {}{}", Zone, Named,
+                                     Named == 1 ? "material has" : "materials have", List, Named > Shown ? "..." : ""));
 }
 }

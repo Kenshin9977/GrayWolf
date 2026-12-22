@@ -14,6 +14,7 @@
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwHeadList.h"
 #include "Games/IW/IwBesideZones.h"
+#include "Games/IW/IwSplines.h"
 #include "Games/MWIII/MWIIICamo.h"
 #include "Games/MWIII/MWIIIFamilyStructures.h"
 #include "Games/Treyarch/TreyarchEffects.h"
@@ -56,6 +57,7 @@ namespace MWIIIFamily
         int64_t DtXyz = 0, DtNormals = 0, DtColors = 0, DtUvs = 0;
         // GfxWorldDpvsStatic, how much later its arrays are
         int64_t Statics = 0, StaticShift = 0;
+        const IwSplines::Layout* Splines = nullptr;        // in it, its spline models
         // gfx_map_trzone's baked light: its lightmap record and its models' light boxes' (pointers);
         // GfxWorldDpvsStatic's record of each placement's box (a pointer, 8 bytes a placement)
         int64_t TrLightmap = 0, TrVolumes = 0, DpLights = 0x98;
@@ -91,6 +93,7 @@ namespace MWIIIFamily
         // count u8 (-1: not read in this build)
         int64_t MatRowSlots = -1, MatRowCount = -1, MatRows = 0;
         MWIIICamo::Place CamoWord = MWIIICamo::ModernWarfareIII;
+        uint32_t SkyImage = 74, SkyLook = 99;   // its sky material's image slot and constant (Games/IW/IwSky.h)
         // xanim: its fields after the hash, moved by a name pointer at 8 (8), or not (0)
         int64_t AnimFields = 0;
         bool AnimFxNames = false;     // an xanim and a vfx hold their name at 8, as an xmodel
@@ -194,10 +197,7 @@ namespace MWIIIFamily
         void ExportFx(const DiskGame::Context& C, DiskGame::Totals& T);
         bool ReadWorld(Maps::MapScene& Scene, int64_t World);
         void ReadStaticModels(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models, int64_t Dp);
-        BakedPages::Image PageAt(int64_t P) const;
-        // the world's lightmap pages: Index[a transient zone] the Scene.Lightmaps entry of its page
-        void ReadLightmaps(Maps::MapScene& Scene, std::map<uint32_t, int>& Index);
-        void ReadModelLight(Maps::MapScene& Scene, int64_t Dp);
+        std::vector<BakedPages::Records> LightRecords() const;
         void ReadVision(Maps::MapScene& Scene);
         void ReadExposureAndSun(Maps::MapScene& Scene);
         void ReadCollision(Maps::MapScene& Scene);

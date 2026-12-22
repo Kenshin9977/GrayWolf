@@ -238,6 +238,7 @@ namespace
         IWMaterialBooks::Layout L;
         L.Profile = "s2";
         L.ImageCount = 0xa2, L.Images = 0xc0, L.ImageName = 0;
+        L.Whole = &IwMaterial::WorldWar2;
         return L;
     }
     constexpr const char* CommonZones = "(patch_)?(common|code_pre_gfx|code_post_gfx)(_[a-z0-9_]+)?[.]ff";
@@ -440,11 +441,15 @@ namespace
         void Fixups() override;
         void Served(bool On) override
         {
+            DetailsServed.reset();
             ImagesServed.reset();
             if (!On) return;
             ImagesServed.emplace(GameWorldWar2::ImagesElsewhere,
                                  [this](const std::string& Name, IWMaterialBooks::ImageList& Out) { return Books.Find(Name, Out); });
+            DetailsServed.emplace(IwMaterial::Elsewhere, [this](const std::string& Name, IwMaterial::Details& Out) { return Books.Whole(Name, Out); });
         }
+        // surfaces drawn into shadow maps only (shadowcaster, caulk_shadow) are left out of a map
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
         void DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const override;
         // a streamed image: its largest level here, as Decode writes it (a resident one is its
         // bytes in the zone)
@@ -636,6 +641,7 @@ namespace
         IWMaterialBooks::Lookup Books;
         // the readers' lookup into Books while the zone is served (after Books: it ends first)
         std::optional<CoDAssets::Scoped<decltype(GameWorldWar2::ImagesElsewhere)>> ImagesServed;
+        std::optional<CoDAssets::Scoped<decltype(IwMaterial::Elsewhere)>> DetailsServed;
     };
 
     bool WW2Zone::Resident(int64_t Pos) const
@@ -831,6 +837,17 @@ namespace
         M.Clip = "col_map_mp", M.DynCounts = 0x338, M.DynLists = 0x340, M.DynSize = 0x78;
         M.Lights.Count = 0x10, M.Lights.Array = 0x18, M.Lights.Size = 0xa8;
         M.Lights.Color = 12, M.Lights.Dir = 28, M.Lights.Origin = 52, M.Lights.Radius = 88, M.Lights.CosHalfFov = 92, M.Lights.Def = 0xa0, M.Lights.Shadow = 1;
+        // the lightmaps (Games/IW/IwBaked.h): count 0x9c of the draw, their pairs 0xa0; a vertex's UV in the stream at 0x30
+        M.Baked.Count = 0xc0 + 0x9c, M.Baked.Pages = 0xc0 + 0xa0, M.Baked.Surface = 0x28, M.Baked.SunEverywhere = true;
+        M.Baked.Format = ImageFormatAt, M.Baked.Size = 0x54, M.Baked.Width = 0x4c, M.Baked.Height = 0x4e, M.Baked.Pixels = ImagePixels, M.Baked.Name = 0;
+        M.Baked.HalfFormat = 25, M.Baked.MaskFormat = 13;
+        M.Streams.LightmapUvs = 0x30;
+        // the light probes (Games/IW/IwLightGrid.h), at 0x3e0 + 0x438, and each static model's box of them
+        M.LightGrid.Probes = 0x3e0 + 0x438, M.LightGrid.ProbeCount = 0, M.LightGrid.ProbeData = 8, M.LightGrid.ProbePlaces = 0x28;
+        M.LightGrid.Flags = 0x54, M.LightGrid.Light = 0xca8 + 0x320, M.LightGrid.Boxes = 0xc0, M.LightGrid.BoxProbes = 0xd0;
+        // (a hue at 12, its intensity at 24: a lamp's 155000.33 is 100 candela at one inch)
+        M.Lights.Intensity = 24, M.Lights.HueTimesIntensity = true, M.Lights.Unit = Maps::CandelaAtOneInch;
+        M.MaterialConstants = 0xc8, M.MaterialConstantCount = 0xa3;
         M.ImageNameAt = 0;
         M.ClipBrushes = ClipBrushes(0x10);
         M.ClipBrushes.ModelCount = 0x2e0, M.ClipBrushes.Models = 0x2e8;
@@ -936,6 +953,7 @@ namespace
         if (!ReadLevel(Scene, Models, M, GameWorldWar2::ReadXMaterial)) return false;
         // the sky image is a dome, not a cube (sky_c: MapSky.h)
         Scene.Sky.Look.Mapping = Maps::SkyMapping::Dome;
+        ReadLook(Scene);
         // addon_map_ents (0x88): its entity string (8), MapTriggers (0x18, numbered from 0), a
         // ClipInfo pointer (0x48) and the brush models it owns (count 0x50, array 0x58, numbered
         // after the clip map's). Its triangles are in its models' space: counted, not placed.

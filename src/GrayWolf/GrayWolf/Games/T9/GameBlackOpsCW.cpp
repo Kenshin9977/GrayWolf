@@ -518,7 +518,7 @@ struct BlendShapeVertex
 
 void GameBlackOpsCW::LoadXModel(const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel)
 {
-    bool ExportColors = (SettingsManager::GetSetting("exportvtxcolor", "true") == "true");
+    const bool ExportColors = MeshDecode::KeepsColors();
     // a LOD whose mesh is a name-only header: another zone defines it
     if (ModelLOD.Submeshes.empty()) throw std::runtime_error("its mesh is in another zone, not found");
     auto MeshInfo = CoDAssets::GameInstance->Read<BOCWXModelMeshInfo>(ModelLOD.LODStreamInfoPtr);

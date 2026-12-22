@@ -83,14 +83,19 @@ namespace
         void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
             const Materials::Recipe* R = M.Techset.empty() ? nullptr : Materials::ShadingRecipe("bo4", "0x" + M.Techset);
-            if (R != nullptr && !M.Constants.empty() && R->count("water_reach") && TreyarchMaterials::DescribeWater(*R, M.Constants[0], M, D)) return;
+            if (R != nullptr && !M.Constants.empty() && TreyarchMaterials::DescribeWater(*R, M.Constants[0], M, D)) return;
             DescribeTint(M, D);
             DescribeSurface(M, D);
             if (R != nullptr)
             {
-                TreyarchMaterials::DescribeState(*R, D);
-                if (!M.Constants.empty()) TreyarchMaterials::DescribeDarkening(*R, M.Constants[0], M, D);
+                TreyarchMaterials::DescribeState(*R, D, &M);
+                if (M.Constants.empty()) return;
+                TreyarchMaterials::DescribeDarkening(*R, M.Constants[0], M, D);
+                TreyarchMaterials::DescribeGlass(*R, M.Constants[0], M, D);
+                TreyarchMaterials::DescribeThrough(*R, M.Constants[0], M, D);
             }
+            if (!M.Techset.empty() && !M.Constants.empty())
+                TreyarchMaterials::DescribeSurface(Materials::SurfaceRecipe("bo4", "0x" + M.Techset), { M.Constants[0], {} }, M, D);
         }
     };
     const T8Materials Adapter;

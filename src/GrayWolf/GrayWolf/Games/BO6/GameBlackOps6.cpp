@@ -6,7 +6,9 @@
 #include "CoDRawImageTranslator.h"
 #include "DBGameGenerics.h"
 #include "FileSystems.h"
+#include "GameReaders.h"
 #include "Games/Common/MeshDecode.h"
+#include "Games/IW/IwLayerRow.h"
 #include "Games/IW/IwctxReaders.h"
 
 #include "SABSupport.h"
@@ -48,7 +50,7 @@ namespace
     constexpr int64_t StreamData = 0, StreamInZoneSize = 8, StreamKey = 8, StreamSize = 0x10;
 
     // XSurface (0xe0, loader 0x288d620); Offsets into the mesh buffer: positions 0, uvs 1,
-    // tangent frames 2, indices 3, packed tables 4, packed indices 5, colours 6, weights 11
+    // tangent frames 2, indices 3, packed tables 4, packed indices 5, colours 6, a second uv 8, weights 11
     #pragma pack(push, 1)
     struct Surface
     {
@@ -224,6 +226,7 @@ std::unique_ptr<XModel_t> GameBlackOps6::ReadXModel(const CoDModel_t* Model)
             Sub.PackedIndexTableCount = Info.TableCount;
             Sub.VertexPtr = Info.Offsets[0];
             Sub.VertexUVsPtr = Info.Offsets[1];
+            Sub.VertexSecondUVsPtr = Info.Offsets[8];
             Sub.VertexNormalsPtr = Info.Offsets[2];
             Sub.FacesPtr = Info.Offsets[3];
             Sub.PackedIndexTablePtr = Info.Offsets[4];
@@ -275,14 +278,20 @@ void GameBlackOps6::LoadXModel(const std::unique_ptr<XModel_t>& Model, const XMo
 
 const XMaterial_t GameBlackOps6::ReadXMaterial(uint64_t MaterialPointer)
 {
-    // Material (0x80, loader 0x2846c90): hash 0, sort key u8 0x19 (Games/IW/IwMaterialAlpha.h), slot
-    // count u8 0x1c, image count u8 0x21, slots {u8 semantic, u8 image} at 0x30, images at 0x38
+    // Material (0x80, loader 0x2846c90): hash 0, surface flags u32 0xc (caulk_shadow 0xa0, shadowcaster 0xc0a0,
+    // nodraw 0x6c80a0), sort key u8 0x19 (Games/IW/IwMaterialAlpha.h), slot
+    // count u8 0x1c, image count u8 0x21, slots {u8 semantic, u8 image} at 0x30, images at 0x38, constants {u8 semantic, u8 row}
+    // at 0x40 (count u8 0x1d), rows of 16 bytes at 0x48 (count u8 0x22)
     const uint8_t SlotCount = Read<uint8_t>(MaterialPointer + 0x1c);
     const uint8_t ImageCount = Read<uint8_t>(MaterialPointer + 0x21);
     const uint64_t Slots = Read<uint64_t>(MaterialPointer + 0x30), Images = Read<uint64_t>(MaterialPointer + 0x38);
     XMaterial_t Result(SlotCount);
     Result.MaterialName = HashedName("xmaterial", Read<uint64_t>(MaterialPointer));
     Result.SortKey = Read<uint8_t>(MaterialPointer + 0x19);
+    Result.Constants = GameReaders::ConstantRows(Read<uint64_t>(MaterialPointer + 0x40), Read<uint8_t>(MaterialPointer + 0x1d),
+                                        Read<uint64_t>(MaterialPointer + 0x48), Read<uint8_t>(MaterialPointer + 0x22));
+    IwLayerRow::Weigh(Result, IwLayerRow::BlackOps6);
+    Result.NoDraw = GameReaders::NoDrawFlags(Read<uint32_t>(MaterialPointer + 0xc));
     for (uint32_t K = 0; K < SlotCount && Slots != 0 && Images != 0; K++)
     {
         const uint8_t Semantic = Read<uint8_t>(Slots + K * 2), Index = Read<uint8_t>(Slots + K * 2 + 1);

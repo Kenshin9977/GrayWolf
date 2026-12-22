@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "Games/IW/IwBlendLayers.h"
+#include "Games/IW/IwLayerRow.h"
 #include "MaterialDescription.h"
 #include "Games/IW/IwMaterialAlpha.h"
 #include "Games/IW/IwTerrain.h"
@@ -19,6 +20,10 @@ namespace
     {
         return M.BySemantic(Base + Layer * Stride + S);
     }
+
+    // every layer's slots, Stride apart, and its record (Games/IW/IwLayerRow.h)
+    constexpr IwLayerStack::Table Stack{ .Color = Base + Color, .Nog = Base + Nog, .Opacity = Base + OpacityMap, .Reveal = Base + 4, .PaintMask = Base + 5, .OwnMask = Base + LayerMask, .MaxLayers = 4, .Stride = Stride, .OwnUvs = true,
+                                         .Read = &IwLayerRow::Reader<IwLayerRow::BlackOps6> };
 
     using Materials::Role;
     class BlackOps6Materials final : public Materials::SemanticAdapter
@@ -67,6 +72,7 @@ namespace
             IwMaterialAlpha::ColourReflectance(D);
             // a map's composite: layer k's colour and nog (Games/IW/IwBlendLayers.h)
             IwBlendLayers::Describe(M, D, [&](uint32_t K, bool N) { return At(M, K, N ? Nog : Color); });
+            IwLayerRow::Describe(M, D, Stack, IwLayerRow::BlackOps6);
         }
     };
     const BlackOps6Materials Adapter;

@@ -30,8 +30,7 @@ namespace MWIIIFamily
     using FlagsElsewhereFn = std::function<bool(const std::string& Hash, uint8_t& Surface, uint8_t& TakesCamo)>;
     FlagsElsewhereFn& FlagsElsewhere();
 
-    // The materials (name hashes) read with a layer left unpainted: one its shader paints in a way the
-    // description does not hold (LayerPaint::Mode::Other), and a header, whose constants are not read.
+    // The materials (name hashes) read with their layers left as their maps are: headers, whose constants are not read.
     // Told to the tally the zone served gives, one per thread; null: not told
     Unpainted*& UnpaintedTally();
 
@@ -124,15 +123,6 @@ namespace MWIIIFamily
     // A material holding its images as Count {u32 semantic, image *} records at Table; Header: one
     // another zone defines, its images from ImagesElsewhere
     XMaterial_t RecordMaterial(uint64_t Hash, uint32_t Count, uint64_t Table, bool Header, ImageUsageType (*UsageOf)(uint32_t Semantic));
-    // Result's layers' paints from its constants, Rows a constant's semantic and its first u32. A layer k's
-    // flags are semantic k: 0x10 a colour map, 0x200 a mask (image slot 30 + k, its red), and PaintBits, the
-    // title's bit for each of the two other ways to mix the paint (a curve, tested first; an overlay); its
-    // paint is 12 + k, three bytes r g b, squared by the shader: colour *= lerp(1, rgb^2, mask)
-    struct PaintBits
-    {
-        uint32_t Curve = 0, Overlay = 0;
-    };
-    void AddPaints(XMaterial_t& Result, uint64_t Hash, const std::vector<std::pair<uint32_t, uint32_t>>& Rows, const PaintBits& Bits);
     // a header's images, as ImagesElsewhere knows them, and whether it is drawn, added to Result
     void AddHeaderImages(XMaterial_t& Result, uint64_t Hash, ImageUsageType (*UsageOf)(uint32_t Semantic));
 

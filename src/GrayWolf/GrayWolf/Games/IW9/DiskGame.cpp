@@ -65,6 +65,7 @@ namespace
             S.ImagePrimed = 0x38, S.ImagePixels = 0x40;
             // Material (0x60, MW5XMaterial)
             S.MatImageCount = 0x18, S.MatTechset = 0x28, S.MatImages = 0x30, S.MatFlags = 0xc, S.MatRowCount = 0x19, S.MatRows = 0x38, S.CamoWord = MWIIICamo::ModernWarfareII;
+            S.SkyImage = 70, S.SkyLook = 79;
             // xanim (0xd8, MW5XAnim), vfx (0x80): the name at 8
             S.AnimFields = 8, S.AnimFxNames = true;
             S.SoundOpus = MW5SoundOpus;
@@ -73,7 +74,7 @@ namespace
             // GfxWorld (gfx_map, 0x5f58); a surface 32 bytes
             S.Level.Surfaces = 0x80, S.Level.SurfArray = 0x68, S.Level.SurfMaterials = 0x90, S.Level.SurfData = 0xa0, S.Level.SurfSize = 32;
             S.Level.DtXyz = 36, S.Level.DtNormals = 40, S.Level.DtColors = 48, S.Level.DtUvs = 52;
-            S.Level.Statics = 0x1d0;
+            S.Level.Statics = 0x1d0, S.Level.Splines = &IwSplines::ModernWarfareII();
             S.Level.TrLightmap = 0x48, S.Level.TrVolumes = 0x78;
             S.Level.ClipShapeList = 0xc0, S.Level.ClipShapeListSize = 0xb8;
             // com_map: count u32 0x6c, 0xc0-byte records at 0x70 (C2M's MW5ComPrimaryLight)
@@ -429,6 +430,12 @@ namespace
         }
 
         bool MayWearCamo(const std::string& Model) const override { return !S.Campaign && IwCamoBook::WeaponModel(Model); }
+        // (its camos kept beside the index behind the GUI, IwCamoBook)
+        bool CamosKept(const DiskGame::ExportOptions& Options) const override { return S.Campaign || IwCamoBook::Kept(*this, Options); }
+        void KeepCamos(const DiskGame::ExportOptions& Options, const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel) const override
+        {
+            if (!S.Campaign) IwCamoBook::Keep(*this, Options, Step, Cancel);
+        }
 
         // the zones that may hold camos (global_shared_mp 377; as Modern Warfare III's), which an index of before them
         // reads again; and the maps' own zones (mp_*, not their _tr parts): Steam's mp_delta 43, mp_saba2 26,

@@ -56,6 +56,7 @@ namespace
         IWMaterialBooks::Layout L;
         L.Profile = "s1";
         L.ImageCount = 0xe4, L.Images = 0xf8, L.ImageName = ImageNameAt;
+        L.Whole = &IwMaterial::AdvancedWarfare;
         return L;
     }
     constexpr const char* CommonZones = "(patch_)?(common|code_pre_gfx|code_post_gfx)(_[a-z0-9_]+)?[.]ff";
@@ -207,11 +208,15 @@ namespace
         void Fixups() override;
         void Served(bool On) override
         {
+            DetailsServed.reset();
             ImagesServed.reset();
             if (!On) return;
             ImagesServed.emplace(GameAdvancedWarfare::ImagesElsewhere,
                                  [this](const std::string& Name, IWMaterialBooks::ImageList& Out) { return Books.Find(Name, Out); });
+            DetailsServed.emplace(IwMaterial::Elsewhere, [this](const std::string& Name, IwMaterial::Details& Out) { return Books.Whole(Name, Out); });
         }
+        // surfaces drawn into shadow maps only (shadowcaster, caulk_shadow) are left out of a map
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
         // with the images
         void DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const override
         {
@@ -257,6 +262,7 @@ namespace
         IWMaterialBooks::Lookup Books;
         // the readers' lookup into Books while the zone is served (after Books: it ends first)
         std::optional<CoDAssets::Scoped<decltype(GameAdvancedWarfare::ImagesElsewhere)>> ImagesServed;
+        std::optional<CoDAssets::Scoped<decltype(IwMaterial::Elsewhere)>> DetailsServed;
     };
 
     std::unique_ptr<XImageDDS> AwZone::DiskImage(const XImage_t& Image)
@@ -379,6 +385,9 @@ namespace
     {
         IWZone::MapLayout M;
         M.VertexCount = 0x130, M.Vertices = 0x138, M.IndexCount = 0x160, M.Indices = 0x168;
+        // the layer block (Maps::NamedLayerUvs): mp_lab2's 412 composites end its 4 498 148 bytes, 32 of them of five
+        // layers and without the second colour the other titles keep there
+        M.LayerDataSize = 0x148, M.LayerData = 0x150, M.LayerSecondColour = false;
         M.BrushCount = 0x5b0, M.Brushes = 0x5b8, M.BrushSize = 96, M.BrushFirstSurface = 84, M.BrushSurfaceCount = 88;
         M.SModelCount = 0x710, M.Surfaces = 0x710 + 0x290, M.SModels = 0x710 + 0x2a0, M.SModelSize = 0x50;
         M.SortedSurfaces = 0x710 + 0x280;
@@ -386,6 +395,10 @@ namespace
         M.Clip = "col_map_mp", M.DynSize = 0x88;
         M.Lights.Size = 0x90, M.Lights.Color = 8, M.Lights.Dir = 20, M.Lights.Origin = 44, M.Lights.Radius = 80, M.Lights.CosHalfFov = 84, M.Lights.Shadow = 1;
         M.Lights.Unit = Maps::CandelaAtOneInch;
+        M.Baked.Count = 0xb0 + 0x38, M.Baked.Pages = 0xb0 + 0x40, M.Baked.EnvCount = 0x18, M.Baked.Envs = 0x20;   // Games/IW/IwBaked.h
+        M.Baked.InverseSquare = true, M.Baked.LightExponent = 3;
+        M.LightGrid.Grid = 0x178, M.LightGrid.Flags = 0x42, M.LightGrid.Light = 0x710 + 0x2b8;   // Games/IW/IwLightGrid.h
+        M.MaterialConstants = 0x100, M.MaterialConstantCount = 0xe5;
         M.ImageNameAt = ImageNameAt;
         M.EntityKeys = S1Keys::EntityKeys;
         M.ClipBrushes = IWZone::AwClipBrushes(), M.Triggers = 0x18;   // MapEnts' MapTriggers at 0x18
@@ -394,7 +407,9 @@ namespace
 
     bool AwZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
     {
-        return ReadLevel(Scene, Models, Level(), GameAdvancedWarfare::ReadXMaterial);
+        if (!ReadLevel(Scene, Models, Level(), GameAdvancedWarfare::ReadXMaterial)) return false;
+        ReadLook(Scene);
+        return true;
     }
 
     class AwGame final : public DiskGame::IDiskGame

@@ -238,6 +238,7 @@ namespace
         L.SModelCount = Dpvs, L.Surfaces = Dpvs + 0x58, L.SModels = Dpvs + 0x5c, L.SModelSize = 0x98, L.SModelPlacement = 4,
         L.SModelModel = 0x38;
         L.SurfaceSize = 0x50, L.SurfaceFirstVertex = 0xc, L.SurfaceTris = 0x2a, L.SurfaceBaseIndex = 0x2c, L.SurfaceMaterial = 0x30;
+        L.SurfaceProbe = 0x35, L.SModelProbe = 0x62;
         L.MaterialGameFlags = 4;
         L.PlaceBrushModels = true;
         L.PlaceDestructibles = true;
@@ -390,6 +391,9 @@ namespace
         // the place itself (DB_ConvertOffsetToPointer 0x19b800)
         bool DerefAssetPointers() const override { return true; }
         bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
+        // its model shaders take the vertices' colour (a canopy's: rgb its sway, the alpha its occlusion)
+        bool MapModelColors() const override { return true; }
+        bool VertexRgbTints(const Maps::Material& M) const override { return M.Techset.find("treecanopy") == std::string::npos; }
         VirtualGameSession::Handlers Handlers() override
         {
             Slots = ZoneStrings(Zone());
@@ -451,9 +455,29 @@ namespace
         // and foam maps and its own cube, a pool's reflection probe, the one most of its triangles name
         // (GfxReflectionProbe 0x4c: lightingSH 0xc, the cube 0x3c), rgb / a times the lightmap's light over
         // the probe's own, 1 / max(0.1, SH0.rgb (SH0.a + SH1.b + SH1.a)) (the vertex shader's o6)
+        // The reflection probes as one image, with the light each was captured in (lightingSH, twelve floats)
+        void ReadProbes(Maps::MapScene& Scene, int64_t World, const Level32Layout& L)
+        {
+            const auto& Z = Image();
+            const int64_t Probes = Off(PointerAt(World + L.Probes));
+            const uint32_t Count = At<uint32_t>(Z, World + L.ProbeCount);
+            Maps::ReflectionAtlas& A = Scene.Reflections;
+            A.Formula = "bo2";
+            for (uint32_t K = 0; Probes >= 0 && K < Count && K < 255; K++)
+            {
+                const int64_t P = Probes + (int64_t)K * L.ProbeSize, Img = Off(PointerAt(P + L.ProbeImage));
+                const std::unique_ptr<XImageDDS> Px = Img < 0 ? nullptr : LoadDef(Img);
+                const uint32_t Mip = Img < 0 || At<uint16_t>(Z, Img + ImageWidth) < 128 ? 0 : 2;
+                if (!A.Add(Px ? Px->DataBuffer : nullptr, Px ? Px->DataSize : 0, (int)Maps::SkyTexels::OverAlpha, Mip)) Counter("map_reflection_probes_unread")++;
+                for (int J = 0; J < 3; J++) A.Origins.push_back(At<float>(Z, P + J * 4));
+                for (int J = 0; J < 12; J++) A.Harmonics.push_back(At<float>(Z, P + 0xc + J * 4));
+            }
+        }
+
         void CompleteMapMaterials(Maps::MapScene& Scene) override
         {
             const int64_t World = Root("gfx_map");
+            if (World >= 0) ReadProbes(Scene, World, Level());
             if (World < 0 || std::none_of(Scene.Materials.begin(), Scene.Materials.end(), [](const auto& M) {
                     const std::string& T = M.second.Techset;
                     return T.find("cod7water") != std::string::npos || T.find("cod7debrisflow") != std::string::npos || T6Blends::Painted(T) || T6Unlit::Molten(T); }))

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "CoDXModelTranslator.h"
+#include "Games/IW/IwLayerRow.h"
 
 // A material's fields on this engine. Black Ops 7's (0x78, 0x386e2d0): name hash 0, flags 0x18,
 // techset 0x20, the image index table 0x28 (u8 0x68 records of 2 bytes: semantic, image index), the
@@ -21,19 +22,20 @@
 // field from 0x10 on 8 bytes earlier (Shifted(-8)).
 struct BO7MaterialLayout
 {
-    int64_t Size = 0x78, Flags = 0x18, Techset = 0x20, Slots = 0x28, Images = 0x30, Constants = 0x40, SortKey = 0x67,
-            SlotCount = 0x68, Layers = 0x6c, ImageCount = 0x6d, ConstantCount = 0x6e;
-    // The surface flags, u32 (GameReaders::NoDrawFlags): 0x14 in the 0x78 material, Black Ops 7's and
-    // Modern Warfare 4's before that update (mp_rew_escape, mp_rex_x01). Not checked in the 0x70 one, where
-    // Shifted leaves them unread (-1) and every material drawn: 0xc if they moved with the others
+    int64_t Size = 0x78, Flags = 0x18, Techset = 0x20, Slots = 0x28, Images = 0x30, ConstantSlots = 0x38, Constants = 0x40, SortKey = 0x67,
+            SlotCount = 0x68, ConstantSlotCount = 0x69, Layers = 0x6c, ImageCount = 0x6d, ConstantCount = 0x6e;
+    // The surface flags, u32 (GameReaders::NoDrawFlags): 0x14 in the 0x78 material, 0xc in the 0x70 one
+    // (mp_rex_m_library, mp_rex_rm_shipment: caulk_shadow 0xa0, shadowcaster 0xc0a0, nodraw 0x6c80a0 hold the bit there, no
+    // drawn material does)
     int64_t SurfaceFlags = 0x14;
+    const IwLayerRow::Places* Rows = &IwLayerRow::BlackOps7;   // where its constants keep its layers
     static constexpr BO7MaterialLayout Shifted(int64_t By)
     {
         BO7MaterialLayout L;
-        for (int64_t* F : { &L.Size, &L.Flags, &L.Techset, &L.Slots, &L.Images, &L.Constants, &L.SortKey, &L.SlotCount, &L.Layers,
-                            &L.ImageCount, &L.ConstantCount })
+        for (int64_t* F : { &L.Size, &L.Flags, &L.Techset, &L.Slots, &L.Images, &L.ConstantSlots, &L.Constants, &L.SortKey, &L.SlotCount, &L.ConstantSlotCount, &L.Layers,
+                            &L.ImageCount, &L.ConstantCount, &L.SurfaceFlags })
             *F += By;
-        L.SurfaceFlags = -1;
+        L.Rows = &IwLayerRow::ModernWarfare4;   // (the shifted material is Modern Warfare 4's)
         return L;
     }
 };

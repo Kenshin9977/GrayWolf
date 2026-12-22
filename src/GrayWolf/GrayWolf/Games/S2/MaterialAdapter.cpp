@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "MaterialDescription.h"
+#include "Games/IW/IwLitSets.h"
 
 // WWII materials (MaterialDescription.h): the semantics the live reader names. Unlike AW's, the
 // specular map (34ECCCB3) is not a specular colour with gloss in alpha; measured over the 733
@@ -29,8 +30,17 @@ namespace
                   { 0x6001F931, Role::Occlusion, 0 },
               }) {}
     protected:
-        void Refine(const Materials::Source&, Materials::Description& D, bool) const override
+        void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
+            // its technique set's letter, as Advanced Warfare's (the state bits of 5 maps' materials: 24 583 r0 opaque,
+            // 720 t0, 1 619 b0 and ba0 blended, no exception)
+            Materials::AlphaFromTechset(M.Techset, D);
+            IwLit::State(M, D);
+            // its lit shaders (lw_fplus_*): the reveal maps' red; the colour sampled linear, times the vertices' as they are
+            IwLit::Title Reads{ 0 };
+            Reads.SpecularReflectance = true;
+            IwLit::Lit(M, D, Reads);
+            D.VertexColorLinear = D.LitVertexColor;
             if (!D.Metalness.Empty()) D.MetalEnc = Materials::Description::MetalEncoding::Reflectance;
             // its lit shaders: alpha^2 = 2 / (1 + exp2(18 g)) (Chan 2018, slide 6; the DXBC)
             if (!D.Roughness.Empty() && D.Roughness.Invert) D.GlossRange[0] = 0.0f, D.GlossRange[1] = 18.0f, D.GlossBias = 1.0f;

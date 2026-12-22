@@ -1,6 +1,6 @@
 #pragma once
 
-#include "LayerPaint.h"
+#include "LayerStack.h"
 #include "ByteView.h"
 #include "NormalSlope.h"
 
@@ -70,13 +70,33 @@ namespace Materials
     }
 
     // A texture file (relative to the model file) and the channel holding the value (0..3 = rgba;
-    // colour maps use rgb). Invert: the value is 1 - sample (a gloss map read as roughness).
+    // colour maps use rgb). Invert: the value is 1 - sample (a gloss map read as roughness). It is
+    // sampled at uv' = (R(UVRotation) (uv - 0.5) + 0.5) * UVScale, the mesh's own UVs by default.
     struct Map
     {
         std::string Path;
         int Channel = 0;
         bool Invert = false;
+        float UVScale[2] = { 1, 1 };
+        float UVRotation = 0.0f;        // radians
+        // a normal map whose file holds its Z in blue: the mean variance the game's image has there (NormalVariance),
+        // set as the sidecar is written; < 0: none, the file's blue is the variance
+        float Variance = -1.0f;
         bool Empty() const { return Path.empty(); }
+    };
+
+    // How the variance of the normals under a texel, v = min((Base blue)^2 / 3, 1), blue the normal map's, roughens a
+    // surface or a layer: v (1 - Damp) + Damp, joined by the detail normal's Detail min(blue^2 / 3, 1): V their sum,
+    // or their maximum (Max). Gloss: 2^-g' = 2^-g + V, so roughness'^4 = 2 q / (1 + 2 q), q = r^4 / (2 (1 - r^4)) + V
+    // (Black Ops III and 4). Roughness: m'^4 = m^4 + (u^3 - u) / (6 u^2 - 2), u = 1 + V, m the map before
+    // RoughnessRange, or before Range without a map (Cold War).
+    struct NormalVariance
+    {
+        enum class Model { None, Gloss, Roughness };
+        Model How = Model::None;
+        float Base = 1.0f, Damp = 0.0f, Detail = 0.0f, Range[2] = { -1.0f, -1.0f };
+        bool Max = false;
+        bool Empty() const { return How == Model::None; }
     };
 
     // A colour gradient looked up by the mesh's first UV set: albedo.rgb *= G(U, v), where
@@ -95,22 +115,72 @@ namespace Materials
 
     // A colour mixed in by a mask: albedo.rgb *= lerp(1, Color, Mask[channel]). Color is linear.
     // Whole: no mask, the colour everywhere (the sidecar's "color_tint" without a "mask").
+    // SoftLight: lerp(albedo, soft(albedo, Color), Mask), soft and Branch ObjectColor's
     struct ColorTint
     {
         Map Mask;
         float Color[3] = { 1, 1, 1 };
         bool Whole = false;
+        bool Diffuse = false;   // the diffuse colour's alone: not where the colour's alpha (a linear reflectance) is a metal's
+        bool SoftLight = false, Branch = false;
         bool Empty() const { return Mask.Empty() && !Whole; }
+    };
+
+    // An object's own colour b under a tiled detail c, both linear, the material's albedo (tinted) the detail
+    // unless Over (then Image is the detail, over the albedo). Multiply: c b (Amount: c lerp(1, b, Amount));
+    // SoftLight: lerp(b, s, Amount), s = (1 - 2 c) b^2 + 2 c b, or, with Branch and where c's mean is over
+    // 0.5, max(2 c - 1, 0) sqrt(b) + 2 b (1 - c).
+    struct ObjectColor
+    {
+        enum class Mode { Multiply, SoftLight };
+        Map Image;
+        Mode How = Mode::Multiply;
+        bool Branch = false, Over = false;
+        bool TintAfter = false;         // the material's colour tint covers the result, not the albedo alone
+        float Amount = 1.0f;
+        int Layers = 0;                 // over the first layers alone, the others laid on the result (0: all)
+        bool Empty() const { return Image.Empty(); }
+    };
+
+    // A tree canopy's own light, as World at War's to Black Ops II's shaders give it to a placed model's
+    // leaves (their treeCanopy* constants): by the normal N' = normalize(lerp(N, P, Bend)), P the vertex's
+    // direction from Up inches under the model's origin; the level's light toward N', no less than Floor,
+    // times O = lerp(1, the vertex's alpha, Occlusion); the sun, where the game adds it to that light,
+    // SunScale sat(N'.L) + SunBias (OccludesSun: times O too). Scatter (Black Ops II's; none: white, one
+    // side lit): a lamp lights both sides, |N'.L|, times lerp(Scatter, 1, (1 -+ N'.V) / 2) seen from its own side, or
+    // from the other
+    struct CanopyLight
+    {
+        bool On = false, OccludesSun = false;
+        float Bend = 0, Up = 0, Occlusion = 0, Floor = 0, SunScale = 1, SunBias = 0;
+        float Scatter[3] = { -1, -1, -1 };
+        // Black Ops: the grid's sun x lerp(this, 1, 0.5 + 0.5 sign(N'.v) sqrt|N'.v|), v to the eye
+        float SunThrough[3] = { -1, -1, -1 };
     };
 
     // Light passing through a thin surface from behind (a leaf, a pod's shell): what comes out on
     // the viewer's side is the light reaching the far side times albedo.rgb * Color * Image[channel]
-    // (Invert: the map is a thickness, 1 - sample). Color is linear.
+    // (Invert: the map is a thickness, 1 - sample). Color is linear. Power: the albedo's (a tree's leaves:
+    // its square root; 0: not times it; Hue: then times it over its brightest channel). Whole: no map, the same
+    // everywhere. Srgb: the map is read as a colour.
     struct Backlight
     {
         Map Image;
-        float Color[3] = { 1, 1, 1 };
-        bool Empty() const { return Image.Empty(); }
+        float Color[3] = { 1, 1, 1 }, Power = 1.0f;
+        bool Whole = false, Srgb = false, Hue = false;
+        bool Empty() const { return Image.Empty() && !Whole; }
+    };
+
+    // A pane of glass over what lies behind it, as Treyarch's glass shaders write it: its opacity a (Opacity, < 0:
+    // the colour map's alpha) carried to 1 at a grazing view, a' = a + (1 - a)(1 - n.v)^3.4; its body's
+    // colour lit times a' (HasBody: Body in place of the colour map's), the frame behind times (1 - a') T, its
+    // reflection whole. T: 1, or a thick pane's 1 + a' (Transmit e^(-Absorb thickness / n.v) - 1),
+    // Thickness[channel] the thickness (Thick; no map: 1).
+    struct GlassPane
+    {
+        bool On = false, HasBody = false, Thick = false;
+        float Opacity = -1.0f, Body[3] = { 0, 0, 0 }, Absorb[3] = { 0, 0, 0 }, Transmit = 1.0f;
+        Map Thickness;
     };
 
     // A map that sets the alpha in place of the colour map's: alpha = saturate((Image[channel] at
@@ -120,9 +190,13 @@ namespace Materials
     {
         Map Image;
         float Low = 0.0f, High = 1.0f;
-        float UVScale[2] = { 1, 1 };
+        float UVScale[2] = { 1, 1 }, UVOffset[2] = { 0, 0 }, UVRotation = 0.0f;   // Map's turn and scale, then + UVOffset
         bool Fades = false;
         float Soft = 0.0f, Ramp = 1.0f;
+        // > 0: the reveal is saturate((2 V^2 - Image[channel]) Sharp) in its place (the Infinity Ward engine
+        // since Advanced Warfare). Times: the alpha is the reveal times this map's channel too
+        float Sharp = 0.0f;
+        Map Times;
         bool Empty() const { return Image.Empty(); }
     };
 
@@ -149,6 +223,8 @@ namespace Materials
         float NormalScale = 1.0f;
         float RoughnessValue = -1.0f;   // < 0: none (the material's own roughness)
         float RoughnessRange[2] = { -1.0f, -1.0f };   // as Description::RoughnessRange
+        NormalVariance Variance;        // Base of the material's normal map, Detail of the layer's; empty: none
+        float GlossRange[2] = { -1.0f, -1.0f };       // as Description::GlossRange (bias 2)
         float UVScale[2] = { 1, 1 }, MaskUVScale[2] = { 1, 1 };
         float UVRotation = 0.0f;        // radians
         float Tint[3] = { 1, 1, 1 };    // linear
@@ -166,23 +242,41 @@ namespace Materials
         // shaders, "<op><k>c<k>" in the technique set): Lerp lerp(below, c, w); Alpha ("b")
         // lerp(below, c, a w); Multiply ("m") below * lerp(1, c, w); Test ("t") c where a w >= 0.5;
         // Add ("a") below + c a w; Cover ("b" whose alpha is a gloss) lerp(below, c, w)
+        // A Lerp layer with a Mask and VertexAlpha: w the mask times the vertices' alpha V, or with a Reveal
+        // {k, e} the curve below, a the mask and w = saturate(0.998 V + 0.001) (Black Ops 4, Cold War)
         enum class Blend { Lerp, Alpha, Multiply, Test, Add, Cover };
         Blend Over = Blend::Lerp;
         // Alpha's cover in place of a w, {k, e} (Black Ops II's alphaRevealParms; k 0: none): the layer
         // appears where its alpha is highest first, saturate((a - lo) / (hi - lo)),
         // lo = saturate(1 - w - k w^e), hi = saturate(1 - w + k (1 - w)^e)
         float Reveal[2] = { 0, 0 };
+        // its opacity a in place of its colour's alpha; the map its Reveal is read of, its cover then a times
+        // the reveal: Reveal's curve, or RevealSharp k: saturate((2 w^2 - v) k). MultiplyAlpha: Multiply's w is a w
+        Map OpacityMap, RevealMap;
+        float RevealSharp = 0.0f;
+        bool MultiplyAlpha = false;
+        // its own reflectance (as the material's MetalEnc), else MetalnessValue (< 0: the material's stays) by the same
+        // cover; a "blend" layer's Roughness covers the material's before its gloss curve
+        Map Metalness;
+        float MetalnessValue = -1.0f;
+        float SpecularValue = -1.0f;   // without a Specular map: the texel its cover puts in place of the material's (< 0: none)
         // a "blend" layer's maps at uv * UVScale + UVOffset, its cover times WeightValue (a screen's)
+        // (a Lerp layer's too, after its turn; MaskUVOffset, MaskUVRotation its Mask's)
         float UVOffset[2] = { 0, 0 }, WeightValue = 1.0f;
+        float MaskUVOffset[2] = { 0, 0 }, MaskUVRotation = 0.0f;
         // its cover also times a map's channel to a power, on the mesh's UVs (two-tile rocks, embers);
         // its colour times ColorScale (before the colour's gamma) and, when set, another map's channel
         bool VertexAlpha = false;   // its cover times the vertex colour's alpha too
+        char VertexChannel = 'a';   // or, for a Lerp layer, times this channel of the vertex colour, linear (Black Ops III's flags: r)
         Map WeightMap, ColorMap;
         float WeightGamma = 1.0f, ColorScale[3] = { 1, 1, 1 };
         // Black Ops' composites: its specular map, and its Normal, cover the material's own (as
         // stored, before decoding) by the same cover as its colour: lerp by a w (Alpha, Add), w
         // (Lerp, Multiply), a w >= 0.5 (Test); not a detail normal
         Map Specular;
+        // Specular is a metal's mask, and what it reflects (Description::SpecularMetal)
+        bool SpecularMetal = false;
+        float SpecularTint[3] = { 1, 1, 1 };
         // its own occlusion, covering the material's by the same cover; none: it covers it by 1
         // (Black Ops: a channel of Specular, when that map packs it)
         Map Occlusion;
@@ -213,6 +307,8 @@ namespace Materials
         float SlopeScale[2] = { 1, 1 }, SlopeBias[2] = { 0, 0 };
         float Far[3] = { 0, 0, 0 }, FarFade = 0.0f;
         Map Environment, ReflectMap;
+        Map FacingMap;              // the Albedo is what is seen at a grazing view, this straight down (read as it is)
+        float BodyScale = 1.0f;     // both times this
         float Reflect[3] = { 1, 1, 1 };
         float Horizon[3] = { 0, 0, 0 }, HorizonFade[2] = { 0, 0 };   // the fade's slope per game inch, 0: none
         bool ReflectLit = false, Fresnel = true;
@@ -224,6 +320,8 @@ namespace Materials
         // War), 2 saturate(lerp(x, y, (1 - n.v)^z)) (Call of Duty 4)
         int FalloffKind = 0;
         float Falloff[3] = { 0, 0, 0 };
+        Map ByAngle;                // its body's colour, a strip read at u = (1 - n.v)^2, squared (the Infinity Ward seas)
+        float ByAngleScale = 1.0f;  // that colour times this (WWII's seas: 0.2 to 0.45)
         bool VertexColor = false;   // its body is the vertices' colour, whole where their alpha is 1 (a sea)
         float DepthFade = 0.0f;     // per game inch, 0: none
         bool DepthCurve = false;
@@ -248,6 +346,15 @@ namespace Materials
         // Scatter to Body by F0 + (1 - F0)(1 - n.v)^5, [0] shallow, [1] deep; Mirror: what it reflects, at any angle
         Map Control;
         float Body[2][3] = {}, Scatter[2][3] = {}, BedScale[4] = { 1, 1, 0, 0 }, Mirror = 0.0f;
+        // an open sea (Black Ops 4, Cold War): no colour of its own, the level's water seen through its depth, at most
+        // SeaDepth game inches (the scene's extras.sea: what it absorbs and scatters)
+        bool Sea = false;
+        float SeaDepth = 1500.0f;
+        // the waves laid on the world, Waves[0] the normal map's and, when WavesHi is set, [1] and [2] that
+        // map's, their slopes times HiSlope[0] + HiSlope[1]: {scale x, y, c, s}: uv = (sx x c - sy y s, sx x s + sy y c),
+        // c and s the first's; the slopes along that frame. Waves[0][0] = 0: by the UVs
+        float Waves[3][4] = {}, HiSlope[2] = { 0, 0 };
+        Map WavesHi;
     };
 
     // A second colour covering the upward faces (snow on crates and rocks): its colour map, laid by
@@ -262,14 +369,30 @@ namespace Materials
         bool Empty() const { return Albedo.Empty(); }
     };
 
+    // A level-wide cover (moss, snow, dust: Black Ops III's volume_weathergrime) on what faces one way: its colour
+    // times Tint, gloss (GlossRange) and normal over the material's own by
+    // w = BreakUp[channel] saturate((saturate(N . Direction)^Harshness - Threshold) / max(1 - Threshold, 0.0001)),
+    // N the bumped world normal. Linear; the maps at Map's placement.
+    struct WeatherCover
+    {
+        Map Albedo, Roughness, Normal, BreakUp;
+        float Tint[3] = { 1, 1, 1 }, Direction[3] = { 0, 0, 1 };
+        float Threshold = 0.0f, Harshness = 1.0f, GlossRange[2] = { -1.0f, -1.0f }, NormalStrength = 1.0f;
+        bool Empty() const { return Albedo.Empty() || BreakUp.Empty(); }
+    };
+
     struct Description
     {
         std::string Name;
         WaterSurface Water;
+        WeatherCover Weather;           // empty: none
         TopCover Cover;                 // empty: none
         Gradient Tint;                  // empty: none
         ColorTint Color;                // empty: none (applied before Tint)
+        ObjectColor Object;             // empty: none (applied after them)
         std::vector<Layer> Layers;      // when set, the colour (and roughness) is theirs; Normal is the base
+        bool LayersLinear = false;      // "blend" layers mixed after the colours' gamma, not before
+        LayerStack Stack;               // empty: none (LayerStack.h)
         Map Albedo;                     // sRGB colour, alpha in a
         // the colour map's encoding when it is not sRGB: 2.0 for Black Ops and BO2's (Treyarch's
         // BO3 ports of the same textures are srgb((c/255)^2), measured on their Zombies Chronicles)
@@ -286,6 +409,15 @@ namespace Materials
         bool Decal = false;
         // the opacity times the vertex colour's alpha (Call of Duty 1 and 2: snow, mud, grass over one another)
         bool VertexAlpha = false;
+        // the opacity is the first layer's own weight (MapScene's LayerWeights, R): a composite drawn over another
+        // that covers the rest (Ghosts' "*a71n_72dn" over its "*r71n_72dn")
+        bool WeightAlpha = false;
+        // the opacity to this power, last (Black Ops and II's blended sets write its square root)
+        float AlphaPower = 1.0f;
+        // World at War's reflection: the probe's texel times the specular map's times x + y 2^(z |n.v|)
+        // (envMapParms), display values; y < 0 and x < 0: another game's
+        float Reflect[3] = { -1, -1, 0 };
+        CanopyLight Canopy;
         // the game gives it no highlight and no reflection (Call of Duty 1 and 2: no specular map; Black
         // Ops II's lit sets without a specular map or a gloss)
         bool Matte = false;
@@ -310,8 +442,12 @@ namespace Materials
         bool AdditiveLit = false;
         // an additive colour added on display values, unlit (Black Ops II's); Solid: its alpha unread
         bool AdditiveDisplay = false, AdditiveSolid = false;
+        // an additive card's colour times f lerp(End, Begin, f), f = saturate((n.v)^2 Scale + Bias), display
+        // values (World at War's god rays: falloffParms.zw, falloffBeginColor, falloffEndColor); Scale 0: none
+        struct { float Scale = 0, Bias = 0, Begin[3] = { 1, 1, 1 }, End[3] = { 1, 1, 1 }; } FacingFade;
         // a lit colour is the colour map's times the vertices', on display values (Call of Duty 4's)
         bool LitVertexColor = false;
+        bool VertexColorLinear = false;   // times the vertices' as they are, on the linear colour (WWII's)
         // the colour is drawn as it is, no light nor shadow on it (a backdrop's cloud card)
         bool Unlit = false;
         // an unlit or additive colour's light in a map: the colour (times the vertices' when
@@ -319,6 +455,9 @@ namespace Materials
         // colour times it is the square of what the game writes to the frame, past the exposure
         bool UnlitVertexColor = false;
         float UnlitScale = 1.0f, UnlitDisplay = 0.0f;
+        // > 0: that colour (an unlit or additive one's) times this is light in the unit of the game's sun and lamps
+        // (MapScene::LampUnit), the import script's to turn into the scene's
+        float UnlitLight = 0.0f;
         // added to the colour on display values: colour + (texel - 0.5), its texture at uv * DetailScale
         Map Detail;
         float DetailScale[2] = { 1, 1 };
@@ -339,6 +478,10 @@ namespace Materials
         // Ops 7: dielectric 8-12 of 255, metal ~250). FromReflectance below.
         enum class MetalEncoding { Linear, Reflectance, ReflectanceLinear };
         MetalEncoding MetalEnc = MetalEncoding::Linear;
+        // the reflectance is the map's value * [0] + [1] (Modern Warfare 2019 on: a colour map's alpha has
+        // its range; [10/255, 0] under a colour map without an alpha, a non-metal)
+        float ReflectanceRange[2] = { 1.0f, 0.0f };
+        bool HasReflectanceRange() const { return ReflectanceRange[0] != 1.0f || ReflectanceRange[1] != 0.0f; }
         Map Specular;                   // sRGB F0 colour, used when Metalness is empty
         // the specular map's encoding when it is not sRGB: 2.0 where the game's shaders square its
         // sample (MW2, MW3, CoD Online, Black Ops, BO2, Ghosts), the value map^2
@@ -352,6 +495,9 @@ namespace Materials
         // SpecularTint linear. False: the map is the F0 colour itself.
         bool SpecularMask = false;
         float SpecularTint[3] = { 1, 1, 1 };
+        // That mask m is a metal's: the diffuse is the albedo times 1 - m, F0 = lerp(0.04, SpecularTint, m)
+        // (Treyarch's gbuffer shaders). False: only F0 = SpecularTint * m is drawn
+        bool SpecularMetal = false;
         // The gloss (a roughness map read inverted) the map's 0..1 spans, on Black Ops III's 0..17
         // scale (its glossRange: min, max; log2 of the specular power, as its gbuffer shader reads
         // it): the material's constants (BO3, BO4), else the power the game's lit shaders take of
@@ -369,13 +515,19 @@ namespace Materials
         // unless FilmHighlight (water running over a surface)
         float FilmF0 = 0.0f;
         bool FilmHighlight = false;
-        // the roughness a roughness map's 0..1 spans, linearly (Cold War's perceptualRoughnessRange); [0] < 0: the map's
+        // the roughness a roughness map's 0..1 spans, linearly (Cold War's perceptualRoughnessRange); [0] < 0: the map's.
+        // An inverted map's (a gloss g): what 1 - g spans (GlossSpan)
         float RoughnessRange[2] = { -1.0f, -1.0f };
         Map Occlusion;
         // the occlusion is saturate(map^OcclusionGamma + OcclusionBias)
         float OcclusionGamma = 1.0f, OcclusionBias = 0.0f;
+        bool OcclusionReflections = false;   // it darkens what the surface reflects, not its diffuse colour
         // the normal map at uv * NormalUVScale + NormalUVOffset, its slopes times NormalStrength
         float NormalUVScale[2] = { 1, 1 }, NormalUVOffset[2] = { 0, 0 }, NormalStrength = 1.0f;
+        // a tiled normal map whose slopes, times its strength, add to the normal map's (encoded as it is)
+        Map DetailNormal;
+        float DetailNormalStrength = 1.0f;
+        NormalVariance Variance;        // Detail of the detail normal; empty: none
         Map Emissive;                   // sRGB colour
         float EmissiveColor[3] = { 1, 1, 1 };   // the emission times this (linear)
         float EmissiveUVScale[2] = { 1, 1 };    // its map at uv * this (an animated picture's first one)
@@ -389,7 +541,13 @@ namespace Materials
         // the emission is also its map's alpha times this map, and covers what lies behind it: its
         // luminance is added to the opacity (Black Ops III's screens and holograms)
         bool EmissiveCovers = false;
+        // what the shader multiplies it by (hdrScale; < 0: not known): in the unit of the map's light, or
+        // relative to the frame's own exposure (EmissiveRelative); and a falloff by the view's angle,
+        // (n.v)^p or, inverted, (1 - n.v)^p (0: none)
+        float EmissiveScale = -1.0f, EmissiveFalloff = 0.0f;
+        bool EmissiveRelative = false, EmissiveFalloffInvert = false;
         Backlight Transmission;         // empty: none
+        GlassPane Glass;
         Opacity AlphaMap;               // empty: the colour map's alpha
         AlphaMode Alpha = AlphaMode::Opaque;
         float AlphaCutoff = 0.5f;
@@ -435,6 +593,12 @@ namespace Materials
     inline float RoughnessFromGloss(float G, const Description& D)
     {
         return RoughnessFromGloss(G, D.GlossRange, D.GlossBias, D.GlossSqrt);
+    }
+    // A gloss under a scale and a bias (Modern Warfare 2019 on: roughness 1 - (map * Scale + Bias)) as the
+    // RoughnessRange of its inverted map
+    inline void GlossSpan(float Scale, float Bias, float (&Range)[2])
+    {
+        Range[0] = std::max(1.0f - Scale - Bias, 0.0f), Range[1] = std::clamp(1.0f - Bias, 0.0f, 1.0f);
     }
     // A roughness map's sample (0..1) as the roughness: Invert, the sample is a gloss g, else a
     // roughness-like value whose gloss is 1 - it (Black Ops' specular alpha); through the gloss curve
@@ -482,7 +646,6 @@ namespace Materials
         std::string Name, Techset;
         std::vector<Image> Images;
         std::vector<std::vector<uint8_t>> Constants;   // the game's constant bytes, by its own block index
-        std::vector<LayerPaint> Paints;                 // XMaterial_t::Paints
         int SortKey = -1;                               // the game's sort key, -1 when unknown
         bool MultipliesTarget = false;                  // XMaterial_t::MultipliesTarget
         bool AlphaTested = false;                       // XMaterial_t::AlphaTested
@@ -497,6 +660,9 @@ namespace Materials
     // pixel shaders): "recipe" and the constant offsets it names; null when none.
     using Recipe = std::map<std::string, std::string>;
     const Recipe* ShadingRecipe(const std::string& Profile, const std::string& Techset);
+    // Its row of the surfaces' block (graywolf-tools' zonekit/shading_surface.py, "gbuffer" rows, several
+    // technique sets a row): how the gbuffer shader makes its colour, gloss, reflectance and normal
+    const Recipe* SurfaceRecipe(const std::string& Profile, const std::string& Techset);
     // The float at a recipe field's offset in Block (the field a decimal or 0x offset), else Default.
     float RecipeFloat(const Recipe& R, const std::string& Field, ByteView Block, int Component, float Default);
 
@@ -513,6 +679,8 @@ namespace Materials
         AdapterRegistration(const char* Engine, const IAdapter& Adapter);   // the game's Games/<ENGINE>
     };
     const IAdapter& AdapterFor(const std::string& Engine);   // the engine's, else the default
+    // whether anything of D is drawn by its mesh's vertex colours (materials.py's wants_vertex_alpha)
+    bool ReadsVertexColors(const Description& D);
     const IAdapter& DefaultAdapter();                  // texture name suffixes
     // The pre-PBR games' (colorMap, normalMap, specularMap, its alpha a gloss or, AlphaIsRoughness,
     // a roughness (Black Ops: the BO3 gloss of the same textures is 255 - alpha); ColourGamma2: the

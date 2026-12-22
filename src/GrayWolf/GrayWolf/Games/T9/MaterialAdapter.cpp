@@ -34,9 +34,13 @@ namespace
             if (M.Techset.rfind(Prefix, 0) != 0) return;
             // (the name's hash, 60 of its bits)
             const uint64_t Techset = std::stoull(M.Techset.substr(Prefix.size()), nullptr, 16) & 0x0FFFFFFFFFFFFFFFull;
+            const Materials::Recipe* Surface = Materials::SurfaceRecipe("t9", std::format("{:#x}", Techset));
+            const auto AddSurface = [&] {
+                if (M.Constants.size() > 1) TreyarchMaterials::DescribeSurface(Surface, { M.Constants[1], M.Constants[0] }, M, D);
+            };
             const Materials::Recipe* R = Materials::ShadingRecipe("t9", std::format("{:#x}", Techset));
-            if (R == nullptr) return;
-            if (R->count("water_reach") && !M.Constants.empty() && TreyarchMaterials::DescribeWater(*R, M.Constants[0], M, D)) return;
+            if (R == nullptr) return AddSurface();
+            if (!M.Constants.empty() && TreyarchMaterials::DescribeWater(*R, M.Constants[0], M, D)) return;
             const Materials::AlphaMode Alpha = D.Alpha;
             if (M.Constants.size() > 1)
             {
@@ -50,8 +54,14 @@ namespace
                 if (D.Layers.empty()) TreyarchMaterials::DescribeColorTint(*R, M.Constants[0], M, D, false);   // the layers carry their own tints
                 TreyarchMaterials::DescribeEmission(*R, M.Constants[0], M, D);
             }
-            TreyarchMaterials::DescribeState(*R, D);
-            if (!M.Constants.empty()) TreyarchMaterials::DescribeDarkening(*R, M.Constants[0], M, D);
+            TreyarchMaterials::DescribeState(*R, D, &M);
+            if (M.Constants.empty()) return AddSurface();
+            TreyarchMaterials::DescribeDarkening(*R, M.Constants[0], M, D);
+            TreyarchMaterials::DescribeGlass(*R, M.Constants[0], M, D);
+            const auto Pass = R->find("scatter_technique");
+            const size_t Block = Pass != R->end() && Pass->second == "13" ? 1 : 0;   // the gbuffer shader's: the instance data
+            if (Block < M.Constants.size()) TreyarchMaterials::DescribeThrough(*R, M.Constants[Block], M, D);
+            AddSurface();
         }
     };
     const ColdWarMaterials Adapter;

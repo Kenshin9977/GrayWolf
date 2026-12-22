@@ -15,8 +15,9 @@ class MappedFile
 public:
     MappedFile() = default;
     ~MappedFile() { Close(); }
-    MappedFile(MappedFile&& O) noexcept : View(O.View), Bytes(O.Bytes)
+    MappedFile(MappedFile&& O) noexcept : File(O.File), View(O.View), Bytes(O.Bytes)
     {
+        O.File = INVALID_HANDLE_VALUE;
         O.View = nullptr;
         O.Bytes = 0;
     }
@@ -25,8 +26,8 @@ public:
         if (this != &O)
         {
             Close();
-            View = O.View, Bytes = O.Bytes;
-            O.View = nullptr, O.Bytes = 0;
+            File = O.File, View = O.View, Bytes = O.Bytes;
+            O.File = INVALID_HANDLE_VALUE, O.View = nullptr, O.Bytes = 0;
         }
         return *this;
     }
@@ -37,23 +38,30 @@ public:
     bool Open(const std::filesystem::path& Path)
     {
         Close();
-        const HANDLE F = CreateFileW(Path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                     FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (F == INVALID_HANDLE_VALUE) return false;
+        // the handle is kept as long as the view: without it, another process renaming a new file over this one frees it,
+        // and the pages not read yet read as zeros, with no error
+        File = CreateFileW(Path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (File == INVALID_HANDLE_VALUE) return false;
         LARGE_INTEGER Size{};
-        const HANDLE Map = GetFileSizeEx(F, &Size) && Size.QuadPart > 0 ? CreateFileMappingW(F, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
-        CloseHandle(F);
-        if (Map == nullptr) return false;
-        // (the view keeps the mapping alive)
-        View = MapViewOfFile(Map, FILE_MAP_READ, 0, 0, 0);
-        CloseHandle(Map);
-        if (View == nullptr) return false;
+        const HANDLE Map = GetFileSizeEx(File, &Size) && Size.QuadPart > 0 ? CreateFileMappingW(File, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
+        if (Map != nullptr)
+        {
+            View = MapViewOfFile(Map, FILE_MAP_READ, 0, 0, 0);
+            CloseHandle(Map);
+        }
+        if (View == nullptr)
+        {
+            Close();
+            return false;
+        }
         Bytes = (size_t)Size.QuadPart;
         return true;
     }
     void Close()
     {
         if (View != nullptr) UnmapViewOfFile(View);
+        if (File != INVALID_HANDLE_VALUE) CloseHandle(File);
+        File = INVALID_HANDLE_VALUE;
         View = nullptr;
         Bytes = 0;
     }
@@ -63,6 +71,7 @@ public:
     bool IsOpen() const { return View != nullptr; }
 
 private:
+    HANDLE File = INVALID_HANDLE_VALUE;
     void* View = nullptr;
     size_t Bytes = 0;
 };

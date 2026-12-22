@@ -78,6 +78,7 @@ namespace
         Put("roughness", D.Roughness, Rough);
         Output Metal = Grey("_metalness", D.Metalness);
         Metal.Metal = D.MetalEnc;
+        Metal.ReflectanceRange[0] = D.ReflectanceRange[0], Metal.ReflectanceRange[1] = D.ReflectanceRange[1];
         Put("metalness", D.Metalness, Metal);
         Output Spec = D.SpecularMask ? Grey("_specular", D.Specular) : Rgb("_specular");   // a mask: its channel (the tint not applied)
         Spec.Gamma = D.SpecularGamma;
@@ -162,11 +163,11 @@ namespace
                 if (O.GlossRange[0] >= 0.0f)
                     Q[0] = (uint8_t)std::lround(std::clamp(Materials::RoughnessFromSample(P[O.Channel] / 255.0f, O.Invert, O.GlossRange, O.GlossBias, O.GlossSqrt), 0.0f, 1.0f) * 255.0f);
                 else if (O.RoughnessRange[0] >= 0.0f)
-                    Q[0] = (uint8_t)std::lround(std::clamp(O.RoughnessRange[0] * 255.0f + (O.RoughnessRange[1] - O.RoughnessRange[0]) * P[O.Channel], 0.0f, 255.0f));
+                    Q[0] = (uint8_t)std::lround(std::clamp(O.RoughnessRange[0] * 255.0f + (O.RoughnessRange[1] - O.RoughnessRange[0]) * (O.Invert ? 255 - P[O.Channel] : P[O.Channel]), 0.0f, 255.0f));
                 else if (O.Metal != Materials::Description::MetalEncoding::Linear)
                 {
                     float M = 0, F0 = 0;
-                    Materials::FromReflectance(O.Metal, P[O.Channel] / 255.0f, M, F0);
+                    Materials::FromReflectance(O.Metal, P[O.Channel] / 255.0f * O.ReflectanceRange[0] + O.ReflectanceRange[1], M, F0);
                     Q[0] = (uint8_t)std::lround(M * 255.0f);
                 }
                 else Q[0] = O.Invert ? (uint8_t)(255 - P[O.Channel]) : P[O.Channel];

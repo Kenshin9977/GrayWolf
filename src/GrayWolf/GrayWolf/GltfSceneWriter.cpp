@@ -162,6 +162,12 @@ int GltfSceneWriter::AddMesh(const std::string& name, const std::vector<Part>& p
                 m_accessors.push_back({view, GL_FLOAT, (int)p.verts->size(), "SCALAR", false, {}, {}, false});
                 m.prims.back().exposureAcc = (int)m_accessors.size() - 1;
             }
+            if (p.probes && p.probes->size() == p.verts->size())
+            {
+                const int view = PushView(p.probes->data(), p.probes->size() * sizeof(float), TARGET_ARRAY);
+                m_accessors.push_back({view, GL_FLOAT, (int)p.verts->size(), "SCALAR", false, {}, {}, false});
+                m.prims.back().probeAcc = (int)m_accessors.size() - 1;
+            }
             if (p.lightmapUvs && p.lightmapUvs->size() == p.verts->size() * 2)
             {
                 const int view = PushView(p.lightmapUvs->data(), p.lightmapUvs->size() * sizeof(float), TARGET_ARRAY);
@@ -386,6 +392,8 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
                 attrs["_BAKED_LIGHT"] = p.lightAcc;
             if (p.exposureAcc >= 0)
                 attrs["_PROBE_EXPOSURE"] = p.exposureAcc;
+            if (p.probeAcc >= 0)
+                attrs["_REFLECTION_PROBE"] = p.probeAcc;
             if (p.lightmapUvAcc >= 0)
                 attrs["_LIGHTMAP_UV"] = p.lightmapUvAcc;
             json prim = {{"attributes", attrs}, {"indices", p.idxAcc}, {"mode", 4}};

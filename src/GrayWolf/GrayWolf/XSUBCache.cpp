@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <format>
 #include <thread>
 #include <unordered_set>
 
@@ -193,18 +194,20 @@ void XSUBCache::LoadPackageCache(const std::string& BasePath)
     const std::string Kept = KeptFile(BasePath, ".xsk"), Key = KeptKey("*.xsub", "xsub");
     if (!LoadKept(Kept, Key, &PackageVersions))
     {
+        const size_t Before = Faults();
         FileSystem->EnumerateFiles("*.xsub", [this](const std::string& name, const size_t size)
         {
             try
             {
                 this->LoadPackage(name);
             }
-            catch (...)
+            catch (const std::exception& E)
             {
-
+                NoteFault(name, std::string("its table was not read: ") + E.what());
             }
         });
-        SaveKept(Kept, Key, &PackageVersions);
+        // a table that lacks a package is this run's alone: kept, every later run would lack it too
+        if (Faults() == Before) SaveKept(Kept, Key, &PackageVersions);
     }
     LoadOnDemandCache(BasePath);
 
@@ -431,8 +434,20 @@ bool XSUBCache::LoadPackage(const std::string& FilePath)
 
     // TODO: Implement read, seek, etc. right in this handle class.
     auto Reader = CoDFileHandle(FileSystem->OpenFile(FilePath, "r"), FileSystem.get());
+    if (!Reader.IsValid())
+    {
+        NoteFault(FilePath, "did not open, its table was not read", GetLastError());
+        return false;
+    }
 
-    auto Header = Reader.Read<BOCWXSubHeader>();
+    BOCWXSubHeader Header{};
+    // (an empty one is a part of the game the user did not install)
+    if (Reader.Size() < sizeof(Header)) return true;
+    if (Reader.Read(reinterpret_cast<uint8_t*>(&Header), sizeof(Header)) != sizeof(Header))
+    {
+        NoteFault(FilePath, "its header was not read", GetLastError());
+        return false;
+    }
 
     // Check if we have data (Type 3 is data, others are just metadata and refs)
     if (Header.Type != 3)
@@ -443,7 +458,8 @@ bool XSUBCache::LoadPackage(const std::string& FilePath)
     {
         Reader.Seek(Header.HashOffset, SEEK_SET);
         std::vector<XSub23HashEntry> Table((size_t)Header.HashCount);
-        Reader.Read(reinterpret_cast<uint8_t*>(Table.data()), 0, Table.size() * sizeof(XSub23HashEntry));
+        if (Reader.Read(reinterpret_cast<uint8_t*>(Table.data()), 0, Table.size() * sizeof(XSub23HashEntry)) != Table.size() * sizeof(XSub23HashEntry))
+            NoteFault(FilePath, "its table was not read whole", GetLastError());
         for (const auto& Entry : Table)
         {
             PackageCacheObject NewObject;
@@ -535,9 +551,17 @@ std::unique_ptr<uint8_t[]> XSUBCache::ExtractPackageObject(uint64_t CacheID, uin
                 // only the read holds the lock: the decode runs beside the other threads' reads
                 std::lock_guard<std::shared_mutex> Guard(ReadMutex);
                 auto Reader = CoDFileHandle(FilesOf(CacheInfo.PackageFileIndex)->OpenFile(XPAKFileName, "r"), FilesOf(CacheInfo.PackageFileIndex));
-                Reader.Seek(CacheInfo.Offset, SEEK_SET);
-                if (Reader.Read(Stored.data(), 0, Stored.size()) != Stored.size())
+                if (!Reader.IsValid())
+                {
+                    NoteFault(XPAKFileName, "did not open", GetLastError());
                     return nullptr;
+                }
+                Reader.Seek(CacheInfo.Offset, SEEK_SET);
+                if (const size_t Got = Reader.Read(Stored.data(), 0, Stored.size()); Got != Stored.size())
+                {
+                    NoteFault(XPAKFileName, std::format("{} of {} bytes read at {:x}", Got, Stored.size(), CacheInfo.Offset), Got == 0 ? GetLastError() : 0);
+                    return nullptr;
+                }
             }
             // version 21 does not index the size: an unframed object is its stored bytes, a framed
             // one as big as its blocks make it
@@ -565,7 +589,10 @@ std::unique_ptr<uint8_t[]> XSUBCache::ExtractPackageObject(uint64_t CacheID, uin
             {
                 std::vector<uint8_t> Object((size_t)Size);
                 if (!DecodeXSub23(Stored, CacheID, Object))
+                {
+                    NoteFault(XPAKFileName, std::format("object {:016x} did not decode ({} bytes at {:x})", CacheID, Stored.size(), CacheInfo.Offset));
                     return nullptr;
+                }
                 if (!Object.empty()) std::memcpy(Result.get(), Object.data(), Object.size());
             }
             ResultSize = (uint32_t)Size;

@@ -55,7 +55,7 @@ and `soundfile` packages. Every zone is read to its end, with the meshes, materi
 models share, and the maps' collision brushes. The weapons' view models (composites) are written
 whole when their parts are in the zone. Materials are read as the game's shaders read them
 (packed specular maps, weapon camos as a colour layer: [Export formats](export-formats.md)); maps
-get their sun but no lightmaps or reflection probes. A few placed models whose mesh is another
+get their sun and their baked light ([Maps](maps.md#baked-lighting-black-ops-ii)), but no reflection probes. A few placed models whose mesh is another
 zone's asset (5 on favela_escape and dc_whitehouse) are left out.
 
 **Modern Warfare II** (2022) is read from Steam's copy (the DMZ beta: multiplayer and DMZ) and from the
@@ -184,7 +184,8 @@ output folder, or "Open export log") is welcome.
   layers Blender draws by their vertex weights ([Blended surfaces](maps.md#blended-surfaces)). Black Ops and Black Ops II also write their baked lightmaps (UVs, the three pages as HDR/PNG images;
   Black Ops II its reflection probes too: [Maps](maps.md#baked-lighting-black-ops-ii)). Black Ops III bakes its
   probe lighting into every map ([Baked lighting](maps.md#baked-lighting-black-ops-iii); off or raw
-  with `--map-lighting`). Both give their sun, a sun lamp in Blender over the baked light
+  with `--map-lighting`). Both give their sun, a sun lamp in Blender over the baked light; Modern Warfare 2019, Vanguard, MWII, MWIII, Black Ops 6
+  and 7 and Modern Warfare 4 give their lightmaps, their models' light, their sun and lamps too
   ([The sun](maps.md#the-sun)). Where a map goes (Blender, Radiant, the
   Black Ops III Mod Tools): see [Maps](maps.md).
 - **Scripts**: GSC/CSC, as compiled files or decompiled (`--decompile`) through
@@ -211,16 +212,20 @@ output folder, or "Open export log") is welcome.
 - **Camos in the viewport** (Black Ops 4, Cold War, Black Ops 6 and 7, Infinite Warfare, Modern Warfare
   2019, MWII, MWIII, Modern Warfare 4, Vanguard): a weapon or weapon part previewed from Extract has a
   **Camo** button; it lists the camos that weapon can wear (its own first, then the general ones by
-  display name; searchable, the animated ones marked) and shows the one picked on the weapon, moving as the game's shaders move it, with a pause. The first opening reads the weapon's zone
-  whole, and once per game version the camos of the install (up to a minute); the next camos take from
-  one to a few seconds. What the game drives itself (a kill count, the time since a kill) stays at one
-  value. In Modern Warfare 2019 a weapon is offered its own game's camos (Cold War's weapons in its
+  display name; searchable, the animated ones marked) and shows the one picked on the weapon, moving as the game's shaders move it, with a pause. The
+  list is the whole install's, whichever zone the weapon is read from (a map's prop, the menu's model); once
+  per game version the camos of the install are read, in the background when the game is picked (up to a
+  minute). The list is then ready with the preview; a camo picked takes from one to a few seconds. A model whose
+  materials no camo of the game covers (most equipment, many signature versions of a weapon) says so. What the game drives itself (a kill count, the time since a kill) stays at one
+  value. A Black Ops 4 camo that changes in play shows its first stage: Gold is plain until the weapon is
+  Pack-a-Punched. In Modern Warfare 2019 a weapon is offered its own game's camos (Cold War's weapons in its
   Warzone files, Cold War's; Vanguard's camos are there without its weapons: `--camo` by name only); its
   Damascus and Obsidian do not move in the game. In Infinite Warfare the models that take one are those
   named `..._camo`. The weapon parts of MWII and MWIII (a receiver, a barrel: each in a zone of its own)
   are in Extract's list, found by the weapon's name ("M4"); an index made before them gets them once, by
   reading those zones again (half a minute for MWII, two or three minutes for MWIII). With no camo, the
-  crystals and gems of a Black Ops 4 weapon are left out of the preview; they stay in its export.
+  crystals and gems of a Black Ops 4 weapon are left out of the preview; they stay in its export. In Black Ops 4
+  and Cold War a camo covers a part without a mask map of its own whole (the VKM 750, the Grav, the RPG-7).
 - **Videos** (`--type video`, only when named): the films Modern Warfare II and III, Black Ops 6 and 7 and
   Modern Warfare 4 name in their fast files and keep in pieces in their packages (menu and bundle videos,
   loading films, cinematics), each joined back into its Bink 2 file; `--video-mp4 on` (GUI: **Video

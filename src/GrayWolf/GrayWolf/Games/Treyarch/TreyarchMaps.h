@@ -9,6 +9,7 @@
 
 #include "DiskGame.h"
 #include "MapLive.h"
+#include "MapSplines.h"
 
 #include <cstdint>
 #include <functional>
@@ -28,6 +29,13 @@ namespace Treyarch
     // The world surfaces whose material Drawn (by its address) says the game never draws: shadow casters, caulk
     // (IDiskZone's MaterialDrawn, as the placed models' surfaces). For Maps::WorldLayout::Skip.
     std::unordered_set<uint32_t> UndrawnSurfaces(const Maps::WorldLayout& L, const std::function<bool(uint64_t)>& Drawn);
+
+    // The map's spline models: their instances and their segments, each a buffer record (its bytes 0, a record's size
+    // u32 8, their count u32 0xc) at Models and Segments. InstanceSize: Black Ops 4's 48, Cold War's 100
+    Maps::SplineBuffers SplineBuffers(ByteView Image, int64_t Models, int64_t Segments, const std::function<int64_t(uint64_t)>& Off, int64_t InstanceSize = 48);
+    // A static model added to the scene, bent when Spline (None: it is not one) numbers it among the spline models:
+    // its placement (64 bytes at Place) is then the identity, with the bent model's bounds, mins 32 and maxs 44
+    void AddStaticModel(Maps::MapScene& Scene, Maps::Instance In, ByteView Image, int64_t Place, const Maps::SplineBuffers& Splines, uint32_t Spline, uint32_t None);
 
     // Dynamic entities (Stride bytes each) as placements; ModelAt names a model's address.
     void DynamicEntities(ByteView Image, int64_t List, uint32_t Count, int64_t Stride, const std::string& Prefix,

@@ -11,8 +11,10 @@
 #include "Games/IW/IwCamoLayers.h"
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwHeadList.h"
+#include "Games/IW/IwSplines.h"
 #include "Games/IW/IwTerrain.h"
 #include "Games/IW/IwWeaponStats.h"
+#include "Games/Common/BakedPages.h"
 #include "Games/BO7/GameBlackOps7.h"
 
 #include <array>
@@ -97,6 +99,10 @@ namespace BO7Family
         // u32 0, its pointer 0x18, the u16 indices 0x20, the 32-byte packed tables 0x28, the packed
         // indices 0x30)
         int64_t TzIndex = 0x14, TzDraw = 0x18;
+        // its lightmap record and its models' light boxes' (pointers; TzLightmap 0: not looked for), as Light lays them out
+        int64_t TzLightmap = 0x58, TzBoxes = 0xa0;
+        const BakedPages::Layout* Light = &BakedPages::BlackOps7;
+        float LightUnit = 1000.0f;   // what a baked light of 1 is, cd/m^2 (inferred from the maps' medians: Modern Warfare 4's 1)
         // map_ents: the spawn points' u32 count and pointer (-1: none there), the scriptable
         // instances' count and records (0x60 each)
         int64_t SpawnCount = 0x38, Spawns = 0x40, ScriptableCount = 0x318, ScriptableRecords = 0x388;
@@ -105,6 +111,7 @@ namespace BO7Family
         int64_t SpawnPoints = -1;
         // scriptable: its size, its models' u32 count and xmodel pointer list
         int64_t ScriptableSize = 0xd8, ScriptableModelCount = 0xb4, ScriptableModels = 0xb8;
+        const IwSplines::Layout* Splines = &IwSplines::BlackOps7();
         const IwTerrain::Layout* Terrain = &IwTerrain::BlackOps7;          // nullptr: no terrain read
         // the collision (Games/Common/HavokTagfile.h): col_map's shape list tagfile (pointer, u32
         // size), each collisiontile's tagfiles (pointer, u32 size: the mesh, the compound)
@@ -193,6 +200,12 @@ namespace BO7Family
             return S == "global" || S == "code_post_gfx" || S.ends_with("global_shared_mp") || S.rfind("global_stream", 0) == 0;
         }
         bool MayWearCamo(const std::string& Model) const override { return S.CamoLayers != nullptr && IwCamoBook::WeaponModel(Model); }
+        // (its camos kept beside the index behind the GUI, IwCamoBook)
+        bool CamosKept(const DiskGame::ExportOptions& Options) const override { return S.CamoLayers == nullptr || IwCamoBook::Kept(*this, Options); }
+        void KeepCamos(const DiskGame::ExportOptions& Options, const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel) const override
+        {
+            if (S.CamoLayers != nullptr) IwCamoBook::Keep(*this, Options, Step, Cancel);
+        }
         const DiskGame::CipherSource* CipherStrings() const override;
         std::unique_ptr<DiskGame::IDiskZone> Open(const std::string& Path, const DiskGame::ExportOptions& Options, std::string& Error) const override;
         std::vector<std::string> AnimOwnerDocuments() const override;

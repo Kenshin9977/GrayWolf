@@ -22,6 +22,10 @@ namespace FileSystems
     // The folder GrayWolf.exe is in
     std::string GetApplicationPath();
 
+    // From renamed over To, even while another process reads To in place (MappedFile): it goes on reading the file
+    // it opened, whole. False when Windows refuses.
+    bool Replace(const std::filesystem::path& From, const std::filesystem::path& To);
+
     // Path written whole by Write (into a file beside it, its folder made) then renamed over it: a
     // reader (another GrayWolf) never sees it half written. False when the writing or the rename
     // failed (the file beside it removed).

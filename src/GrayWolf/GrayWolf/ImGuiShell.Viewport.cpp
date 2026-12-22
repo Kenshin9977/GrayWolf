@@ -395,7 +395,7 @@ namespace ShellUi
                 if (K.Name == C.Worn) Worn = Label(K);
             const bool Open = ImGui::Button((C.Busy ? "Camo: reading\xE2\x80\xA6###camo" : "Camo: " + Worn + "###camo").c_str()) || V.CamoOpen;
             const ImVec2 Under(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 4.0f);
-            if (ImGui::IsItemHovered() && !C.Listed) ImGui::SetTooltip("Choose the camo it wears (the first time, its zone is read whole: some seconds)");
+            if (ImGui::IsItemHovered() && !C.Listed) ImGui::SetTooltip("Choose the camo it wears");
             V.CamoOpen = false;
             if (Open)
             {
@@ -414,7 +414,7 @@ namespace ShellUi
             {
                 const float Em = ImGui::GetFontSize();
                 if (!C.Listed) ImGui::TextDisabled("Reading the camos\xE2\x80\xA6");
-                else if (C.List.empty()) ImGui::TextDisabled("This model wears no camo");
+                else if (C.List.empty()) ImGui::TextDisabled("No camo of the game covers this model's materials");
                 else
                 {
                     ImGui::SetNextItemWidth(Em * 14.0f);

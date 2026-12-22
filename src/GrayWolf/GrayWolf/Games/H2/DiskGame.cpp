@@ -47,9 +47,8 @@ namespace
         L.Profile = "h2";
         L.ImageCount = 0x12c, L.Images = 0x140, L.ImageName = ImageNameAt;
         L.WithSlotsOnly = true;
-        // MaterialInfo's sort key u8 9, atlas rows 0xa and columns 0xb, the techset at 0x138 (the
-        // material adapter reads the specular map's layout off it)
-        L.SortKey = 9, L.AtlasRows = 0xa, L.AtlasCols = 0xb, L.Techset = 0x138;
+        // MaterialInfo's atlas rows 0xa and columns 0xb
+        L.AtlasRows = 0xa, L.AtlasCols = 0xb, L.Whole = &IwMaterial::CampaignRemastered;
         return L;
     }
 
@@ -151,6 +150,10 @@ namespace
         M.Clip = "col_map_mp", M.DynSize = 0x88;
         M.Lights.Size = 0xa0, M.Lights.Color = 8, M.Lights.Dir = 0x20, M.Lights.Origin = 0x38, M.Lights.Radius = 0x5c, M.Lights.CosHalfFov = 0x60, M.Lights.Shadow = 1;
         M.Lights.Unit = Maps::CandelaAtOneInch;
+        M.Baked.Count = 0xc0 + 0x38, M.Baked.Pages = 0xc0 + 0x40, M.Baked.EnvCount = 0x18, M.Baked.Envs = 0x20;   // Games/IW/IwBaked.h
+        M.Baked.InverseSquare = true, M.Baked.LightExponent = 3;
+        M.LightGrid.Grid = 0x1c0, M.LightGrid.Flags = 0x3e, M.LightGrid.Light = 0x758 + 0x2c8;   // Games/IW/IwLightGrid.h
+        M.MaterialConstants = 0x148, M.MaterialConstantCount = 0x12d;
         M.ImageNameAt = ImageNameAt;
         // the entity string's keys by token id (gsc-tool's h2_token.cpp; 170 classname, 1050 sundirection)
         M.EntityKeys = H2Keys::EntityKeys;
@@ -177,7 +180,6 @@ namespace
             G.Aliases = AliasLayout(), G.AliasEntrySize = GameModernWarfare2RM::AliasEntrySize;
             G.Level = Level();
             G.ImagesElsewhere = []() -> GameReaders::ImagesElsewhereFn& { return GameModernWarfare2RM::ImagesElsewhere; };
-            G.DetailsElsewhere = []() -> RemasteredZone::Title::DetailsElsewhereFn& { return GameModernWarfare2RM::DetailsElsewhere; };
             return G;
         }();
         return G;

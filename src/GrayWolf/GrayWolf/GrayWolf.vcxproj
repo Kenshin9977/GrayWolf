@@ -188,6 +188,14 @@
     <ClCompile Include="CoDCDNDownloader.cpp" />
     <ClCompile Include="GameCommand.cpp" />
     <ClCompile Include="ExportWriters.cpp" />
+    <!-- its loops are optimised in every configuration (the Dev exe exports maps too): without the
+         precompiled header, made with the configuration's own options -->
+    <ClCompile Include="BlockEncoder.cpp">
+      <Optimization>MaxSpeed</Optimization>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="BlockEncoder.Tests.cpp" />
     <ClCompile Include="ExportWriters.Sound.cpp" />
     <ClCompile Include="AnimOwners.cpp" />
     <ClCompile Include="DiskGame.cpp" />
@@ -227,6 +235,8 @@
     <ClCompile Include="MapImportScript.cpp" />
     <ClCompile Include="ModelImportScript.cpp" />
     <ClCompile Include="MapLive.cpp" />
+    <ClCompile Include="MapSplines.cpp" />
+    <ClCompile Include="MapDecals.cpp" />
     <ClCompile Include="AssetIndex.cpp" />
     <ClCompile Include="AssetFilter.cpp" />
     <ClCompile Include="AssetPreview.cpp" />
@@ -408,7 +418,6 @@
     <ClInclude Include="PreviewShadows.h" />
     <ClInclude Include="MaterialDescription.h" />
     <ClInclude Include="MovieLayout.h" />
-    <ClInclude Include="LayerPaint.h" />
     <ClInclude Include="CastMaterials.h" />
     <ClInclude Include="MapCastWriter.h" />
     <ClInclude Include="MapCollision.h" />

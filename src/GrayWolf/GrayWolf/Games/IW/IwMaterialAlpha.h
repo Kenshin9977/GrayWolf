@@ -1,7 +1,8 @@
 #pragma once
 
 // The alpha mode of a Black Ops 6 / Black Ops 7 material, from its sort key (BO6 u8 0x19, BO7 u8
-// 0x67) and its opacity map. Their colour map's alpha is not an opacity: on the M15's parts it
+// 0x67; Modern Warfare II and III u8 0x15, the same values: mp_jup_hydro 10 decals and tape, 11 to 17 stains, 25
+// glass, 30 lenses and lamps' glass) and its opacity map. Their colour map's alpha is not an opacity: on the M15's parts it
 // marks the worn metal (mean 39/255, 88% of the texels under 128 on the receiver), and the depth
 // and shadow passes of the weapons' techset sample no texture at all. The sort keys measured
 // (BO7 global + mp_sat_homestead, BO6 global_stream_mp; the byte before them 0 / 1 / 2 with them):

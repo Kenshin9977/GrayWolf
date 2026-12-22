@@ -145,6 +145,16 @@ namespace MeshDecode
         bool SkinnedInBuffer = true;
     };
     SubmeshStreams StreamsOf(const XModelSubmesh_t& Sub, bool Colors);
+    // Whether a reader keeps the vertices' colours: the user's setting (exportvtxcolor), or a map being read on this
+    // thread, which keeps those a material's shader reads (Maps::AddModel's Colors)
+    bool KeepsColors();
+    struct MapColors
+    {
+        MapColors();
+        ~MapColors();
+        MapColors(const MapColors&) = delete;
+        MapColors& operator=(const MapColors&) = delete;
+    };
     // Every submesh of Lod out of B into Model (one submesh each, its material set; empty when its
     // streams are outside B). Weights are read when the model has more than one bone.
     void DecodeLod(const Bytes& B, const XModelLod_t& Lod, const LodFormat& F, bool Colors, WraithModel& Model);

@@ -35,14 +35,13 @@ std::string AddMaterial(MapScene& Scene, const XMaterial_t& M)
     Out.AssetName = M.AssetName;
     Out.Techset = M.TechsetName;
     Out.Constants = M.Constants;
-    Out.Paints = M.Paints;
     Out.SortKey = M.SortKey;
     Out.MultipliesTarget = M.MultipliesTarget;
     Out.AlphaTested = M.AlphaTested;
     Out.AddsTarget = M.AddsTarget;
     Out.BlendsTarget = M.BlendsTarget;
     Out.LiesOnOthers = M.LiesOnOthers;
-    if (LayeredWorldMaterial(Name)) Out.Colors = VertexColors::LayerWeights;
+    if (LayeredWorldMaterial(Name) || M.Vertices == XMaterial_t::VertexUse::Weights) Out.Colors = VertexColors::LayerWeights;
     for (const XImage_t& I : M.Images)
     {
         if (I.ImageName.empty()) continue;
@@ -77,10 +76,11 @@ size_t DropMaterials(MapScene& Scene, const std::set<std::string>& Names)
 }
 
 bool AddModel(MapScene& Scene, const std::string& Name, const ExportWriters::LiveModel& M,
-              const std::function<bool(const XMaterial_t&)>& Drawn, size_t* Hidden)
+              const std::function<bool(const XMaterial_t&)>& Drawn, size_t* Hidden, const std::function<bool(const XMaterial_t&)>& Colors)
 {
     if (!M.Mesh || !M.Generic || M.Lod < 0 || (size_t)M.Lod >= M.Generic->ModelLods.size()) return false;
     std::set<std::string> Skip;   // the mesh's names of the materials not drawn
+    std::set<std::string> White;  // of those whose shader reads no vertex colour
     for (const XMaterial_t& Mat : M.Generic->ModelLods[(size_t)M.Lod].Materials)
     {
         if (Drawn && !Drawn(Mat))
@@ -89,6 +89,7 @@ bool AddModel(MapScene& Scene, const std::string& Name, const ExportWriters::Liv
             Skip.insert(MaterialName(Mat.MaterialName));
             continue;
         }
+        if (Colors && !Colors(Mat)) White.insert({ Mat.MaterialName, MaterialName(Mat.MaterialName) });
         AddMaterial(Scene, Mat);
     }
     Mesh Out;
@@ -105,6 +106,13 @@ bool AddModel(MapScene& Scene, const std::string& Name, const ExportWriters::Liv
             continue;
         }
         Sf.Vertices.reserve(Sub.Verticies.size());
+        // a second UV set, read when its material draws by it (XModelLod_t::DrawnColors)
+        if (Sub.Verticies.front().UVLayers.size() == 2)
+        {
+            Sf.UvSets = 2;
+            for (const WraithVertex& V : Sub.Verticies) Sf.MoreUvs.push_back(V.UVLayers.back().U), Sf.MoreUvs.push_back(V.UVLayers.back().V);
+        }
+        const bool Colored = White.count(Sf.Material) == 0;
         for (const WraithVertex& V : Sub.Verticies)
         {
             Vertex O;
@@ -119,7 +127,7 @@ bool AddModel(MapScene& Scene, const std::string& Name, const ExportWriters::Liv
                 O.Uv[0] = V.UVLayers[0].U;
                 O.Uv[1] = V.UVLayers[0].V;
             }
-            for (int K = 0; K < 4; K++) O.Color[K] = V.Color[K];
+            for (int K = 0; K < 4; K++) O.Color[K] = Colored ? V.Color[K] : 255;
             Sf.Vertices.push_back(O);
         }
         Sf.Indices.reserve(Sub.Faces.size() * 3);
@@ -384,7 +392,7 @@ void AxisFromQuat(const float Q[4], float Axis[9])
     Axis[6] = 2 * (X * Z + Y * W);     Axis[7] = 2 * (Y * Z - X * W);     Axis[8] = 1 - 2 * (X * X + Y * Y);
 }
 
-bool WorldBuilder::Triangle(const std::string& Material, uint32_t A, uint32_t B, uint32_t C, int Lightmap)
+bool WorldBuilder::Triangle(const std::string& Material, uint32_t A, uint32_t B, uint32_t C, int Lightmap, int Probe)
 {
     if (A == B || A == C || B == C) return true;   // degenerate: nothing to draw
     auto [It, New] = Group.try_emplace(Material, Out.Surfaces.size());
@@ -433,6 +441,7 @@ bool WorldBuilder::Triangle(const std::string& Material, uint32_t A, uint32_t B,
             Sf.Lightmaps.push_back((int16_t)Lightmap);
             Sf.LightmapUvs.insert(Sf.LightmapUvs.end(), Uv, Uv + 2);
         }
+        if (Probe >= 0) Sf.Probes.push_back((float)Probe);
         Sf.Vertices.push_back(V);
         Map.emplace(In[K], Local[K]);
     }
@@ -502,7 +511,7 @@ size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch
         if (Found == Names.end()) Found = Names.emplace(MatAddress, MaterialOf(MatAddress)).first;
         const uint8_t Page = L.Lightmap >= 0 ? ExportNaming::At<uint8_t>(Img, Sf + L.Lightmap) : L.NoLightmap;
         const uint8_t Light = L.PrimaryLight < 0 ? 1 : ExportNaming::At<uint8_t>(Img, Sf + L.PrimaryLight);
-        const bool Primary = L.OnlyPrimary ? Light == L.OnlyPrimary : Light != 0;
+        const bool Primary = L.SunLit ? L.SunLit(Sf) : L.OnlyPrimary ? Light == L.OnlyPrimary : Light != 0;
         const int Lightmap = Page == L.NoLightmap ? -1 : Page + (Primary ? 0 : Surface::NoPrimary);
         for (uint32_t T = 0; T < Tris; T++)
         {
@@ -512,14 +521,14 @@ size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch
                 const uint32_t Local = ExportNaming::At<uint16_t>(Img, L.Indices + (int64_t)(I + K) * 2);
                 return L.VertexBytes ? Base + Local * L.VertexBytes : Local + Base;
             };
-            if (!Mesh.Triangle(Found->second, Idx(0), Idx(1), Idx(2), Lightmap)) Bad++;
+            if (!Mesh.Triangle(Found->second, Idx(0), Idx(1), Idx(2), Lightmap, L.Probe >= 0 ? ExportNaming::At<uint8_t>(Img, Sf + L.Probe) : -1)) Bad++;
         }
     }, MoreUvs, L.LightmapUv);
     return Bad;
 }
 
 std::function<uint32_t(int64_t, uint32_t, float*, uint32_t)> NamedLayerUvs(const ByteView& Image, int64_t Data, uint64_t Size, int64_t Material,
-                                                                            int PointerSize, std::function<std::string(uint64_t)> NameOf)
+                                                                            int PointerSize, std::function<std::string(uint64_t)> NameOf, bool SecondColour)
 {
     if (Data < 0 || Size == 0 || (uint64_t)Data + Size > Image.size()) return {};
     struct Record
@@ -528,10 +537,12 @@ std::function<uint32_t(int64_t, uint32_t, float*, uint32_t)> NamedLayerUvs(const
         uint32_t Uv[8] = {};             // each such layer's UV in it
     };
     // a record by its material's name: the ids after "*" (",*"), up to "(" (Black Ops' paths)
-    const auto Of = [](const std::string& Name) {
+    const auto Of = [SecondColour](const std::string& Name) {
         Record R;
         size_t I = 0;
         while (I < Name.size() && (Name[I] == ',' || Name[I] == '*')) I++;
+        // (Ghosts' two passes over a patch, "*r71n_72dn_72z" and "*a71n_72dn_72y": all 703 records of mp_prisonbreak)
+        if (I > 0 && Name[I - 1] == '*' && I < Name.size() && (Name[I] == 'a' || Name[I] == 'r')) I++;
         if (I == 0 || I >= Name.size() || !std::isdigit((unsigned char)Name[I])) return R;
         const std::string Ids = Name.substr(I, Name.find('(', I) - I);
         uint32_t Marked = 0;
@@ -546,8 +557,8 @@ std::function<uint32_t(int64_t, uint32_t, float*, uint32_t)> NamedLayerUvs(const
             if (L == 0) return Record();   // not an id: not a composite
             const std::string Letters = Id.substr(L);
             for (const char C : Letters)
-                if (C != 'n' && C != 'd' && C != 'z') return Record();   // a mark not measured
-            if (Letters.find('d') != std::string::npos || Letters.find('z') != std::string::npos) Marked++;
+                if (C != 'n' && C != 'd' && C != 'z' && C != 'y') return Record();   // a mark not measured
+            if (Letters.find_first_of("dzy") != std::string::npos) Marked++;
             const bool Normal = Letters.find('n') != std::string::npos;
             if (K > 0 && R.Layers < 7) Tangent[R.Layers++] = Normal && Taken;
             Taken = Taken || Normal;
@@ -556,7 +567,7 @@ std::function<uint32_t(int64_t, uint32_t, float*, uint32_t)> NamedLayerUvs(const
         for (uint32_t K = 0; K < R.Layers; K++) R.Size += Tangent[K] ? 4 : 0;
         // the marks' 4 bytes each, and past four layers 4 more (a second colour: the weights of
         // the layers the vertex's own colour has no room for)
-        R.Size += Marked * 4 + (R.Layers >= 4 ? 4 : 0);
+        R.Size += Marked * 4 + (R.Layers >= 4 && SecondColour ? 4 : 0);
         return R;
     };
     auto Records = std::make_shared<std::unordered_map<uint64_t, Record>>();

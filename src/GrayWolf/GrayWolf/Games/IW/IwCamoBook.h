@@ -3,6 +3,7 @@
 #include "DiskGame.h"
 #include "Games/IW/IwCamoLook.h"
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -14,7 +15,7 @@
 // index until the game's files or the index change.
 namespace IwCamoBook
 {
-    using Book = std::vector<std::shared_ptr<const IwCamoLook::Json>>;
+    struct Book;
 
     // What a game's camos are worn as
     struct Maker
@@ -22,6 +23,9 @@ namespace IwCamoBook
         std::function<std::shared_ptr<const Materials::ICamo>(std::shared_ptr<const IwCamoLook::Json> Camo, std::string Display)> Make;
         // whether a model is offered a camo; none: every camo
         std::function<bool(const std::string& Model, const IwCamoLook::Json& Camo)> Suits;
+        // what of a weapon's material tells which camos show on it and move there, "" when none does: two materials saying
+        // the same are described once for a list (Book::Shown)
+        std::function<std::string(const Materials::Source& Material)> Takes;
     };
 
     class Camos
@@ -42,9 +46,13 @@ namespace IwCamoBook
     private:
         std::string Display(const IwCamoLook::Json& Camo) const;
         std::shared_ptr<const Book> All;
-        std::shared_ptr<const DiskGame::ZoneIndex> Index;
+        std::shared_ptr<const DiskGame::CamoIndex> Index;
         Maker As;
     };
+
+    // Whether the install's camos are kept (or it has none its index knows of), and keeping them: IDiskGame::CamosKept, KeepCamos
+    bool Kept(const DiskGame::IDiskGame& Game, const DiskGame::ExportOptions& Options);
+    void Keep(const DiskGame::IDiskGame& Game, const DiskGame::ExportOptions& Options, const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel);
 
     // Whether a model is of the weapon a camo names ("sat_sm_gecko": sat_vm_sm_gecko_rec, prop_sat_sm_gecko_execution)
     bool OfWeapon(const std::string& Model, const std::string& Weapon);

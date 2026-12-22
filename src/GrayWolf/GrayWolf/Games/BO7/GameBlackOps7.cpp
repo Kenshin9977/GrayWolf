@@ -230,6 +230,7 @@ std::unique_ptr<XModel_t> GameBlackOps7::ReadXModel(const CoDModel_t* Model, con
             Sub.PackedIndexTableCount = Info.PackedIndexTableCount;
             Sub.VertexPtr = Info.Offsets[0];
             Sub.VertexUVsPtr = Info.Offsets[1];
+            Sub.VertexSecondUVsPtr = Info.Offsets[8];
             Sub.VertexNormalsPtr = Info.Offsets[2];
             Sub.FacesPtr = Info.Offsets[3];
             Sub.PackedIndexTablePtr = Info.Offsets[4];
@@ -283,6 +284,9 @@ const XMaterial_t GameBlackOps7::ReadXMaterial(uint64_t MaterialPointer, const B
     XMaterial_t Result(ImageIndexCount);
     Result.MaterialName = HashName("xmaterial", Read<uint64_t>(M));
     Result.SortKey = Read<uint8_t>(M + L.SortKey);   // Games/IW/IwMaterialAlpha.h
+    Result.Constants = GameReaders::ConstantRows(Read<uint64_t>(M + L.ConstantSlots), Read<uint8_t>(M + L.ConstantSlotCount), Read<uint64_t>(M + L.Constants),
+                                        Read<uint8_t>(M + L.ConstantCount));
+    IwLayerRow::Weigh(Result, *L.Rows);
     if (L.SurfaceFlags >= 0) Result.NoDraw = GameReaders::NoDrawFlags(Read<uint32_t>(M + L.SurfaceFlags));
     if (TechsetPtr != 0 && Mapped(TechsetPtr))
         Result.TechsetName = HashName("xtechset", Read<uint64_t>(TechsetPtr));

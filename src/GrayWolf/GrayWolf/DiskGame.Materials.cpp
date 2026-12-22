@@ -163,16 +163,22 @@ struct MaterialLookup::State
         }
         const std::string& ZoneName = Index->Zones()[Z];
         std::string Error;
-        if (!MemoryBudget::CheckFits(Index->Footprint(Z), ZoneName).empty())
-        {
-            // counted in the report: the materials this zone's book would have filled stay without images
-            T.Counters["material_books_refused_memory"]++;
+        // told in the report: the materials this zone's book would have filled stay without images
+        const auto Unread = [&](const std::string& Why) -> const MaterialBook& {
+            T.Warnings.push_back("the materials of " + ZoneName + " not read, their images are missing: " + Why);
             return Out;
+        };
+        if (const std::string Short = MemoryBudget::CheckFits(Index->Footprint(Z), ZoneName); !Short.empty())
+        {
+            T.Counters["material_books_refused_memory"]++;
+            return Unread(Short);
         }
         std::vector<std::string> Paths;
-        if (!Game.ResolveZones(Install, { ZoneName }, Options, Paths, Error) || Paths.empty()) return Out;
+        if (!Game.ResolveZones(Install, { ZoneName }, Options, Paths, Error) || Paths.empty())
+            return Unread(Error.empty() ? "the zone was not found" : Error);
         auto Zone = Game.Open(Paths.front(), Options, Error);
-        if (!Zone || !Zone->MaterialImages(Out)) return Out;
+        if (!Zone) return Unread("it did not open: " + Error);
+        if (!Zone->MaterialImages(Out)) return Out;
         Zone.reset();
         T.Counters["material_books_made"]++;
         WriteBook(File, Shading, Out);
@@ -204,6 +210,7 @@ void MaterialLookup::operator()(IDiskZone& Asking, const std::set<std::string>& 
         if (!Park()) return;
         std::string Error;
         St.Index = ZoneIndex::For(St.Game, St.Options, St.Install, St.ReaderKey, St.Indexing, nullptr, Error);
+        if (!St.Index) St.T.Warnings.push_back("no index of " + St.Install + ", the images of materials other zones define are missing: " + Error);
     }
     if (St.Index)
     {

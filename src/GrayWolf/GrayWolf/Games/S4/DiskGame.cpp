@@ -12,13 +12,17 @@
 #include "DiskGame.h"
 #include "ExportWriters.h"
 #include "Games/IW/IWMaterialBooks.h"
+#include "Games/IW/IwSky.h"
 #include "Games/IW/IWZone.h"
+#include "Games/IW/IwVision.h"
 #include "Games/IW/IwCamoRecord.h"
 #include "Games/IW/IwCamoTable.h"
+#include "Games/IW/IwSplines.h"
 #include "Games/S4/S4Assets.h"
 #include "Games/S4/S4Readers.h"
 #include "Games/S4/VfxLayout.h"
 #include "Games/Treyarch/TreyarchEffects.h"
+#include "Games/Common/BakedPages.h"
 #include "Games/Common/MeshDecode.h"
 #include "Games/Treyarch/TreyarchPackages.h"
 #include "MapLive.h"
@@ -78,6 +82,8 @@ namespace
         L.Profile = S4Profile;
         L.ImageCount = 0x1c, L.Images = 0x38, L.ImageName = 0, L.Techset = 0x30;
         L.AtlasRows = 0x22, L.AtlasCols = 0x23;
+        // surface flags u32 0xc, sort key u8 0x19, constants {u32 semantic, float4} 0x40, their count u8 0x1d
+        L.Surface = 0xc, L.SortKey = 0x19, L.ConstantCount = 0x1d, L.Constants = 0x40;
         return L;
     }
     // how those zones' materials lay a camo's layers (IwCamoRecord), a book of their own
@@ -277,7 +283,8 @@ namespace
         std::string IndexKey() const override { return ZonekitZone::IndexKey() + "_images1"; }
         void Served(bool On) override
         {
-            ImagesServed.reset();
+            ImagesServed.reset(), RecordsServed.reset();
+            if (On) RecordsServed.emplace(S4Readers::RecordsElsewhere, [this](const std::string& Name, IWMaterialBooks::Extra& Out) { return Books.Details(Name, Out); });
             if (On)
                 ImagesServed.emplace(S4Readers::ImagesElsewhere,
                                      [this](const std::string& Name, IWMaterialBooks::ImageList& Out) { return Books.Find(Name, Out); });
@@ -289,6 +296,7 @@ namespace
         IWMaterialBooks::Lookup Books;
         // the readers' lookup into Books while the zone is served (after Books: it ends first)
         std::optional<CoDAssets::Scoped<decltype(S4Readers::ImagesElsewhere)>> ImagesServed;
+        std::optional<CoDAssets::Scoped<decltype(S4Readers::RecordsElsewhere)>> RecordsServed;
 
         // a material's texture, read by the image kind's reader over the served zone
         static std::unique_ptr<XImageDDS> DiskImage(const XImage_t& I)
@@ -714,6 +722,10 @@ namespace
     // GfxWorldTransientZone (0x88): its number u32 0x10, vertex byte count u32 0x18, index count u32
     // 0x1c, the vertex bytes 0x28, the u16 indices 0x30
     constexpr int64_t TrNumber = 0x10, TrVertexSize = 0x18, TrIndexCount = 0x1c, TrVertices = 0x28, TrIndices = 0x30;
+    // The baked light (BakedPages.h; proven on mp_dome2 and mp_shipment_s4): gfx_map_trzone's lightmap record 0x40 and
+    // its models' light boxes' 0x68; a vertex's lightmap uv is stream 3 (2 floats); each placement's box, 8 bytes
+    // each, in GfxWorldDpvsStatic
+    constexpr int64_t TrLightmap = 0x40, TrBoxes = 0x68, InstanceLightsAt = 0x3e0;
 
     bool GameZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
     {
@@ -731,12 +743,14 @@ namespace
             uint32_t VertexSize = 0, IndexCount = 0;
         };
         std::unordered_map<uint32_t, Tr> Zones;
+        std::vector<BakedPages::Records> LightZones;
         for (const auto& I : Walk().Instances)
             if (I.Parent < 0 && OwnerIs(I, "gfx_map_trzone"))
             {
                 const Tr Z{ Off(PointerAt(I.Pos + TrVertices)), Off(PointerAt(I.Pos + TrIndices)), At<uint32_t>(Img, I.Pos + TrVertexSize),
                             At<uint32_t>(Img, I.Pos + TrIndexCount) };
                 Zones[At<uint32_t>(Img, I.Pos + TrNumber)] = Z;
+                LightZones.push_back({ At<uint32_t>(Img, I.Pos + TrNumber), PointerAt(I.Pos + TrLightmap), PointerAt(I.Pos + TrBoxes) });
                 if (Dbg)
                     std::fprintf(Dbg, "[map] trzone %u '%s' vertex bytes %u at %llx indices %u at %llx\n", At<uint32_t>(Img, I.Pos + TrNumber),
                                  StringAt(PointerAt(I.Pos)).c_str(), Z.VertexSize, (long long)Z.Vertices, Z.IndexCount, (long long)Z.Indices);
@@ -807,6 +821,24 @@ namespace
                 if (U + (L + 2) * 8 <= (int64_t)Z->second.VertexSize) std::memcpy(Out + L * 2, Img.data() + Z->second.Vertices + U + (L + 1) * 8, 8);
             return N;
         };
+        // the zones' lightmap pages, and a vertex's uv in its zone's
+        const BakedPages::Locate LightAt = [this](uint64_t A, uint64_t N) -> const uint8_t* {
+            const int64_t P = Off(A);
+            return P >= 0 && (uint64_t)P + N <= Image().size() ? Image().data() + P : nullptr;
+        };
+        const BakedPages::Counters LightCount = [this](const std::string& N) -> size_t& { return Counter(N); };
+        std::map<uint32_t, int> Pages;
+        BakedPages::AddLightmaps(Scene, BakedPages::ModernWarfare2019, LightAt, LightZones, Pages, LightCount);
+        const Maps::WorldBuilder::FetchLightmapUv LightmapUv = [&](uint32_t Key, float* Out) {
+            uint32_t Local = 0;
+            const int64_t D = DataOf(Key, Local);
+            const auto Z = D < 0 ? Zones.end() : Zones.find(At<uint32_t>(Img, D + DataZone));
+            if (Z == Zones.end() || Z->second.Vertices < 0) return false;
+            const int64_t U = Stream(D, 3) + (int64_t)Local * 8;
+            if (U + 8 > (int64_t)Z->second.VertexSize) return false;
+            std::memcpy(Out, Img.data() + Z->second.Vertices + U, 8);
+            return true;
+        };
         // data of more than four layers: layers 4 to 7's weights, its colour's second four bytes
         const Maps::WorldBuilder::FetchWeights MoreWeights = [&](uint32_t Key, uint8_t* Out) {
             uint32_t Local = 0;
@@ -823,12 +855,12 @@ namespace
         std::unordered_set<int64_t> ImagesHere;
         for (const auto& I : Walk().Instances)
             if (OwnerIs(I, "image")) ImagesHere.insert(I.Pos);
-        std::unordered_map<uint64_t, std::string> Materials;
-        const auto MaterialOf = [&](uint64_t Address) {
+        std::unordered_map<uint64_t, std::optional<std::string>> Materials;   // none: never drawn (a surface flag)
+        const auto MaterialOf = [&](uint64_t Address) -> const std::optional<std::string>& {
             auto Found = Materials.find(Address);
             if (Found == Materials.end())
             {
-                std::string Name;
+                std::optional<std::string> Name = std::string();
                 if (Off(Address) >= 0)
                 {
                     XMaterial_t M = S4Readers::ReadXMaterial(Address);
@@ -843,9 +875,10 @@ namespace
                         return I.ImagePtr != ExportWriters::ImageElsewhere && (!ImagesHere.count(Off(I.ImagePtr)) || !Text(I.ImageName));
                     });
                     Counter("map_material_slots_on_no_image") += Before - M.Images.size();
-                    Name = Maps::AddMaterial(Scene, M);
+                    if (MaterialDrawn(M)) Name = Maps::AddMaterial(Scene, M);
+                    else Name.reset();
                 }
-                Found = Materials.emplace(Address, Name).first;
+                Found = Materials.emplace(Address, std::move(Name)).first;
             }
             return Found->second;
         };
@@ -876,7 +909,16 @@ namespace
             }
             Ranges.push_back({ First, D, (uint32_t)(Pos0 / 8) });
             NextKey += Vertices;
-            const std::string& Material = MaterialOf(PointerAt(MaterialList + (int64_t)M * 8));
+            const std::optional<std::string>& Drawn = MaterialOf(PointerAt(MaterialList + (int64_t)M * 8));
+            if (!Drawn)
+            {
+                Counter("map_surfaces_undrawn")++;
+                return;
+            }
+            const std::string& Material = *Drawn;
+            const auto Page = Pages.find(Z->first);
+            const int Lightmap = Page == Pages.end() || Stream(Data + (int64_t)D * DataSize, 3) == 0 ? -1 : Page->second;
+            if (!Pages.empty()) Counter(Lightmap < 0 ? "map_surfaces_without_lightmap" : "map_lightmapped_surfaces") += 1;
             for (uint32_t T = 0; T < Tris; T++)
             {
                 const int64_t I = (int64_t)FirstIndex + (int64_t)T * 3;
@@ -889,9 +931,9 @@ namespace
                     Inside = Inside && Local < Vertices;
                     Key[K] = First + Local;
                 }
-                if (!Inside || !Mesh.Triangle(Material, Key[0], Key[1], Key[2])) Counter("map_triangles_unread")++;
+                if (!Inside || !Mesh.Triangle(Material, Key[0], Key[1], Key[2], Lightmap)) Counter("map_triangles_unread")++;
             }
-        }, MoreUvs, {}, MoreWeights);
+        }, MoreUvs, Pages.empty() ? Maps::WorldBuilder::FetchLightmapUv() : LightmapUv, MoreWeights);
         Counter("map_surfaces_in_no_zone_here") += NoZone;
 
         // ---- the static models: collections of placements of one model each (first placement u32
@@ -901,6 +943,7 @@ namespace
         const uint32_t InstanceCount = At<uint32_t>(Img, World + InstanceCountAt);
         const int64_t SModels = Off(PointerAt(World + SModelsAt)), Collections = Off(PointerAt(World + CollectionsAt));
         const int64_t Instances = Off(PointerAt(World + InstancesAt));
+        const IwSplines::Reader Splines(Img, World + 0x340, IwSplines::Vanguard(), [this](int64_t Field) { return Off(PointerAt(Field)); });
         for (uint32_t K = 0; SModels >= 0 && Collections >= 0 && Instances >= 0 && K < CollectionCount; K++)
         {
             const int64_t Col = Collections + (int64_t)K * 16;
@@ -916,9 +959,12 @@ namespace
                 Maps::Instance In = Maps::PackedPlacement(Img, Instances + (int64_t)J * 24, false);
                 In.Name = "smodel_" + std::to_string(J);
                 In.Model = ModelName;
-                Scene.StaticInstances.push_back(In);
+                In.LightIndex = (int64_t)J;
+                Splines.Add(Scene, std::move(In), (uint32_t)J);
             }
         }
+        BakedPages::AddModelLight(Scene, BakedPages::ModernWarfare2019, LightAt, LightZones, InstanceCount, PointerAt(World + InstancesAt),
+                                  PointerAt(World + InstanceLightsAt), false, "Vanguard", LightCount);
         if (Dbg)
             std::fprintf(Dbg, "[map] static models %u collections %u instances %u placed %zu\n", ModelCount, CollectionCount, InstanceCount,
                          Scene.StaticInstances.size());
@@ -928,8 +974,23 @@ namespace
         // mp_shipment_s4's)
         LightLayout L;
         L.Count = 0x30, L.Array = 0x38, L.Size = 0xa0, L.TypeAt = 1, L.Shadow = 2;
-        L.Color = 32, L.Dir = 44, L.Origin = 68, L.Radius = 80, L.CosHalfFov = 108, L.Def = 0x98;
+        L.Color = 32, L.Dir = 44, L.Origin = 68, L.Radius = 80, L.CosHalfFov = 108, L.Def = 0x98, L.Intensity = 0x10;
         AddPrimaryLights(Scene, L);
+        // (its shader draws the image in by 8 x 4 texels)
+        constexpr float Inset[2] = { 8, 4 };
+        IwSky::FromMaterial(Scene, 179, 136, Inset);
+        BakedPages::LiveLights(Scene);
+        // its vision set, vision/<map>.vision: its metering, its fog
+        for (const auto& I : Walk().Instances)
+        {
+            if (I.Parent >= 0 || !OwnerIs(I, "rawfile") || StringAt(PointerAt(I.Pos)) != "vision/" + Scene.Name + ".vision") continue;
+            std::vector<uint8_t> Bytes;
+            if (!RawBytes(I.Pos, { 0xc, 0x10, 8 }, Bytes)) continue;
+            Scene.Vision.Name = Scene.Name;
+            IwVision::Parse(std::string(Bytes.begin(), Bytes.end()), Scene.Vision);
+            break;
+        }
+        IwVision::Look(Scene, LightCount);
         AddMapEnts(Scene);
         return true;
     }
@@ -961,6 +1022,12 @@ namespace
 
         // (its weapons' parts: vm_aromeo43_receiver_00, wm_...)
         bool MayWearCamo(const std::string& Model) const override { return IwCamoBook::WeaponModel("_" + Model); }
+        // (its camos kept beside the index behind the GUI, IwCamoBook)
+        bool CamosKept(const DiskGame::ExportOptions& Options) const override { return IwCamoBook::Kept(*this, Options); }
+        void KeepCamos(const DiskGame::ExportOptions& Options, const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel) const override
+        {
+            IwCamoBook::Keep(*this, Options, Step, Cancel);
+        }
 
         // the string cipher's strings (DiskGame::EnsureStringCipher), as Modern Warfare III's: every
         // zone's script strings but the transient ones', and the localize texts of a language's zones

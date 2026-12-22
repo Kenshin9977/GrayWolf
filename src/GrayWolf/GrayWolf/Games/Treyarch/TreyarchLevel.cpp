@@ -159,6 +159,7 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
             return true;
         };
     }
+    W.Probe = L.SurfaceProbe;
     if (LayerData >= 0)
         W.MoreUvs =[&](int64_t Sf, uint32_t Local, float* Out, uint32_t Max) -> uint32_t {
             const auto It = Records.find(At<uint32_t>(Img, Sf + L.SurfaceMaterial));
@@ -257,6 +258,7 @@ bool TreyarchLevelZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, u
     }
     AddStaticModels(Scene, Models, Off(PointerAt(World + L.SModels)), At<uint32_t>(Img, World + L.SModelCount), L.SModelSize,
                     L.SModelModel, L.SModelPlacement);
+    if (L.SModelProbe >= 0) NameModelProbes(Scene, Off(PointerAt(World + L.SModels)), L.SModelSize, L.SModelProbe);
 
     // ---- the primary lights
     if (const int64_t Com = Root("com_map"); Com >= 0)

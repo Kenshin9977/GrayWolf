@@ -87,6 +87,7 @@ namespace
         L.SModelCount = Dpvs, L.Surfaces = Dpvs + 0x58, L.SModels = Dpvs + 0x60, L.SModelSize = 0x4c, L.SModelModel = 0x38;
         // GfxStaticModelDrawInst: cullDist, then the placement (origin, axis, scale; OAT's T5 struct)
         L.SModelPlacement = 4;
+        L.SurfaceProbe = 0x35, L.SModelProbe = 0x4a;
         L.SurfaceSize = 0x50, L.SurfaceFirstVertex = 0x1c, L.SurfaceTris = 0x22, L.SurfaceBaseIndex = 0x24, L.SurfaceMaterial = 0x30;
         // Material's stateBitsEntry[130] at 0x28 (after the 0x28-byte MaterialInfo; 0xff where the
         // technique set has no such technique, as its techniques[] slot is null): the scene is drawn
@@ -287,6 +288,9 @@ namespace
         // the place itself (DB_ConvertOffsetToPointer 0x1daca0)
         bool DerefAssetPointers() const override { return true; }
         bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
+        // its model shaders take the vertices' colour (a canopy's: rgb its sway, the alpha its occlusion)
+        bool MapModelColors() const override { return true; }
+        bool VertexRgbTints(const Maps::Material& M) const override { return M.Techset.find("treecanopy") == std::string::npos; }
         VirtualGameSession::Handlers Handlers() override
         {
             Slots = ZoneStrings(Zone());
@@ -353,6 +357,15 @@ namespace
             const TreyarchLevelZone::Level32Layout L = Level();
             const int64_t Probes = Off(PointerAt(World + 0x158 + 4));
             const uint32_t ProbeCount = At<uint32_t>(Z, World + 0x158);
+            Scene.Reflections.Formula = "bo1";
+            for (uint32_t K = 0; Probes >= 0 && K < ProbeCount && K < 255; K++)   // (probe 0: a black 4 x 4)
+            {
+                const int64_t Img = Off(PointerAt(Probes + (int64_t)K * 0x18 + 0xc));
+                const std::vector<uint8_t> Dds = Img < 0 ? std::vector<uint8_t>() : ProbeDds(Img);
+                const uint32_t Mip = Img < 0 || At<uint16_t>(Z, Img + ImageWidth) < 256 ? 0 : 3;
+                for (int J = 0; J < 3; J++) Scene.Reflections.Origins.push_back(At<float>(Z, Probes + (int64_t)K * 0x18 + J * 4));
+                if (!Scene.Reflections.Add(Dds.data(), Dds.size(), (int)Maps::SkyTexels::Stored, Mip)) Counter("map_reflection_probes_unread")++;
+            }
             const std::map<std::string, uint32_t> Used = MaterialProbes(L);
             for (auto& [Name, Mat] : Scene.Materials)
             {

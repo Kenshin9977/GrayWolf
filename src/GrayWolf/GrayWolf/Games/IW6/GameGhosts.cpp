@@ -3,6 +3,7 @@
 #include "GameGhosts.h"
 
 #include "GameReaders.h"
+#include "Games/IW/IwMaterial64.h"
 #include "PAKSupport.h"
 
 void GameGhosts::AddAliasSounds(const GhostsSoundAlias& Alias, const std::string& SoundName, std::set<uint64_t>& Unique, std::vector<CoDAsset_t*>& Out)
@@ -56,12 +57,9 @@ const XMaterial_t GameGhosts::ReadXMaterial(uint64_t MaterialPointer)
     // Image name pointer: end of image - 8
     XMaterial_t Result = GameReaders::ReadNamedMaterial<GhostsXMaterial, GhostsXMaterialImage>(
         MaterialPointer, sizeof(GhostsGfxImage) - 8, ImagesElsewhere, GameReaders::SemanticUsage);
-    // its constants (envMapParms: how much it reflects), named
+    // its technique set, its state, its constants (envMapParms: how much it reflects)
     const auto Data = CoDAssets::GameInstance->Read<GhostsXMaterial>(MaterialPointer);
-    // its technique set's name (",<name>": another zone defines the set)
-    if (Data.TechsetPtr) Result.TechsetName = CoDAssets::GameInstance->ReadNullTerminatedString(CoDAssets::GameInstance->Read<uint64_t>(Data.TechsetPtr));
-    if (!Result.TechsetName.empty() && Result.TechsetName[0] == ',') Result.TechsetName.erase(0, 1);
-    GameReaders::AddIwMaterialConstants(Result, Data.ConstantTablePtr, Data.ConstantCount);
+    IwMaterial::Fill(Result, MaterialPointer, IwMaterial::Ghosts, CoDAssets::GameInstance->ReadNullTerminatedString(Data.NamePtr), Data.ImageCount == 0);
     return Result;
 }
 

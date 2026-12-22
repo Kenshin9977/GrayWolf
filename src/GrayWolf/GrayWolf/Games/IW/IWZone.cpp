@@ -206,11 +206,8 @@ bool IWZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, uint64_t>& M
             Counter("map_transient_zones") += Transients.size();
         }
     }
-    // a record: position, binormal sign, colour, uv, then its packed normal at 36
-    const auto Record = [&](uint32_t I, Maps::Vertex& V) {
-        ByteView Bytes = Img;
-        int64_t From = Vertices;
-        uint32_t Count = VertexCount;
+    // where vertex I's record is: its zone's bytes, where they start in them, and I in them
+    const auto Place = [&](uint32_t& I, ByteView& Bytes, int64_t& From, uint32_t& Count) {
         if (!Spans.empty())
         {
             const auto It = std::upper_bound(Spans.begin(), Spans.end(), I, [](uint32_t X, const auto& S) { return X < S.first; });
@@ -219,8 +216,15 @@ bool IWZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, uint64_t>& M
             Bytes = T.Bytes, From = T.Vertices, Count = T.Count, I -= Start;
         }
         if (I >= Count || From < 0) return false;
+        return From + ((int64_t)I + 1) * VertexSize <= (int64_t)Bytes.size();
+    };
+    // a record: position, binormal sign, colour, uv, then its packed normal at 36
+    const auto Record = [&](uint32_t I, Maps::Vertex& V) {
+        ByteView Bytes = Img;
+        int64_t From = Vertices;
+        uint32_t Count = VertexCount;
+        if (!Place(I, Bytes, From, Count)) return false;
         const int64_t P = From + (int64_t)I * VertexSize;
-        if (P + VertexSize > (int64_t)Bytes.size()) return false;
         for (int K = 0; K < 3; K++) V.Pos[K] = At<float>(Bytes, P + K * 4);
         const uint32_t Color = At<uint32_t>(Bytes, P + 16);
         std::memcpy(V.Color, &Color, 4);
@@ -255,7 +259,8 @@ bool IWZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, uint64_t>& M
     L.MoreUvs = M.MoreUvs;
     if (!L.MoreUvs && M.LayerData >= 0 && M.LayerDataSize >= 0 && Spans.empty() && !Streams)
         L.MoreUvs = Maps::NamedLayerUvs(Img, Off(At<uint64_t>(Img, Holder + M.LayerData)), At<uint32_t>(Img, Holder + M.LayerDataSize), M.SurfaceMaterial, 8,
-                                        [&](uint64_t A) { return Off(A) < 0 ? std::string() : StringAt(At<uint64_t>(Img, Off(A))); });
+                                        [&](uint64_t A) { return Off(A) < 0 ? std::string() : StringAt(At<uint64_t>(Img, Off(A))); },
+                                        M.LayerSecondColour);
     if (!Spans.empty())
         L.VertexBase = [&](int64_t Surface) {
             const auto It = SpanOf.find(At<int32_t>(Img, Surface + M.SurfaceTransient));
@@ -278,6 +283,8 @@ bool IWZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, uint64_t>& M
         SkyList S;
         S.Count = WorldSkyCount, S.Skies = WorldSkies, S.Sorted = M.SortedSurfaces;
         Skip = SkySurfaces(World, S, L);
+        if (!Skip.empty())
+            SkyFromMaterial(Scene, Off(At<uint64_t>(Img, Surfaces + (int64_t)*std::min_element(Skip.begin(), Skip.end()) * L.SurfaceSize + L.Material)), M);
     }
     // and the surfaces of a material the game draws into shadow maps only (MaterialDrawn)
     std::unordered_map<uint64_t, bool> Drawn;
@@ -290,6 +297,24 @@ bool IWZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, uint64_t>& M
             Counter("map_shadow_triangles_skipped") += At<uint16_t>(Img, Surfaces + (int64_t)K * L.SurfaceSize + L.TriCount);
     }
     L.Skip = &Skip;
+    IwBaked::Source Baked = BakedSource(World, M.Lights, M.Com, M.Baked.LightExponent);
+    // a vertex's lightmap UV, in its record or in its stream
+    const int64_t LightmapUvs = Streams ? Stream(M.Streams.LightmapUvs) : -1;
+    IwBaked::Surfaces(Baked, M.Baked, L, [&, At28 = M.Baked.VertexUv](uint32_t I, float* Out) {
+        if (Streams)
+        {
+            if (I >= VertexCount || LightmapUvs < 0) return false;
+            for (int K = 0; K < 2; K++) Out[K] = At<float>(Img, LightmapUvs + (int64_t)I * 8 + K * 4);
+            return true;
+        }
+        ByteView Bytes = Img;
+        int64_t From = Vertices;
+        uint32_t Count = VertexCount;
+        if (!Place(I, Bytes, From, Count)) return false;
+        const int64_t P = From + (int64_t)I * VertexSize + At28;
+        for (int K = 0; K < 2; K++) Out[K] = At<float>(Bytes, P + K * 4);
+        return true;
+    });
     if (const size_t Bad = Maps::AddWorld(Scene, L, Fetch, MaterialOf)) Counter("map_triangles_unread") += Bad;
 
     AddStaticModels(Scene, Models, Off(At<uint64_t>(Img, World + M.SModels)), At<uint32_t>(Img, World + M.SModelCount), M.SModelSize, M.SModelModel,
@@ -297,6 +322,17 @@ bool IWZone::ReadLevel(Maps::MapScene& Scene, std::map<std::string, uint64_t>& M
     AddDynamicEntities(Scene, Models, M.Clip, M.DynCounts, M.DynLists, M.DynSize, M.DynDestroyed, M.DynPose);
     AddPrimaryLights(Scene, M.Lights, M.Com);
     Maps::SunFromLights(Scene);   // the sun primary light: the import script's sun lamp
+    if (M.Look)
+    {
+        const float Strength = M.Look(Scene);
+        for (IwBaked::Lamp& Lamp : Baked.Lamps)
+            for (float& C : Lamp.Color) C *= Strength;
+    }
+    IwBaked::Read(Baked, M.Baked, L, Fetch, Scene);
+    IwLightGrid::Source Grid;
+    Grid.Zone = Img, Grid.Target = Baked.Target, Grid.World = World, Grid.Count = Baked.Count, Grid.Title = ProfileUsed();
+    Grid.Models = Off(At<uint64_t>(Img, World + M.SModels)), Grid.ModelSize = M.SModelSize, Grid.ModelCount = At<uint32_t>(Img, World + M.SModelCount);
+    Scene.Lighting = IwLightGrid::Read(Grid, M.LightGrid, Scene);
 
     AddMapEnts(Scene);
     AddVehicleModels(Scene, Models);   // a vehicle kept as a script_model of its model
@@ -398,6 +434,8 @@ void IWZone::AddPrimaryLights(Maps::MapScene& Scene, const LightLayout& L, const
         Out.CosHalfFovOuter = At<float>(Img, P + L.CosHalfFov);
         Out.CosHalfFovInner = At<float>(Img, P + L.CosHalfFov + 4);
         if (L.Intensity >= 0) Out.Intensity = At<float>(Img, P + L.Intensity);
+        if (L.HueTimesIntensity)
+            for (float& C : Out.Color) C *= Out.Intensity;
         if (L.Shadow >= 0) Out.Shadows = At<uint8_t>(Img, P + L.Shadow) != 0;
         if (L.Def >= 0) Out.Def = StringAt(PointerAt(P + L.Def));
         if (Dbg)
@@ -406,6 +444,31 @@ void IWZone::AddPrimaryLights(Maps::MapScene& Scene, const LightLayout& L, const
                          Out.Origin[2], Out.Radius, Out.CosHalfFovOuter, Out.CosHalfFovInner, Out.Shadows, Out.Def.c_str());
         Scene.Lights.push_back(Out);
     }
+}
+
+IwBaked::Source IWZone::BakedSource(int64_t World, const LightLayout& L, const char* ComType, int64_t Exponent)
+{
+    IwBaked::Source S;
+    S.Zone = Image();
+    S.Target = [this](int64_t Field) { return Off(PointerAt(Field)); };
+    S.Text = [this](int64_t Field) { return StringAt(PointerAt(Field)); };
+    S.World = World, S.Com = Root(ComType), S.PointerSize = (int)Rules().PointerSize;
+    S.Count = [this](const char* Key, size_t N) { Counter(Key) += N; };
+    const auto& Z = Image();
+    const int64_t Lights = S.Com < 0 ? -1 : Off(PointerAt(S.Com + L.Array));
+    const uint32_t Count = Lights < 0 ? 0 : At<uint32_t>(Z, S.Com + L.Count);
+    for (uint32_t K = 0; K < Count; K++)
+    {
+        const int64_t P = Lights + (int64_t)K * L.Size;
+        IwBaked::Lamp& A = S.Lamps.emplace_back();
+        A.Type = At<uint8_t>(Z, P + L.TypeAt);
+        if (Exponent >= 0) A.Exponent = At<uint8_t>(Z, P + Exponent);
+        for (int J = 0; J < 3; J++)
+            A.Color[J] = At<float>(Z, P + L.Color + J * 4), A.Dir[J] = At<float>(Z, P + L.Dir + J * 4), A.Origin[J] = At<float>(Z, P + L.Origin + J * 4);
+        if (L.Def >= 0) A.Def = StringAt(PointerAt(P + L.Def));
+        A.Radius = At<float>(Z, P + L.Radius), A.CosOuter = At<float>(Z, P + L.CosHalfFov), A.CosInner = At<float>(Z, P + L.CosHalfFov + 4);
+    }
+    return S;
 }
 
 namespace

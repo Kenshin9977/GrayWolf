@@ -2116,7 +2116,8 @@ namespace
                 Hue[K] = std::round(Hue[K] * 10000.0f) / 10000.0f;
             }
             E["_color"] = Vec(Hue);
-            E["stops"] = Num(std::log2((double)Bright));
+            // an intensity in candela at an inch (Modern Warfare 2019 on) is no brightness of Black Ops III's: left out
+            E["stops"] = Num(std::log2((double)Bright / (L.IntensityInColor ? L.Intensity : 1.0f)));
         }
         else
             E["_color"] = "0 0 0";

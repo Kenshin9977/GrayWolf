@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Games/IW/IwBlendLayers.h"
+#include "Games/IW/IwLayerRow.h"
 #include "Games/IW/IwMaterialAlpha.h"
 #include "MaterialDescription.h"
 
@@ -23,18 +24,23 @@ namespace MWIIIMaterials
         return !Stem.empty() && Stem[0] == '$';
     }
 
+    // every layer's slots, one apart, and its record at the title's places
+    template <const IwLayerRow::Places& P>
+    constexpr IwLayerStack::Table Stack{ .Color = Color, .Nog = Nog, .Opacity = OpacityMap, .Reveal = 16, .PaintMask = 30, .MaxLayers = 4, .OwnUvs = true,
+                                         .Read = &IwLayerRow::Reader<P> };
+
     class Adapter final : public Materials::SemanticAdapter
     {
     public:
-        // Name: the title's, as a description names its game
-        explicit Adapter(const char* Name)
+        // Name: the title's, as a description names its game; its layers' table and places
+        Adapter(const char* Name, const IwLayerStack::Table& Layers, const IwLayerRow::Places& Rows)
             : SemanticAdapter(Name, {
                   { Color, Materials::Role::Albedo },
                   { Nog, Materials::Role::Normal },
                   { Nog, Materials::Role::Gloss, 0 },
                   { Nog, Materials::Role::Occlusion, 2 },
                   { Emissive, Materials::Role::Emissive },
-              }, Unmatched::Names) {}
+              }, Unmatched::Names), Layers(Layers), Rows(Rows) {}
     protected:
         // the colour's semantic is 0, also the one an image without a semantic has: a material
         // whose images all have 0 is read by its names
@@ -50,39 +56,21 @@ namespace MWIIIMaterials
             if (!BySemantic) return;
             if (!D.Emissive.Empty() && Placeholder(D.Emissive.Path)) D.Emissive = {};   // "$black": none
             const auto* Op = M.BySemantic(OpacityMap);
-            if (Op && !Placeholder(Op->Path))
+            if (Op && Placeholder(Op->Path)) Op = nullptr;
+            // by its sort key (glass, decals: blended); not known (a campaign's, a header's): by its opacity map
+            if (!IwMaterialAlpha::Apply(M, Op, D))
             {
-                D.AlphaMap.Image = { Op->Path, 0, false };
-                D.Alpha = Materials::AlphaMode::Cutout;
+                if (Op) D.AlphaMap.Image = { Op->Path, 0, false };
+                D.Alpha = Op ? Materials::AlphaMode::Cutout : Materials::AlphaMode::Opaque;
             }
-            else
-                D.Alpha = Materials::AlphaMode::Opaque;
             IwMaterialAlpha::ColourReflectance(D);
             // a map's composite: its layers' colour k and nog 4 + k (Games/IW/IwBlendLayers.h)
             IwBlendLayers::Describe(M, D, [&](uint32_t K, bool N) { return M.BySemantic((N ? Nog : Color) + K); });
-            // each layer's paint: a composite's layer drawn on UV set k is the material's layer k
-            if (D.Layers.empty()) D.Color = Paint(M, 0);
-            else
-                for (auto& L : D.Layers) L.Color = Paint(M, (uint32_t)L.UVSet);
+            IwLayerRow::Describe(M, D, Layers, Rows);
         }
 
     private:
-        // layer K's paint (LayerPaint.h), none when its mask is not there
-        static Materials::ColorTint Paint(const Materials::Source& M, uint32_t K)
-        {
-            Materials::ColorTint T;
-            if (K >= M.Paints.size()) return T;
-            const LayerPaint& P = M.Paints[K];
-            if (P.How == LayerPaint::Mode::Whole) T.Whole = true;
-            else if (P.How == LayerPaint::Mode::Masked)
-            {
-                const auto* Mask = M.BySemantic(P.MaskSemantic);
-                if (Mask == nullptr) return T;
-                if (!Placeholder(Mask->Path)) T.Mask = { Mask->Path, 0, false };
-                else T.Whole = std::filesystem::path(Mask->Path).stem().string() == "$white";   // ("$black": nowhere)
-            }
-            for (int I = 0; I < 3 && !T.Empty(); I++) T.Color[I] = P.Color[I];
-            return T;
-        }
+        const IwLayerStack::Table& Layers;
+        const IwLayerRow::Places& Rows;
     };
 }

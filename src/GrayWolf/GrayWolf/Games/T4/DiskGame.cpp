@@ -17,6 +17,9 @@
 #include "WawLights.h"
 #include "WawLook.h"
 #include "Games/IW3/IwdZone.h"
+#include "Games/IW3/LoadDefImage.h"
+#include "MapSky.h"
+#include "Image.h"
 #include "Games/T5/LightGrid.h"
 #include "Games/T5/PrimaryLights.h"
 #include "Games/Treyarch/TreyarchEffects.h"
@@ -122,6 +125,7 @@ namespace
             M.LayerDataSize = 0x40, M.LayerData = 0x44;
             M.GammaLights = true;   // its lit shaders use the colour maps as sampled (gamma-space lighting)
             M.SurfaceLightmap = 0x18;
+            M.SurfaceProbe = 0x19, M.SModelProbe = 0x46;
             return M;
         }
         void ReadBakedLight(Maps::MapScene& Scene, int64_t World) override
@@ -145,6 +149,7 @@ namespace
                 else Counter("map_lightmaps_unread")++;
             }
             if (Scene.Lightmaps.empty()) return;
+            ReadProbes(Scene, World);
             const auto Lamps = std::make_shared<const std::vector<WawLights::Lamp>>(ReadLamps());
             BakeLamps(Scene, World, Arrays, *Lamps);
             ReadLook(Scene);
@@ -159,6 +164,36 @@ namespace
             if (T5LightGrid::ReadRows(Z, Grid, 8, Target, R) &&
                 T5LightGrid::CopyArray(Z, Target(Grid + 0x34), (uint64_t)At<uint32_t>(Z, Grid + 0x30) * 168, R.Colors))
                 Scene.Lighting = T5LightGrid::Make(std::move(R));
+        }
+        // The reflection probes (GfxWorld 0xf4 count, 0xf8 {origin, image} each): 64 x 64 A8R8G8B8 cubes with their
+        // mips, a face's after the other, which the lit shaders read as rgb a
+        void ReadProbes(Maps::MapScene& Scene, int64_t World)
+        {
+            const auto& Z = Image();
+            const int64_t Probes = Off(PointerAt(World + 0xf8));
+            const uint32_t Count = At<uint32_t>(Z, World + 0xf4);
+            if (Probes < 0 || Count == 0 || Count > 255) return;
+            Maps::ReflectionAtlas& A = Scene.Reflections;
+            A.Formula = "waw";
+            for (uint32_t K = 0; K < Count; K++)
+            {
+                const int64_t Img = Off(PointerAt(Probes + (int64_t)K * 0x10 + 0xc)), Def = Img < 0 ? -1 : Off(PointerAt(Img + 4));
+                std::unique_ptr<XImageDDS> Px;
+                if (Def >= 0 && Def + 0x10 < (int64_t)Z.size())
+                {
+                    const uint32_t W = At<uint16_t>(Z, Def + 2), H = At<uint16_t>(Z, Def + 4), Size = At<uint32_t>(Z, Def + 0xc);
+                    ImageFormat Fmt = ImageFormat::DDS_BC1_UNORM;
+                    uint64_t Level = 0, Chain = 0;
+                    LoadDefImage::Convert How = LoadDefImage::Convert::None;
+                    uint32_t Mips = 0;
+                    for (uint32_t S = W; S > 0; S /= 2, Mips++) Chain += (uint64_t)S * S * 4;
+                    if (W == H && Chain * 6 == Size && Def + 0x10 + (int64_t)Size <= (int64_t)Z.size() && LoadDefImage::D3dFormat(At<uint32_t>(Z, Def + 8), W, H, Fmt, Level, How) &&
+                        Level == (uint64_t)W * H * 4)
+                        Px = LoadDefImage::Dds(W, H, Fmt, Z.data() + Def + 0x10, Chain, How, 6, Chain, Mips);
+                }
+                for (int J = 0; J < 3; J++) A.Origins.push_back(At<float>(Z, Probes + (int64_t)K * 0x10 + J * 4));
+                if (!A.Add(Px ? Px->DataBuffer : nullptr, Px ? Px->DataSize : 0, (int)Maps::SkyTexels::StoredTimesAlpha, 1)) Counter("map_reflection_probes_unread")++;
+            }
         }
         // the primary lights (com_map's, 0x48 each), a lamp with the falloff row of its light definition
         std::vector<WawLights::Lamp> ReadLamps()
@@ -315,6 +350,10 @@ namespace
         XMaterial_t Material(uint64_t Address) const override { return GameWorldAtWar::ReadXMaterial(Address); }
         // a placed model's shadow caster (camera region none) shows in no view
         bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw && IwdZone::MaterialDrawn(M); }
+        // its model shaders take the vertices' colour (a canopy's: rgb its sway, the alpha its occlusion)
+        bool MapModelColors() const override { return true; }
+        // (the grass's too: vs ccb08f48d7f1d6d6 of the sha1 listings)
+        bool VertexRgbTints(const Maps::Material& M) const override { return M.Techset.find("treecanopy") == std::string::npos && M.Techset.find("dfoliage") == std::string::npos; }
         // clipMap_t (OAT's T4 struct, the t4 tables' col_map): dmaterial_t 0x48 (char[64], surface,
         // contents); cbrush_t 0x50 (mins, contents 0xc, maxs 0x10, numsides 0x1c, sides 0x20, axial
         // material numbers 0x24); cbrushside_t 0xc (plane, material number); cmodel_t 0x48, its leaf's

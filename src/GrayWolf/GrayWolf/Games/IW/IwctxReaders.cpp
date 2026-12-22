@@ -591,6 +591,7 @@ decltype(Treyarch::EffectZone::Material) IwctxReaders::SlotMaterials(const Mater
     auto Reader = Treyarch::MaterialReader(
         [L, Read, Zone, Off, Name](uint64_t A) {
             XMaterial_t M = Read(A);
+            M.Constants.clear();   // (rows of bytes for the material adapters: no floats to write)
             const ByteView Image = Zone();
             const auto In = [&Image](int64_t P, int64_t N) { return P >= 0 && (uint64_t)(P + N) <= Image.size(); };
             const int64_t O = In(Off(A), L.Size) ? Off(A) : -1;

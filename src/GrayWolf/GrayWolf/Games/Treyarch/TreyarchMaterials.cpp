@@ -33,6 +33,19 @@ namespace
     }
 }
 
+namespace
+{
+    // a switch is an integer or a float: on when its bits are not all 0
+    bool Switch(const Materials::Recipe& R, const char* Key, ByteView Data)
+    {
+        uint32_t Bits = 0;
+        const std::string Place = Field(R, Key);
+        const size_t P = Place.empty() ? Data.size() : (size_t)std::stoull(Place, nullptr, 0);
+        if (P + 4 <= Data.size()) std::memcpy(&Bits, Data.data() + P, 4);
+        return Bits != 0;
+    }
+}
+
 int ChannelOf(const std::string& C)
 {
     const size_t I = std::string("rgba").find(C.empty() ? 'r' : C[0]);
@@ -59,7 +72,7 @@ void DescribeColorTint(const Materials::Recipe& R, ByteView Blob, const Material
     for (int c = 0; c < 3; c++) D.Color.Color[c] = Color[c];
 }
 
-void DescribeState(const Materials::Recipe& R, Materials::Description& D)
+void DescribeState(const Materials::Recipe& R, Materials::Description& D, const Materials::Source* M)
 {
     using Materials::AlphaMode;
     if (!Field(R, "normal_only").empty()) D.NormalOnly = true;
@@ -68,6 +81,8 @@ void DescribeState(const Materials::Recipe& R, Materials::Description& D)
     else if (Blend == "alpha") D.Alpha = AlphaMode::Blend, D.VertexAlpha = !Field(R, "vertex_alpha").empty();
     // its shader drops a texel under 0.5
     else if (Blend == "cutout") D.Alpha = AlphaMode::Cutout, D.AlphaCutoff = 0.5f, D.VertexAlpha = !Field(R, "vertex_alpha").empty();
+    if (Blend == "cutout" && M != nullptr && D.AlphaMap.Empty())
+        if (const Materials::Source::Image* Cut = ImageOf(R, "cut_map", *M)) D.AlphaMap.Image = { Cut->Path, ChannelOf(Field(R, "cut_channel")), false };
     else if (Blend == "multiply") D.Multiply = true, D.Alpha = AlphaMode::Blend;
     else if (Blend == "add")
     {
@@ -86,14 +101,7 @@ void DescribeDarkening(const Materials::Recipe& R, ByteView Blob, const Material
 {
     const Materials::Source::Image* Map = ImageOf(R, "darken_map", M);
     const auto At = [&](const char* K, int c, float Default) { return Materials::RecipeFloat(R, K, Blob, c, Default); };
-    // a switch is an integer or a float: on when its bits are not all 0
-    const auto On = [&](const char* K) {
-        uint32_t Bits = 0;
-        const std::string Place = Field(R, K);
-        const size_t P = Place.empty() ? Blob.size() : (size_t)std::stoull(Place, nullptr, 0);
-        if (P + 4 <= Blob.size()) std::memcpy(&Bits, Blob.data() + P, 4);
-        return Bits != 0;
-    };
+    const auto On = [&](const char* K) { return Switch(R, K, Blob); };
     Materials::Darkening W;
     for (int c = 0; c < 3; c++) W.Color[c] = std::clamp(At("darken_color", c, 1.0f), 0.0f, 1.0f);
     if (!D.NormalOnly || Map == nullptr || (W.Color[0] >= 1.0f && W.Color[1] >= 1.0f && W.Color[2] >= 1.0f)) return;
@@ -125,9 +133,54 @@ void DescribeEmission(const Materials::Recipe& R, ByteView Blob, const Materials
     // an animated picture (rows, columns), its first one: frac(uv) / (columns, rows)
     for (int c = 0; c < 2; c++)
         if (const float N = Materials::RecipeFloat(R, "emissive_frames", Blob, 1 - c, 1.0f); N >= 1.0f && N <= 64.0f) D.EmissiveUVScale[c] = 1.0f / N;
+    if (!Field(R, "emissive_scale").empty())
+    {
+        D.EmissiveScale = std::max(Materials::RecipeFloat(R, "emissive_scale", Blob, 0, 1.0f), 0.0f);
+        D.EmissiveRelative = Switch(R, "emissive_relative", Blob);
+        D.EmissiveFalloff = std::clamp(Materials::RecipeFloat(R, "emissive_falloff", Blob, 0, 0.0f), 0.0f, 100.0f);
+        D.EmissiveFalloffInvert = Switch(R, "emissive_invert", Blob);
+    }
+    if (!Field(R, "emissive_times_alpha").empty()) D.EmissiveTimesAlpha = true;
+    if (!Field(R, "emissive_covers").empty()) D.EmissiveCovers = true;
     // its shader samples no colour map: it only glows
     if (D.Albedo.Empty() && D.Layers.empty())
         for (float& C : D.BaseColor) C = 0.0f;
+}
+
+bool DescribeGlass(const Materials::Recipe& R, ByteView Constants, const Materials::Source& M, Materials::Description& D)
+{
+    if (Field(R, "glass").empty()) return false;
+    const auto Float = [&](const char* K, int C, float Default) { return Materials::RecipeFloat(R, K, Constants, C, Default); };
+    D.Alpha = Materials::AlphaMode::Blend;
+    Materials::GlassPane& G = D.Glass;
+    G.On = true;
+    if (Field(R, "glass_tint").empty()) return true;   // by its colour map's alpha
+    G.Opacity = D.OpacityValue = std::clamp(0.08f + (0.92f * Float("glass_tint", 0, 0.0f)), 0.0f, 1.0f);
+    G.HasBody = true;
+    if (const Materials::Source::Image* Map = ImageOf(R, "glass_map", M))
+    {
+        G.Thick = true;
+        G.Thickness = { Map->Path, 0, false };
+        G.Transmit = std::max(Float("glass_transmit", 0, 1.0f), 0.0f);
+        const float Depth = 2.0f * std::max(Float("glass_thickness", 0, 0.0f), 0.0f) * std::max(Float("glass_absorption", 0, 0.0f), 0.0f);
+        for (int c = 0; c < 3; c++) G.Absorb[c] = Depth * std::max(Float("glass_absorb", c, 0.0f), 0.0f), G.Body[c] = std::clamp(Float("glass_body", c, 0.0f), 0.0f, 1.0f);
+    }
+    return true;
+}
+
+void DescribeThrough(const Materials::Recipe& R, ByteView Constants, const Materials::Source& M, Materials::Description& D)
+{
+    if (Field(R, "scatter_color").empty() || !D.Transmission.Empty()) return;
+    Materials::Backlight T;
+    float Most = 0.0f;
+    for (int c = 0; c < 3; c++) T.Color[c] = std::max(Materials::RecipeFloat(R, "scatter_color", Constants, c, 0.0f), 0.0f), Most = std::max(Most, T.Color[c]);
+    const Materials::Source::Image* Map = ImageOf(R, "scatter_map", M);
+    if (Most < 0.004f || (Map == nullptr && !Field(R, "scatter_map").empty())) return;   // (black: none)
+    if (Map != nullptr) T.Image = { Map->Path, ChannelOf(Field(R, "scatter_channel")), true };
+    else T.Whole = true;
+    const std::string Power = Field(R, "scatter_power");
+    T.Power = Power.empty() ? 1.0f : std::stof(Power);
+    D.Transmission = T;
 }
 
 bool DescribeWater(const Materials::Recipe& R, ByteView Constants, const Materials::Source& M, Materials::Description& D)
@@ -138,7 +191,8 @@ bool DescribeWater(const Materials::Recipe& R, ByteView Constants, const Materia
     const Materials::Source::Image* Control = ImageOf(R, "water_control", M);   // a sea and its shore
     const auto Float = [&](const char* K, int C, float Default) { return Materials::RecipeFloat(R, K, Constants, C, Default); };
     const float Reach = Float("water_reach", 0, 0.0f);
-    if (Body == nullptr || (Control == nullptr && (Ramp == nullptr || Reach <= 0.0f))) return false;
+    const bool Sea = !Field(R, "water_sea").empty();
+    if (!Sea && (Body == nullptr || (Control == nullptr && (Ramp == nullptr || Reach <= 0.0f)))) return false;
 
     const Materials::Map Normal = D.Normal;
     const std::string Name = D.Name;
@@ -149,7 +203,13 @@ bool DescribeWater(const Materials::Recipe& R, ByteView Constants, const Materia
     Materials::WaterSurface& W = D.Water;
     W.On = true;
     W.Opacity = std::clamp(Float("water_opacity", 0, 1.0f), 0.0f, 1.0f);
-    if (Control != nullptr)
+    if (Sea)
+    {
+        W.Sea = true;
+        W.SeaDepth = std::max(Float("sea_depth", 2, 1500.0f), 1.0f);
+        W.DepthFade = 1.0f / W.SeaDepth;
+    }
+    else if (Control != nullptr)
     {
         W.Control = { Control->Path, 0, false };
         D.Albedo = { Body->Path, 0, false };
@@ -179,6 +239,16 @@ bool DescribeWater(const Materials::Recipe& R, ByteView Constants, const Materia
     const float Scale = Float("water_slope", 0, 2.0f), Bias = Float("water_slope", 1, -1.0f);
     D.NormalEnc = Materials::NormalEncoding::Slope;
     D.Slope = { { 0, 1 }, { Scale, Scale }, { Bias, Bias } };
+    if (!Field(R, "wave_lo").empty())
+    {
+        // laid on the world: the map's, and a finer map's twice, their slopes the next two constants
+        constexpr uint32_t NormalMapHi = 0x1ACA7F0E;
+        if (const Materials::Source::Image* Hi = M.BySemantic(NormalMapHi)) W.WavesHi = { Hi->Path, 0, false };
+        const char* const Places[3] = { "wave_lo", "wave_hi0", "wave_hi1" };
+        for (int K = 0; K < 3; K++)
+            for (int c = 0; c < 4; c++) W.Waves[K][c] = Float(Places[K], c, 0.0f);
+        for (int c = 0; c < 2; c++) W.HiSlope[c] = Float("water_slope", 2 + c, 0.0f);
+    }
     uint32_t ByFlow = 0;
     if (const std::string At = Field(R, "water_flow_on"); !At.empty())
         if (const size_t O = std::stoull(At, nullptr, 0); O + 4 <= Constants.size()) std::memcpy(&ByFlow, Constants.data() + O, 4);
@@ -188,6 +258,11 @@ bool DescribeWater(const Materials::Recipe& R, ByteView Constants, const Materia
         for (int c = 0; c < 2; c++) W.FlowScale[c] = Float("water_flow", c, (float)(1 - c));
     }
 
+    if (Sea)
+    {
+        D.RoughnessValue = 0.1f;   // the shaders' own floor: a squared alpha of 0.0001
+        return true;
+    }
     if (Control != nullptr)
     {
         // the sun's highlight is (n.h)^power: the GGX lobe as wide has alpha^2 = 2 / (power + 2)

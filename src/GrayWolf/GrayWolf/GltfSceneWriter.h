@@ -82,6 +82,8 @@ public:
         // one float per vertex written as the custom attribute _PROBE_EXPOSURE (the level's
         // exposure reference there, beside its baked light); none when null
         const std::vector<float>* probeExposure = nullptr;
+        // one float per vertex written as _REFLECTION_PROBE (the probe its surface reflects); none when null
+        const std::vector<float>* probes = nullptr;
         // four bytes per vertex written as _LAYER_WEIGHTS_1: layers 4 to 7's weights (a layered
         // material of more than four); none when null
         const std::vector<uint8_t>* layerWeights1 = nullptr;
@@ -129,7 +131,7 @@ private:
     struct Accessor { int bufferView, componentType, count; std::string type; bool normalized;
                       std::vector<double> min, max; bool hasBounds; };
     struct Primitive { int posAcc, normAcc, uvAcc, colAcc, idxAcc, material; std::vector<int> moreUvAcc; int weightsAcc = -1, weights1Acc = -1;
-                       int lightmapUvAcc = -1, lightmap = -1, lightAcc = -1, exposureAcc = -1; bool primaryLight = true; };
+                       int lightmapUvAcc = -1, lightmap = -1, lightAcc = -1, exposureAcc = -1, probeAcc = -1; bool primaryLight = true; };
     struct Mesh { std::string name; std::vector<Primitive> prims; };
     struct Material { std::string name; int baseColorImage; float rgba[4]; Alpha alpha; float cutoff; };
     struct Image { std::string name; int bufferView; std::string uri; };

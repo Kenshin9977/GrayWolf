@@ -244,7 +244,11 @@ namespace MWIIIFamily
 
     decltype(Treyarch::EffectZone::Material) FamilyZone::Materials()
     {
-        return Treyarch::MaterialReader([Read = S.Read.Material](uint64_t A) { return Read(A); }, [this](uint64_t A) { return Off(A); });
+        return Treyarch::MaterialReader([Read = S.Read.Material](uint64_t A) {
+            XMaterial_t M = Read(A);
+            M.Constants.clear();   // (rows of bytes for the material adapters: no floats to write)
+            return M;
+        }, [this](uint64_t A) { return Off(A); });
     }
 
     void FamilyZone::ExportsFamilyMaterials()
@@ -298,7 +302,6 @@ namespace MWIIIFamily
         });
         const CoDAssets::Scoped Tally(UnpaintedTally(), &LeftUnpainted);
         Work();
-        if (!LeftUnpainted.Modes.empty()) Counter("materials_paint_mode_not_drawn") = LeftUnpainted.Modes.size();
         if (!LeftUnpainted.Headers.empty()) Counter("materials_elsewhere_paint_not_read") = LeftUnpainted.Headers.size();
     }
 

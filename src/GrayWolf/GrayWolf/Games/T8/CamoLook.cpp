@@ -2,6 +2,9 @@
 
 #include "Games/T8/CamoLook.h"
 #include "CoDAssetType.h"
+#include "ExportWriters.h"
+#include "LiveExport.h"
+#include "Games/Treyarch/TreyarchCamos.h"
 #include "Games/Treyarch/TreyarchMaterials.h"
 
 #include <algorithm>
@@ -34,7 +37,23 @@ namespace
 #include "CamoShaders.inc"
     };
 
-    constexpr uint32_t TintMask = 0x199A03D3, FlickerMap = 0x53A3FCE2, BaseMask = 0x77151208;
+    // What a camo's stage gives its three lights (activecamoinfo's robLayer<n>_Fade, _Tint)
+    struct Stage
+    {
+        uint32_t Camo;
+        float Fade[3], Tint[3];
+    };
+    const Stage FirstStages[] = {
+#include "CamoStages.inc"
+    };
+    const Stage* FirstStage(uint32_t Camo)
+    {
+        const auto It = std::find_if(std::begin(FirstStages), std::end(FirstStages), [&](const Stage& S) { return S.Camo == Camo; });
+        return It != std::end(FirstStages) ? It : nullptr;
+    }
+
+    constexpr uint32_t TintMask = 0x199A03D3, FlickerMap = 0x53A3FCE2;
+    constexpr uint32_t LightMap = 0xC089AC16;   // the first light's; the second's and the third's are the two numbers before
     constexpr uint32_t OwnMask = 1;   // a channel's own mask, put among its camo material's images (no semantic of the game's)
     constexpr float PerPixel[2] = { 1.0f / 1920.0f, 1.0f / 1080.0f };
 
@@ -60,6 +79,7 @@ namespace
     {
         const Look& M;
         CamoMaterial& Out;
+        const Stage* Now = nullptr;   // the camo's stage (null: one without, its lights whole)
         std::vector<std::pair<std::string, std::string>> Fields;   // in the row's order
 
         const std::string* Field(const char* Key) const
@@ -161,6 +181,7 @@ namespace
             float Plain = 0;
             Materials::Description D = Materials::AdapterFor("T8").Describe(M);
             D.Layers.clear(), D.Tint = {}, D.Color = {}, D.Emissive = {}, D.Transmission = {}, D.AlphaMap = {};
+            D.Object = {}, D.DetailNormal = {}, D.SpecularMetal = false, D.LitVertexColor = false;
             D.Alpha = Materials::AlphaMode::Blend, D.Additive = false;
             D.Albedo = Field("color") ? Image(TreyarchMaterials::ColorMap, 0, Plain) : Map{};
             if (D.Albedo.Empty())
@@ -221,6 +242,20 @@ namespace
                 if (By == "-") continue;
                 const bool Bright = Factors.size() == 1 || std::find(Shared.begin(), Shared.end(), By) != Shared.end();
                 (Bright ? L.Brightness : L.Weight) *= At(By);
+            }
+            // the camo's stage: its light hidden, of another of its four colours
+            const std::string* Staged = Field("staged");
+            const uint32_t N = LightMap - (uint32_t)std::strtoul(F[0].c_str(), nullptr, 16);
+            if (Now != nullptr && Staged != nullptr && N < 3)
+            {
+                L.Weight *= 1.0f - std::clamp(Now->Fade[N], 0.0f, 1.0f);
+                if (const float T = Now->Tint[N]; *Staged == "tint" && T != 0.0f)
+                    for (int K = 0; K < 3; K++)
+                    {
+                        const int From = std::clamp((int)std::ceil(T) - 1, 0, 2);
+                        const float A = At(Place(F[1]) + 16 * From + 4 * K), B = At(Place(F[1]) + 16 * From + 16 + 4 * K);
+                        L.Color[K] = T < 0.0f ? 1.0f : A + (B - A) * (T - (float)From);
+                    }
             }
             L.Motion = Motion(Split(F[3], ','), 0);
             Push(F[4], L.Push);
@@ -300,7 +335,7 @@ namespace
     }
 }
 
-bool DescribeLook(const Look& M, CamoMaterial& Out)
+bool DescribeLook(const Look& M, CamoMaterial& Out, const uint32_t* Camo)
 {
     const char* Text = RowOf(M.Techset);
     if (Text == nullptr)
@@ -309,7 +344,7 @@ bool DescribeLook(const Look& M, CamoMaterial& Out)
         Out.Unread.push_back("technique set " + M.Techset);
         return false;
     }
-    Reader R{ M, Out, {} };
+    Reader R{ M, Out, Camo != nullptr ? FirstStage(*Camo) : nullptr, {} };
     for (const std::string& F : Split(Text, ' '))
     {
         const size_t Eq = F.find('=');
@@ -317,6 +352,13 @@ bool DescribeLook(const Look& M, CamoMaterial& Out)
     }
     R.Read();
     return true;
+}
+
+Treyarch::CamoPart::Look Listed(const Treyarch::CamoPart::Material& M, uint32_t Camo)
+{
+    CamoMaterial Out;
+    DescribeLook(LiveExport::SourceOf(Treyarch::ReaderMaterial(M, [](const std::string&) { return ExportWriters::ImageElsewhere; })), Out, &Camo);
+    return { Out.Moves(), false };
 }
 
 std::vector<XMaterial_t> Bare::MaterialsFor(const std::vector<std::string>&) const { return {}; }
@@ -328,8 +370,8 @@ std::shared_ptr<Materials::CamoSet> Bare::Describe(const std::vector<Look>&, con
     return Set;
 }
 
-Wear::Wear(std::string Name, std::string Display, std::vector<std::vector<Channel>> Sets, std::function<XMaterial_t(uint64_t)> Material)
-    : Name(std::move(Name)), Display(std::move(Display)), Sets(std::move(Sets)), Material(std::move(Material))
+Wear::Wear(uint32_t Number, std::string Name, std::string Display, std::vector<std::vector<Channel>> Sets, std::function<XMaterial_t(uint64_t)> Material)
+    : Number(Number), Name(std::move(Name)), Display(std::move(Display)), Sets(std::move(Sets)), Material(std::move(Material))
 {
 }
 
@@ -376,6 +418,8 @@ std::shared_ptr<Materials::CamoSet> Wear::Describe(const std::vector<Look>& Mode
         CamoMaterial M;
         M.Base = M.Material = S.Name, M.UVSet = 0, M.Own = true;
         DescribeLook(S, M);
+        // a plain surface, of a technique set some camos share with the weapons' parts: drawn as the model's own
+        if (M.Glow.empty() && M.Cover.Empty() && M.Flow.Empty() && M.Shade.Empty() && !M.Motion.Moves()) continue;
         M.Surface.Alpha = Materials::AlphaMode::Opaque;
         Set->Materials.push_back(std::move(M));
     }
@@ -386,14 +430,14 @@ std::shared_ptr<Materials::CamoSet> Wear::Describe(const std::vector<Look>& Mode
         const Channel& C = *On[I].second;
         CamoMaterial M;
         M.Base = Base.Name, M.Material = Camo[I].Name, M.GlossBlend = C.GlossBlend;
-        DescribeLook(Camo[I], M);
-        // The channel's mask, else the base material's own. The instance weighs a mask's three channels
+        DescribeLook(Camo[I], M, &Number);
+        // The channel's mask (Treyarch::MaskFile). The instance weighs a mask's three channels
         // (by a vector found in no file): its red is taken, the weapons' masks being grey
-        const Look::Image* Mask = C.Mask.empty() ? Base.BySemantic(BaseMask) : C.Mask[0] == '$' ? nullptr : Camo[I].BySemantic(OwnMask);
-        const std::string File = !C.Mask.empty() ? C.Mask : Mask != nullptr ? FileOf(Mask->Path) : "$black";
+        const Look::Image* Mask = C.Mask.empty() ? Base.BySemantic(Treyarch::BaseMask) : C.Mask[0] == '$' ? nullptr : Camo[I].BySemantic(OwnMask);
+        const std::string File = Treyarch::MaskFile(C.Mask, Base, "T8");
         if (File.rfind("$black", 0) == 0) continue;   // covered nowhere
         if (File[0] != '$' && Mask != nullptr) M.Mask = { Mask->Path, 0, false };
-        else if (File.rfind("$white", 0) != 0) M.Unread.push_back("mask " + File);
+        else if (File.rfind("$white", 0) != 0 && File != Treyarch::WhiteMask) M.Unread.push_back("mask " + File);
         for (int K = 0; K < 2; K++) M.Scale[K] = C.Scale[K] != 0.0f ? C.Scale[K] : 1.0f, M.Translation[K] = C.Translation[K];
         M.Rotation = C.Rotation, M.NormalBlend = C.NormalBlend, M.KeepsBaseNormal = true;
         if (!C.Detail.empty() && C.DetailHeight != 0.0f) M.Unread.push_back("the channel's detail map " + C.Detail);

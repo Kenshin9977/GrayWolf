@@ -20,13 +20,16 @@
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwHeadList.h"
 #include "Games/IW/IwLanguageNames.h"
+#include "Games/IW/IwSplines.h"
 #include "Games/IW/IwWeaponStats.h"
 #include "HalfFloats.h"
 #include "MapLive.h"
 #include "SettingsManager.h"
 #include "Strings.h"
+#include "Games/Common/BakedPages.h"
 #include "Games/IW/IwBesideZones.h"
 #include "Games/IW/IwEntityKeys.h"
+#include "Games/IW/IwSky.h"
 #include "Games/IW/IwTerrain.h"
 #include "Games/Treyarch/TreyarchPackages.h"
 #include "WraithNameIndex.h"
@@ -305,6 +308,7 @@ namespace
                 if (const auto It = CamoItems().find(At<uint64_t>(Image(), Pos) & 0x7FFFFFFFFFFFFFFFull); It != CamoItems().end()) return It->second.Ref;
             return Name;
         }
+        bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
         // a weapon's camos (the multiplayer's): laid as Black Ops 7's, the weapon shaders' code the same (2a993d63539b0ff1);
         // the material's layers are 14 slots long (MaterialAdapter), their masks at the same place in each
         static constexpr IwCamoLook::Slots CamoSlots{ 0x6a, 14, 0x0a, 2 };
@@ -829,6 +833,11 @@ namespace
     constexpr MapLayout MpMap{ WorldAt, WorldName, Surfs, SModels, SurfCount, BrushCount, Brushes, BrushSize, BrushFirst, BrushEnd, SurfArray, SurfSize, Materials, MaterialCount, Records, RecordSize, SfFirstIndex, SfTable, SfRecord, SfMaterial, SfFaces, SfTables, SfVertices, SfPacked, RcZone, RcLayers, RcPositions, RcNormals, RcColors, RcUvs, TrIndex, TrDraw, DrPosSize, DrPos, DrIndices, DrTables, DrPacked, SmModelCount, SmCollectionCount, SmInstanceCount, SmModels, SmCollections, SmPlacements, 32, 20, 0, 4, 8 };
     constexpr MapLayout SpMap{ -1, 8, 0xc8, 0x250, 0, 0x14, 0x58, 56, 48, 52, 0x78, 36, 0xa0, 0xc, 0xc0, 128, 4, 8, -1, 16, 20, 22, 24, 32, 16, 28, 40, 44, 52, 56, 20, 24, 0, 24, 32, 40, 48, 4, 8, 12, 104, 120, 192, 28, 16, 0, 4, 8 };
 
+    // The multiplayer's baked light (BakedPages.h; proven on mp_t10_sm_eclipse and mp_t10_sm_blitz): gfx_map_trzone's
+    // lightmap record 0x58 and its models' light boxes' 0xa8; a vertex's lightmap uv, 2 floats, its offset at 48 of the
+    // vertex record; each placement's box, 12 bytes each, at 0xc8 of GfxWorldStaticModels
+    constexpr int64_t TrLightmap = 0x58, TrBoxes = 0xa8, RcLightmapUv = 48, SmLights = 0xc8;
+
     // ---- the entity string and the lights
     std::set<int32_t> BlackOps6Zone::TransientNumbers() const
     {
@@ -887,20 +896,41 @@ namespace
                     ExportNaming::At<uint32_t>(Z->Bytes, I.Pos + 0x10) == At<uint32_t>(Img, Root("gfx_map_trzone") + 0x10))
                     Zones.emplace(ExportNaming::At<int32_t>(Z->Bytes, I.Pos + L.TrIndex), Transient{ Z->Bytes, I.Pos, Z->Base });
 
+        // their lightmap pages and their models' light boxes
+        const BakedPages::Locate LightAt = [this](uint64_t A, uint64_t N) -> const uint8_t* {
+            if (Live().Contains(A) && A - Live().Origin() + N <= Image().size()) return Image().data() + (A - Live().Origin());
+            return Beside.Locate(A, N);
+        };
+        const BakedPages::Counters LightCount = [this](const std::string& N) -> size_t& { return Counter(N); };
+        std::vector<BakedPages::Records> LightZones;
+        std::map<uint32_t, int> Pages;
+        if (!Campaign)
+        {
+            for (const auto& [Number, Z] : Zones)
+                if ((uint64_t)Z.Pos + TrBoxes + 8 <= Z.Bytes.size())
+                    LightZones.push_back({ (uint32_t)Number, ExportNaming::At<uint64_t>(Z.Bytes, Z.Pos + TrLightmap), ExportNaming::At<uint64_t>(Z.Bytes, Z.Pos + TrBoxes) });
+            std::sort(LightZones.begin(), LightZones.end(), [](const auto& A, const auto& B) { return A.Zone < B.Zone; });
+            BakedPages::AddLightmaps(Scene, BakedPages::BlackOps6, LightAt, LightZones, Pages, LightCount);
+        }
+
         const int64_t S = World + L.Surfs;
         const uint32_t SurfaceCount = At<uint32_t>(Img, S + L.SurfCount), BrushTotal = At<uint32_t>(Img, S + L.BrushCount);
         const int64_t Surfaces = Off(PointerAt(S + L.SurfArray)), BrushArray = Off(PointerAt(S + L.Brushes)), Recs = Off(PointerAt(S + L.Records));
         const int64_t Mats = Off(PointerAt(S + L.Materials));
         const uint32_t MatCount = At<uint32_t>(Img, S + L.MaterialCount);
-        std::unordered_map<uint32_t, std::string> MaterialNames;
-        const auto MaterialOf = [&](uint32_t Index) -> std::string {
+        // a surface's material, nullopt when the game never draws it (caulk, a shadow caster): no surface then
+        std::unordered_map<uint32_t, std::optional<std::string>> MaterialNames;
+        const auto MaterialOf = [&](uint32_t Index) -> const std::optional<std::string>& {
             auto It = MaterialNames.find(Index);
             if (It != MaterialNames.end()) return It->second;
-            std::string MatName;
+            std::optional<std::string> MatName = std::string();
             const uint64_t Address = Mats >= 0 && Index < MatCount ? PointerAt(Mats + (int64_t)Index * 8) : 0;
-            if (Off(Address) >= 0) MatName = Maps::AddMaterial(Scene, GameBlackOps6::ReadXMaterial(Address));
-            MaterialNames.emplace(Index, MatName);
-            return MatName;
+            if (Off(Address) >= 0)
+            {
+                const XMaterial_t Mat = GameBlackOps6::ReadXMaterial(Address);
+                MatName = MaterialDrawn(Mat) ? std::optional<std::string>(Maps::AddMaterial(Scene, Mat)) : std::nullopt;
+            }
+            return MaterialNames.emplace(Index, std::move(MatName)).first->second;
         };
         // the campaign's surfaces name no record: the one by (positions offset, vertex count)
         std::map<std::pair<uint32_t, uint32_t>, uint32_t> RecordOf;
@@ -959,7 +989,13 @@ namespace
                     Counter("map_surfaces_unread")++;
                     continue;
                 }
-                const std::string Material = MaterialOf(At<uint32_t>(Img, Sf + L.SfMaterial));
+                const std::optional<std::string>& Drawn = MaterialOf(At<uint32_t>(Img, Sf + L.SfMaterial));
+                if (!Drawn)
+                {
+                    Counter("map_triangles_not_drawn") += At<uint16_t>(Img, Sf + L.SfFaces);
+                    continue;
+                }
+                const std::string& Material = *Drawn;
                 auto [G, New] = Group.emplace(Material, Mesh.Surfaces.size());
                 if (New) Mesh.Surfaces.push_back({ Material, {}, {} });
                 Maps::Surface& Out = Mesh.Surfaces[G->second];
@@ -967,6 +1003,10 @@ namespace
                 // Uv), as many as the material's first surface has (Maps::WorldBuilder's rule)
                 const uint32_t More = std::min(Layers - 1, Maps::WorldBuilder::MaxMoreUvs);
                 if (New) Out.UvSets = 1 + More;
+                const int64_t LmUv = Campaign ? 0 : At<uint32_t>(Img, Rec + RcLightmapUv);
+                const auto Page = Pages.find((uint32_t)Zone->first);
+                const bool Lit = Page != Pages.end() && LmUv != 0 && LmUv + (int64_t)Vertices * 8 <= PosSize;
+                if (!Pages.empty()) Counter(Lit ? "map_lightmapped_surfaces" : "map_surfaces_without_lightmap") += 1;
                 const uint32_t Base = (uint32_t)Out.Vertices.size();
                 const float Ox = At<float>(Img, Rec), Oy = At<float>(Img, Rec + 4), Oz = At<float>(Img, Rec + 8), Scale = At<float>(Img, Rec + 12);
                 for (uint32_t V = 0; V < Vertices; V++)
@@ -984,6 +1024,9 @@ namespace
                         for (int J = 0; J < 2; J++)
                             Out.MoreUvs.push_back(L <= More ? ExportNaming::At<float>(Tz, Pos + Uv + ((int64_t)V * Layers + L) * 8 + J * 4) : 0.0f);
                     Out.Vertices.push_back(Vx);
+                    if (Pages.empty()) continue;
+                    Out.Lightmaps.push_back((int16_t)(Lit ? Page->second : -1));
+                    for (int J = 0; J < 2; J++) Out.LightmapUvs.push_back(Lit ? ExportNaming::At<float>(Tz, Pos + LmUv + (int64_t)V * 8 + J * 4) : 0.0f);
                 }
                 const uint16_t Faces = At<uint16_t>(Img, Sf + L.SfFaces), Tables = At<uint16_t>(Img, Sf + L.SfTables);
                 const uint64_t Indices = (uint64_t)Idx + (uint64_t)At<uint32_t>(Img, Sf + L.SfFirstIndex) * 2;
@@ -1015,6 +1058,7 @@ namespace
         const uint32_t InstanceCount = At<uint32_t>(Img, Sm + L.SmInstanceCount);
         const int64_t ModelArray = Off(PointerAt(Sm + L.SmModels)), Collections = Off(PointerAt(Sm + L.SmCollections));
         const int64_t Placements = Off(PointerAt(Sm + L.SmPlacements));
+        const IwSplines::Reader Splines(Img, Sm, Campaign ? IwSplines::BlackOps6Campaign() : IwSplines::BlackOps6(), [this](int64_t Field) { return Off(PointerAt(Field)); });
         if (FILE* Dbg = Maps::DebugFile())
             std::fprintf(Dbg, "[map] %s surfaces %u brush models %u; static models %u collections %u placements %u\n", Scene.Name.c_str(),
                          SurfaceCount, BrushTotal, ModelCount, CollectionCount, InstanceCount);
@@ -1038,10 +1082,14 @@ namespace
                 Maps::Instance In = Maps::PackedPlacement(Img, Pl, true);
                 In.Name = "smodel_" + std::to_string(J);
                 In.Model = ModelName;
-                Scene.StaticInstances.push_back(In);
+                In.LightIndex = (int64_t)J;
+                Splines.Add(Scene, std::move(In), J);
             }
         }
-        Counter("map_smodels") += Scene.StaticInstances.size();
+        if (!Campaign)
+            BakedPages::AddModelLight(Scene, BakedPages::BlackOps6, LightAt, LightZones, InstanceCount, PointerAt(Sm + L.SmPlacements),
+                                      PointerAt(Sm + SmLights), true, "Black Ops 6", LightCount);
+        Counter("map_smodels") += Scene.StaticInstances.size() + Scene.SplinedInstances.size();
 
         // ---- the terrain: vhmdata's heightmap, drawn where stterrain says (Games/IW/IwTerrain.h)
         if (const int64_t Vhm = Root("vhmdata"); Vhm >= 0)
@@ -1091,6 +1139,11 @@ namespace
             for (const auto& [K, N] : Read) Counter("map_" + K) += N;
         }
 
+        IwSky::OfZone(Scene, 30, 57, IwSky::Texels, [&](const auto& Take) {
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "material") && Take(GameBlackOps6::ReadXMaterial(Live().Origin() + I.Pos))) return;
+        });
+
         // ---- the entities (EntityStrings)
         {
             std::vector<IwctxReaders::MapEntity> Ents;
@@ -1125,6 +1178,38 @@ namespace
                     Counter(std::format("map_lights_type{}", Type))++;
                 }
             }
+        // ---- the multiplayer's sun and lamps: com_map's ComWorld (pointer 8; count u32 0x5c, array 0x60, 0xf0-byte
+        // records; proven on mp_t10_sm_blitz): intensity 48, colour 52, direction 64, origin 88, radius 100, cosHalfFovOuter
+        // 128, flags 152 (4: a lamp, else a sun), kind 153 (its low bits 2: a spot). Lights with no intensity are dummies.
+        // A map whose com_map holds none has its sun in its lightstate
+        if (!Campaign)
+        {
+            const int64_t Com = Root("com_map"), Lit = Com < 0 ? -1 : Off(PointerAt(Com + 8));
+            const uint32_t Count = Lit < 0 ? 0 : At<uint32_t>(Img, Lit + 0x5c);
+            const int64_t Lights = Lit < 0 ? -1 : Off(PointerAt(Lit + 0x60));
+            for (uint32_t K = 0; Lights >= 0 && K < Count && Lights + (int64_t)(K + 1) * 0xf0 <= Size; K++)
+            {
+                const int64_t Rec = Lights + (int64_t)K * 0xf0;
+                Maps::Light Out;
+                Out.Intensity = At<float>(Img, Rec + 48);
+                if (!(Out.Intensity > 0)) continue;
+                for (int J = 0; J < 3; J++)
+                {
+                    Out.Color[J] = At<float>(Img, Rec + 52 + J * 4);
+                    Out.Dir[J] = At<float>(Img, Rec + 64 + J * 4);
+                    Out.Origin[J] = At<float>(Img, Rec + 88 + J * 4);
+                }
+                const bool Spot = (Img[(size_t)(Rec + 153)] & 7) == 2;
+                Out.Kind = !(Img[(size_t)(Rec + 152)] & 4) ? Maps::Light::Type::Sun : Spot ? Maps::Light::Type::Spot : Maps::Light::Type::Point;
+                Out.Radius = At<float>(Img, Rec + 100);
+                if (Spot) Out.CosHalfFovOuter = At<float>(Img, Rec + 128), Out.CosHalfFovInner = At<float>(Img, Rec + 132);
+                Counter(Out.Kind == Maps::Light::Type::Sun ? "map_suns" : "map_lamps")++;
+                Scene.Lights.push_back(Out);
+            }
+            if (const int64_t State = Root("lightstate"); State >= 0) BakedPages::AddLightStateSun(Scene, Img.data() + State);
+            BakedPages::LiveLights(Scene);
+            BakedPages::StandInExposure(Scene, 1000.0f, LightCount);
+        }
         // ---- the campaign's lights: com_map is the ComWorld itself, its 0xd8-byte records (count u32
         // 0x5c, array 0x60, 0x2598850 in both): colour 3 floats 32, direction 44, origin 68, radius 80;
         // the multiplayer's 0xf0 record 20 bytes shorter at its start: type byte 141 (2 spot, its
@@ -1271,6 +1356,12 @@ namespace
         }
 
         bool MayWearCamo(const std::string& Model) const override { return !Campaign && IwCamoBook::WeaponModel(Model); }
+        // (its camos kept beside the index behind the GUI, IwCamoBook)
+        bool CamosKept(const DiskGame::ExportOptions& Options) const override { return Campaign || IwCamoBook::Kept(*this, Options); }
+        void KeepCamos(const DiskGame::ExportOptions& Options, const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel) const override
+        {
+            if (!Campaign) IwCamoBook::Keep(*this, Options, Step, Cancel);
+        }
 
         // the string cipher's strings (DiskGame::EnsureStringCipher): the zones' script strings
         const DiskGame::CipherSource* CipherStrings() const override

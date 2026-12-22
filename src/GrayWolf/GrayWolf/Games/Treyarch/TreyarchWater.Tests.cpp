@@ -6,7 +6,10 @@
 #include "GameReaders.h"
 #include "Games/Treyarch/TreyarchMaps.h"
 #include "Games/Treyarch/TreyarchMaterials.h"
+#include "MapDecals.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -123,5 +126,68 @@ int TreyarchMaterials::WaterSelfTest(std::string& Failures)
     Materials::Description Cut;
     DescribeState({ { "blend", "cutout" }, { "vertex_alpha", "1" } }, Cut);
     Check(Cut.Alpha == Materials::AlphaMode::Cutout && Near(Cut.AlphaCutoff, 0.5f) && Cut.VertexAlpha, "an alpha tested set's cut-out");
+    DescribeState({ { "blend", "cutout" }, { "cut_map", "6D0A6C98" }, { "cut_channel", "g" } }, Cut = {}, &(M.Images[0].Semantic = 0x6D0A6C98, M));
+    Check(Cut.AlphaMap.Image.Path == "strip" && Cut.AlphaMap.Image.Channel == 1, "one cut by a map of its own");
+
+    // mp_jungle2's 3a9c957f0f11d0a: a thick pane; a leaf (its thickness, its scatter colour, the albedo's root)
+    {
+        std::vector<uint8_t> Pane(0x100, 0);
+        const auto Set = [&](size_t At, std::initializer_list<float> V) { std::memcpy(Pane.data() + At, V.begin(), V.size() * 4); };
+        Set(0x4, { 0.11444f, 0.0f, 0.0f }), Set(0x10, { 0.0116f, 0.60383f, 0.39572f, 10, 0, 1, 1, 1 }), Set(0x3c, { 0.7f });
+        Materials::Source G;
+        G.Images = { { .Path = "thick", .Semantic = 0x2335512A } };
+        Materials::Description Glass, Leaf;
+        const ByteView Constants(Pane.data(), Pane.size());
+        Check(DescribeGlass({ { "glass", "1" }, { "glass_tint", "0x3c" }, { "glass_body", "0x4" }, { "glass_absorb", "0x10" }, { "glass_thickness", "0x1c" }, { "glass_absorption", "0x24" },
+                              { "glass_transmit", "0x28" }, { "glass_map", "2335512A" } }, Constants, G, Glass) &&
+                  Near(Glass.Glass.Opacity, 0.724f) && std::fabs(Glass.Glass.Absorb[1] - 12.0766f) < 0.001f && Glass.Glass.Thickness.Path == "thick" && Glass.Alpha == Materials::AlphaMode::Blend,
+              "a thick pane");
+        DescribeThrough({ { "scatter_color", "0x10" }, { "scatter_map", "2335512A" }, { "scatter_channel", "r" }, { "scatter_power", "0.5" } }, Constants, G, Leaf);
+        Check(Leaf.Transmission.Image.Invert && Near(Leaf.Transmission.Power, 0.5f) && Near(Leaf.Transmission.Color[2], 0.39572f), "a leaf's light through");
+    }
+
+    // a decal's box over the middle of a floor of 100 units a side: cut to it, on its own UVs, its paint in the alpha
+    {
+        Maps::MapScene Room;
+        Maps::Surface Floor;
+        Floor.Material = "floor", Floor.Indices = { 0, 1, 2, 0, 2, 3 };
+        for (const auto& [X, Y] : { std::pair<float, float>{ 0, 0 }, { 100, 0 }, { 100, 100 }, { 0, 100 } }) Floor.Vertices.push_back({ { X, Y, 0 }, { 0, 0, 1 }, { 0, 0 } });
+        Room.Objects.emplace_back().Surfaces = { Floor, Floor };   // (two layers in one place: one decal)
+        Maps::DecalBox Box;
+        Box.Material = "stain";
+        const float Up[9] = { 0, 0, 1, 1, 0, 0, 0, 1, 0 }, Middle[3] = { 50, 50, 0 }, Half[3] = { 4, 10, 20 };
+        std::copy_n(Up, 9, Box.Axis), std::copy_n(Middle, 3, Box.Origin), std::copy_n(Half, 3, Box.Half);
+        Box.Paint = { 0, 255, 0, 255 }, Box.PaintWidth = Box.PaintHeight = 2;
+        Room.Decals = { Box };
+        Box.Axis[2] = -1;   // the same facing down: nothing of the floor
+        Room.Decals.push_back(Box);
+        Check(Maps::ProjectDecals(Room, [](const std::string& N) { return N == "floor"; }) == 1 && Room.Objects.size() == 2, "a decal on a floor, none under it");
+        float Area = 0, Low = 1, High = 0;
+        bool Alphas = true;
+        const Maps::Surface& Made = Room.Objects.back().Surfaces.at(0);
+        for (size_t I = 0; I + 2 < Made.Indices.size(); I += 3)
+        {
+            const auto &A = Made.Vertices[Made.Indices[I]], &B = Made.Vertices[Made.Indices[I + 1]], &C = Made.Vertices[Made.Indices[I + 2]];
+            Area += std::fabs(((B.Pos[0] - A.Pos[0]) * (C.Pos[1] - A.Pos[1])) - ((B.Pos[1] - A.Pos[1]) * (C.Pos[0] - A.Pos[0]))) / 2;
+        }
+        for (const auto& V : Made.Vertices)
+        {
+            Low = std::min(Low, V.Uv[0]), High = std::max(High, V.Uv[0]);
+            Alphas = Alphas && (V.Uv[0] > 0.01f || V.Color[3] == 0) && (V.Uv[0] < 0.99f || V.Color[3] == 255);
+        }
+        Check(Area > 390 && Area < 801 && Near(High, 1) && Low >= 0 && Alphas, "its part of the floor, its UVs, its paint");
+    }
+
+    // the games' own seas through their adapters, with the tables beside the exe (their rows have no water_reach)
+    for (const auto& [Engine, Table, Row, Techset] : { std::array<const char*, 4>{ "T8", "bo4", "0xcce41508d3dd17f", "cce41508d3dd17f" }, { "T8", "bo4", "0xe085cd6f9ed0f72", "e085cd6f9ed0f72" },
+                                                       { "T9", "t9", "0xa728ae1e16809fe", "xtechset_a728ae1e16809fe" } })
+    {
+        if (Materials::ShadingRecipe(Table, Row) == nullptr) continue;   // no tables here
+        const std::vector<uint8_t> Zero(0x1000, 0);
+        Materials::Source M;
+        M.Name = "sea", M.Techset = Techset, M.Constants = { Zero };
+        M.Images = { { .Path = "bed", .Semantic = 0xA0AB1041 }, { .Path = "control", .Semantic = 0x67098A9B }, { .Path = "waves", .Semantic = NormalMap } };
+        Check(Materials::AdapterFor(Engine).Describe(M).Water.On, "a game's sea is a water");
+    }
     return Failed;
 }

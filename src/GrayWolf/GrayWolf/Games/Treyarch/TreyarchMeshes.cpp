@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 
 namespace Treyarch
@@ -22,9 +23,9 @@ namespace
 
     constexpr uint64_t HashMask = 0x0FFFFFFFFFFFFFFFull;   // asset name hashes are 60-bit
     constexpr int64_t ShapeSize = 8;
+    constexpr uint64_t BookMagic = 0x314B4F4F4253454Dull;   // "MESBOOK1"
 
     uint64_t NameAt(ByteView Zone, int64_t Pos) { return At<uint64_t>(Zone, Pos) & HashMask; }
-
 }
 
 bool MeshesElsewhere::IsHeader(ByteView Zone, int64_t Pos) const
@@ -59,10 +60,8 @@ std::pair<size_t, size_t> MeshesElsewhere::Load(const User& U)
         for (const std::string& Ff : U.CommonZones())
         {
             if (Wanted.empty()) break;
-            CommonZone Common;
             std::string Error;
-            if (ReadCommonZone(Ff, U.Profile, { "xmodelmesh" }, U.DerefAssetPointers, true, Common, Error)) Take(Common.Bytes, Common.Assets, Common.Links, U, Wanted);
-            else U.Fail(fs::path(Ff).stem().string(), Error);
+            if (!TakeFrom(Ff, U, Wanted, Error)) U.Fail(fs::path(Ff).stem().string(), Error);
         }
         // the zone's strings again (a common zone's may have been read), and the meshes
         U.ServeAgain();
@@ -74,57 +73,154 @@ std::pair<size_t, size_t> MeshesElsewhere::Load(const User& U)
     return { Asked, Missing };
 }
 
-void MeshesElsewhere::Take(ByteView Zone, const std::vector<int64_t>& Meshes, const std::vector<std::pair<int64_t, int64_t>>& Links,
-                           const User& U, std::set<uint64_t>& Wanted)
+bool MeshesElsewhere::Read(ByteView Zone, int64_t Pos, const std::unordered_map<int64_t, int64_t>& Links, const User& U, Strings& Names, Mesh& Out) const
 {
-    const std::unordered_map<int64_t, int64_t> Targets(Links.begin(), Links.end());
+    if (IsHeader(Zone, Pos)) return false;
     const auto Target = [&](int64_t Field) {
-        const auto It = Targets.find(Field);
-        return It == Targets.end() ? (int64_t)-1 : It->second;
+        const auto It = Links.find(Field);
+        return It == Links.end() ? (int64_t)-1 : It->second;
     };
-    // a copy of the zone's bytes, 16-byte aligned; its offset in Bytes, -1 when the zone has not got them
-    const auto Copy = [&](int64_t Pos, uint64_t Size) {
-        if (Pos < 0 || (uint64_t)Pos > Zone.size() || Size > Zone.size() - (uint64_t)Pos) return (int64_t)-1;
-        Bytes.resize((Bytes.size() + 15) & ~(size_t)15);
-        const int64_t To = (int64_t)Bytes.size();
-        Bytes.insert(Bytes.end(), Zone.begin() + (ptrdiff_t)Pos, Zone.begin() + (ptrdiff_t)(Pos + (int64_t)Size));
+    // a copy of the zone's bytes; its offset in Out.Bytes, -1 when the zone has not got them
+    const auto Copy = [&](int64_t From, uint64_t Size) {
+        if (From < 0 || (uint64_t)From > Zone.size() || Size > Zone.size() - (uint64_t)From) return (int64_t)-1;
+        Out.Bytes.resize((Out.Bytes.size() + 15) & ~(size_t)15);
+        const int64_t To = (int64_t)Out.Bytes.size();
+        Out.Bytes.insert(Out.Bytes.end(), Zone.begin() + (ptrdiff_t)From, Zone.begin() + (ptrdiff_t)(From + (int64_t)Size));
         return To;
     };
-    const auto Point = [&](int64_t Field, int64_t To) {
-        const uint64_t Address = To < 0 ? 0 : Base + (uint64_t)To;
-        std::memcpy(Bytes.data() + Field, &Address, sizeof(Address));
-    };
-    std::optional<std::vector<std::string>> Names;   // the zone's string table, read for the first blend shape
-    for (const int64_t Pos : Meshes)
+    Out = Mesh{};
+    Out.Name = NameAt(Zone, Pos);
+    const int64_t Info = Target(Pos + L.Info);
+    Out.Surfaces = Copy(Target(Pos + L.Surfaces), At<uint8_t>(Zone, Pos + L.SurfaceCount) * (uint64_t)L.SurfaceSize);
+    Out.Info = Copy(Info, (uint64_t)L.InfoSize);
+    Out.Lod = Copy(Pos, (uint64_t)L.LodSize);
+    if (Out.Surfaces < 0 || Out.Info < 0 || Out.Lod < 0) return false;
+    // the vertex buffer when the zone holds it; else it is read from the packages by the LOD's key
+    if ((At<uint8_t>(Zone, Info) & 1) == 0) Out.Buffer = Copy(Target(Info + L.Buffer), At<uint32_t>(Zone, Info + L.BufferSize));
+    const uint64_t Shapes = (uint64_t)At<uint32_t>(Zone, Info + L.ShapeCount) + (L.ShapeCount2 < 0 ? 0 : At<uint32_t>(Zone, Info + L.ShapeCount2));
+    if (Shapes == 0) return true;
+    Out.Shapes = Copy(Target(Info + L.Shapes), Shapes * ShapeSize);
+    if (L.ShapeData >= 0) Out.ShapeData = Copy(Target(Info + L.ShapeData), Shapes * ShapeSize);
+    for (uint64_t K = 0; Out.Shapes >= 0 && K < Shapes; K++)
     {
-        if (IsHeader(Zone, Pos) || !Wanted.count(NameAt(Zone, Pos))) continue;
-        const int64_t Info = Target(Pos + L.Info);
-        const uint32_t Surfaces = At<uint8_t>(Zone, Pos + L.SurfaceCount);
-        const int64_t SurfacesTo = Copy(Target(Pos + L.Surfaces), Surfaces * (uint64_t)L.SurfaceSize);
-        const int64_t InfoTo = Copy(Info, (uint64_t)L.InfoSize);
-        const int64_t LodTo = Copy(Pos, (uint64_t)L.LodSize);
-        if (SurfacesTo < 0 || InfoTo < 0 || LodTo < 0) continue;
-        Point(LodTo + L.Surfaces, SurfacesTo);
-        Point(LodTo + L.Info, InfoTo);
-        // the vertex buffer when the zone holds it; else it is read from the packages by the LOD's key
-        Point(InfoTo + L.Buffer, (At<uint8_t>(Zone, Info) & 1) != 0 ? -1 : Copy(Target(Info + L.Buffer), At<uint32_t>(Zone, Info + L.BufferSize)));
-        const uint64_t Shapes = (uint64_t)At<uint32_t>(Zone, Info + L.ShapeCount) + (L.ShapeCount2 < 0 ? 0 : At<uint32_t>(Zone, Info + L.ShapeCount2));
-        const int64_t ShapesTo = Shapes == 0 ? -1 : Copy(Target(Info + L.Shapes), Shapes * ShapeSize);
-        Point(InfoTo + L.Shapes, ShapesTo);
-        if (L.ShapeData >= 0) Point(InfoTo + L.ShapeData, Shapes == 0 ? -1 : Copy(Target(Info + L.ShapeData), Shapes * ShapeSize));
-        if (L.ShapeNames >= 0) Point(InfoTo + L.ShapeNames, -1);
-        for (uint64_t K = 0; ShapesTo >= 0 && K < Shapes; K++)
-        {
-            if (!Names) Names = U.StringTable(Zone);
-            uint8_t* Shape = Bytes.data() + ShapesTo + K * ShapeSize;
-            uint32_t Name = 0;
-            std::memcpy(&Name, Shape, sizeof(Name));
-            const uint32_t Here = U.Intern(Name < Names->size() ? (*Names)[Name] : std::string());
-            std::memcpy(Shape, &Here, sizeof(Here));
-        }
-        Taken[NameAt(Zone, Pos)] = Base + (uint64_t)LodTo;
-        Wanted.erase(NameAt(Zone, Pos));
+        if (!Names) Names = U.StringTable(Zone);
+        uint32_t Name = 0;
+        std::memcpy(&Name, Out.Bytes.data() + Out.Shapes + (int64_t)K * ShapeSize, sizeof(Name));
+        Out.ShapeNames.push_back(Name < Names->size() ? (*Names)[Name] : std::string());
     }
+    return true;
+}
+
+void MeshesElsewhere::Keep(const Mesh& M, const User& U)
+{
+    Bytes.resize((Bytes.size() + 15) & ~(size_t)15);
+    const int64_t From = (int64_t)Bytes.size();
+    Bytes.insert(Bytes.end(), M.Bytes.begin(), M.Bytes.end());
+    const auto Point = [&](int64_t Field, int64_t To) {
+        const uint64_t Address = To < 0 ? 0 : Base + (uint64_t)(From + To);
+        std::memcpy(Bytes.data() + From + Field, &Address, sizeof(Address));
+    };
+    Point(M.Lod + L.Surfaces, M.Surfaces);
+    Point(M.Lod + L.Info, M.Info);
+    Point(M.Info + L.Buffer, M.Buffer);
+    Point(M.Info + L.Shapes, M.Shapes);
+    if (L.ShapeData >= 0) Point(M.Info + L.ShapeData, M.ShapeData);
+    if (L.ShapeNames >= 0) Point(M.Info + L.ShapeNames, -1);
+    for (size_t K = 0; K < M.ShapeNames.size(); K++)
+    {
+        const uint32_t Here = U.Intern(M.ShapeNames[K]);
+        std::memcpy(Bytes.data() + From + M.Shapes + (int64_t)K * ShapeSize, &Here, sizeof(Here));
+    }
+    Taken[M.Name] = Base + (uint64_t)(From + M.Lod);
+}
+
+// A book: each mesh (its name hash, where its pieces are, its bytes, its shapes' names), then the
+// {name hash, offset} of each in the zone's order, then where that list starts, its count and BookMagic
+bool MeshesElsewhere::TakeFromBook(const std::string& Book, const User& U, std::set<uint64_t>& Wanted)
+{
+    std::ifstream In(Book, std::ios::binary | std::ios::ate);
+    if (!In) return false;
+    const uint64_t Size = (uint64_t)In.tellg();
+    const auto Get = [&](void* To, uint64_t N) { return N <= Size && (N == 0 || (bool)In.read(static_cast<char*>(To), (std::streamsize)N)); };
+    uint64_t Tail[3] = {};
+    if (Size < sizeof(Tail)) return false;
+    In.seekg((std::streamoff)(Size - sizeof(Tail)));
+    if (!Get(Tail, sizeof(Tail)) || Tail[2] != BookMagic || Tail[0] > Size || Tail[1] > (Size - Tail[0]) / 16) return false;
+    std::vector<uint64_t> List((size_t)Tail[1] * 2);
+    In.seekg((std::streamoff)Tail[0]);
+    if (!Get(List.data(), Tail[1] * 16)) return false;
+    std::vector<Mesh> Found;
+    for (size_t I = 0; I < List.size(); I += 2)
+    {
+        if (!Wanted.count(List[I])) continue;
+        Mesh M;
+        int64_t Places[6] = {};
+        uint64_t Held = 0, Shapes = 0;
+        In.seekg((std::streamoff)List[I + 1]);
+        if (!Get(&M.Name, 8) || M.Name != List[I] || !Get(Places, sizeof(Places)) || !Get(&Held, 8) || Held > Size) return false;
+        M.Surfaces = Places[0], M.Info = Places[1], M.Lod = Places[2], M.Buffer = Places[3], M.Shapes = Places[4], M.ShapeData = Places[5];
+        M.Bytes.resize((size_t)Held);
+        if (!Get(M.Bytes.data(), Held) || !Get(&Shapes, 8) || Shapes > Size / 8) return false;
+        for (uint64_t K = 0; K < Shapes; K++)
+        {
+            uint64_t Length = 0;
+            if (!Get(&Length, 8) || Length > Size) return false;
+            M.ShapeNames.emplace_back((size_t)Length, ' ');
+            if (!Get(M.ShapeNames.back().data(), Length)) return false;
+        }
+        Found.push_back(std::move(M));
+    }
+    for (const Mesh& M : Found)
+    {
+        Keep(M, U);
+        Wanted.erase(M.Name);
+    }
+    return true;
+}
+
+bool MeshesElsewhere::TakeFrom(const std::string& Ff, const User& U, std::set<uint64_t>& Wanted, std::string& Error)
+{
+    const std::string Book = BookFile(Ff, U.Profile, U.BookDir, ".v1.meshes", Error);
+    if (Book.empty()) return false;
+    if (TakeFromBook(Book, U, Wanted)) return true;
+    CommonZone Common;
+    if (!ReadCommonZone(Ff, U.Profile, { "xmodelmesh" }, U.DerefAssetPointers, true, Common, Error)) return false;
+    const ByteView Zone = Common.Bytes;
+    const std::unordered_map<int64_t, int64_t> Links(Common.Links.begin(), Common.Links.end());
+    // written under a name of this process's own: exports side by side may write the same one
+    const std::string Temp = Book + "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+    std::ofstream Out(Temp, std::ios::binary | std::ios::trunc);
+    const auto Put = [&Out](const void* From, uint64_t N) { Out.write(static_cast<const char*>(From), (std::streamsize)N); };
+    std::vector<uint64_t> List;
+    std::set<uint64_t> Seen;
+    Strings Names;
+    for (const int64_t Pos : Common.Assets)
+    {
+        Mesh M;
+        if (Seen.count(NameAt(Zone, Pos)) || !Read(Zone, Pos, Links, U, Names, M)) continue;   // the first one of a name gives it
+        Seen.insert(M.Name);
+        List.push_back(M.Name);
+        List.push_back((uint64_t)Out.tellp());
+        const int64_t Places[6] = { M.Surfaces, M.Info, M.Lod, M.Buffer, M.Shapes, M.ShapeData };
+        const uint64_t Held = M.Bytes.size(), Shapes = M.ShapeNames.size();
+        Put(&M.Name, 8), Put(Places, sizeof(Places)), Put(&Held, 8), Put(M.Bytes.data(), Held), Put(&Shapes, 8);
+        for (const std::string& Text : M.ShapeNames)
+        {
+            const uint64_t Length = Text.size();
+            Put(&Length, 8), Put(Text.data(), Length);
+        }
+        if (!Wanted.count(M.Name)) continue;
+        Keep(M, U);
+        Wanted.erase(M.Name);
+    }
+    const uint64_t Tail[3] = { (uint64_t)Out.tellp(), List.size() / 2, BookMagic };
+    Put(List.data(), List.size() * 8), Put(Tail, sizeof(Tail));
+    Out.close();
+    // not kept without the zone's strings (no cipher table yet): its shapes' names would stay empty
+    std::error_code Ec;
+    if (!Out || (Names && Names->empty())) fs::remove(Temp, Ec);
+    else if (fs::rename(Temp, Book, Ec); Ec) fs::remove(Temp, Ec);
+    return true;
 }
 
 void MeshesElsewhere::Serve() const

@@ -21,6 +21,9 @@ std::unique_ptr<XImageDDS> CoDRawImageTranslator::TranslateBC(const std::unique_
     case 26: ImageDataFormat = ImageFormat::DDS_Standard_R11G11B10_FLOAT; break;   // MW4's small HDR ramps (128x12)
     case 28: ImageDataFormat = ImageFormat::DDS_Standard_A8R8G8B8; break;
     case 29: ImageDataFormat = ImageFormat::DDS_Standard_A8R8G8B8_SRGB; break;
+    // Infinite Warfare's lightmaps: the highlight's direction, and the light where it is not BC6
+    case 49: ImageDataFormat = ImageFormat::DDS_Standard_R8G8_UNORM; break;
+    case 67: ImageDataFormat = ImageFormat::DDS_Standard_R9G9B9E5; break;
     case 34: ImageDataFormat = ImageFormat::DDS_Standard_R16G16_FLOAT; break;
     case 56: ImageDataFormat = ImageFormat::DDS_Standard_R16_UNORM; break;   // BO3's sstMinMax_* (written as BC1 before)
     // R16_UINT (MW4's 60x66 lookups, 0 to 65535): its bits as R16_UNORM, which a PNG keeps as 16-bit grey

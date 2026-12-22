@@ -1,6 +1,7 @@
 // NOMINMAX before <windows.h>: std::max/std::min below would be mangled by its macros.
 #define NOMINMAX
 
+#include "BlockEncoder.h"
 #include "CdnObjects.h"
 #include <stdio.h>
 #include <cmath>
@@ -23,6 +24,7 @@
 
 #include "CoDAssets.h"
 #include "FileSystems.h"
+#include "MappedFile.h"
 #include "Strings.h"
 #include "BinaryWriter.h"
 #include "FastFile.h"
@@ -43,6 +45,7 @@
 #include "WraithModel.h"
 #include "Games/Common/MeshDecode.h"
 #include "Games/IW/BlendedLayer.h"
+#include "Games/IW/IwLitSets.h"
 #include "Games/Treyarch/TreyarchMaterials.h"
 #include "DiskGame.h"
 #include "NameDbUpdater.h"
@@ -589,6 +592,7 @@ static int SelfTest(std::string& Failures)
     // The mesh decoder every model reader shares
     Failed += MeshDecode::SelfTest(Failures);
     Failed += IwBlended::SelfTest(Failures);
+    Failed += IwLit::SelfTest(Failures);
     Failed += TreyarchMaterials::WaterSelfTest(Failures);
 
     // the CDN images' consent (ask / on / off, the GUI's question)
@@ -596,6 +600,34 @@ static int SelfTest(std::string& Failures)
     {
         Failures += Cdn;
         Failed++;
+    }
+
+    // a file read in place, replaced meanwhile as another GrayWolf does: what was not read yet stays what it was
+    {
+        const std::filesystem::path File = std::filesystem::temp_directory_path() / ("graywolf_mapped_" + std::to_string(GetCurrentProcessId()) + ".bin");
+        const auto Write = [&](char Letter) {
+            return FileSystems::WriteReplacing(File, [&](std::ostream& Out) { Out << std::string(32 << 20, Letter); });
+        };
+        bool Kept = Write('A');
+        // opened unbuffered, a file nobody maps leaves the memory: its pages are read from the disk again
+        if (const HANDLE Cold = CreateFileW(File.c_str(), GENERIC_READ, 7, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr); Cold != INVALID_HANDLE_VALUE) CloseHandle(Cold);
+        {
+            MappedFile Map;
+            Kept = Kept && Map.Open(File);
+            const bool Replaced = Write('B');
+            for (size_t I = 0; Kept && I < Map.size(); I += 4096) Kept = Map.data()[I] == 'A';
+            MappedFile Now;
+            Check(Kept && Replaced && Now.Open(File) && Now.data()[Now.size() - 1] == 'B', "MappedFile replaced while read", Replaced ? "" : "not replaced");
+        }
+        std::error_code Ec;
+        std::filesystem::remove(File, Ec);
+    }
+
+    // the fast block compressor, against DirectXTex's decoder
+    if (const std::string Blocks = BlockEncoder::SelfTest(); !Blocks.empty())
+    {
+        Failures += Blocks;
+        Failed += (int)std::count(Blocks.begin(), Blocks.end(), '\n');
     }
 
     // a map's files by its settings, the targets' labels, the settings search (the Load Game panel's)

@@ -44,6 +44,7 @@ namespace
         { "ui_res", "--ui-res", &CliOptions::UiRes },
         { "map_png", "--map-png", &CliOptions::MapPng },
         { "map_textures", "--map-textures", &CliOptions::MapTextures },
+        { "map_textures_encoder", "--map-textures-encoder", &CliOptions::MapTexturesEncoder },
         { "map_cast", "--map-cast", &CliOptions::MapCast },
         { "map_radiant", "--map-radiant", &CliOptions::MapRadiant },
         { "map_surfaces", "--map-surfaces", &CliOptions::MapSurfaces },

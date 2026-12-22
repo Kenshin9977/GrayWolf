@@ -58,6 +58,9 @@ namespace Iw64
             int64_t SurfaceSize = 0x20, SurfaceMaterial = 0x10, SModelSize = 0x58, SModelModel = 0x38;
             int64_t LightCount = 0xc, Lights = 0x10;
             int64_t Triggers = 0x18;
+            // GfxWorldDraw's lightmaps: their count and their pairs of images, from the world; a surface's page
+            int64_t LightmapCount = 0x78 + 0x20, Lightmaps = 0x78 + 0x28, SurfaceLightmap = 0x18;
+            int64_t LightGrid = 0x108;   // GfxLightGrid
         } Map;
         // The build's word size: 8 in the rebuild, 4 in the originals
         int64_t PointerSize = 8;

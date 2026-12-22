@@ -31,6 +31,11 @@ namespace Maps
         // a 2D image of every direction (Black Ops III's sky_latlong_hdr): u = 0.5 - azimuth / 2pi,
         // v = the angle from straight up / pi, Blender's own equirectangular
         LatLong,
+        // a 2D image of an octahedron unfolded, turned 45 degrees (Modern Warfare 2019's and Vanguard's sky_3_sky):
+        // n = D / (|x| + |y| + |z|), v = (n.x + n.y + 1) / 2, u = (n.y - n.x + 1) / 2 of the upper half; the
+        // lower one's u = (n.x - n.y + 1) / 2, the two side by side unless the image holds the Upper alone
+        // (mirrored below), their uv then drawn in by Inset (of 1, or of InsetTexels texels)
+        Octahedral,
     };
 
     // What a texel's RGB holds
@@ -39,18 +44,24 @@ namespace Maps
         Auto,           // a float format's linear values; 8 bits: sRGB (what Blender made of it before)
         Squared,        // 8 bits squared (Black Ops II's skycubemaphdr without its HDR flag)
         OverAlpha,      // rgb / (a + 1e-6) (Black Ops II's skycubemaphdr with it)
+        TimesAlpha,     // 8 bits: (rgb a)^2 (Modern Warfare 2's sky.hlsl)
         Stored,         // 8 bits as they are (CubePanoramaPng)
+        StoredTimesAlpha,   // 8 bits, rgb a (World at War's reflection probes)
     };
 
     struct SkyLook
     {
         SkyMapping Mapping = SkyMapping::Cube;
         SkyTexels Texels = SkyTexels::Auto;
+        bool TurnOfMaterial = false;   // Turn read off the sky's material (WWII): worldspawn's skyrotation left alone
         float Turn = 0;   // degrees the game turns the sky about Z (worldspawn's skyrotation), counter-clockwise from above
+        float Span = 1;   // a panorama's v is its angle from straight up / pi, times this, at most 1 (2: it holds the upper half alone)
         float Scale = 1;  // the texels times this (Black Ops II's skyColorParm.y)
         bool Tinted = false;    // then the colour (a row) times Tint (Black Ops' r_skyColorTemp)
         float Tint[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         bool Flip = false;      // the cube read upside down (Black Ops: skyBoxRotation.w < 0)
+        bool Upper = false;         // Octahedral's
+        float Inset[2] = { 0, 0 }, InsetTexels[2] = { 0, 0 };
         bool OfModel = false;   // the image is the sky model's own (Black Ops): the panorama stands for the model
     };
 
@@ -103,6 +114,8 @@ namespace Maps
     bool RgbPng(const std::vector<uint8_t>& Rgb, uint32_t W, uint32_t H, std::vector<uint8_t>& Png);
 
     // The panorama at Out from a cube its reader holds (its DDS bytes), unless made this run already
+    // The panorama of a cube's faces at Mip, W x W / 2 RGB floats (ReflectionAtlas::Add)
+    bool CubePanorama(const void* Dds, size_t Size, SkyTexels Texels, uint32_t Mip, uint32_t W, std::vector<float>& Rgb);
     SkyPanorama SkyFromCube(const void* Dds, size_t Size, const std::string& Out, const SkyLook& Look);
 
     // When an image sink writes ImageFile (the sky image, any format), its panorama goes to Out

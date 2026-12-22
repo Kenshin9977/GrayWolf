@@ -194,6 +194,23 @@ namespace
         return T;
     }
 
+    // How a weapon's material lays the camo (Places), and whether it says it
+    struct Laying
+    {
+        float Tile[2] = { 1, 1 }, Scroll[2] = { 0, 0 }, Angle = 0, Rate = 0, Centre[2] = { 0, 0 }, Emits = 0;
+        bool Said = false;
+        explicit Laying(const std::string& Place)
+        {
+            std::istringstream In(Place);
+            Said = (bool)(In >> Tile[0] >> Tile[1] >> Scroll[0] >> Scroll[1] >> Angle >> Rate >> Centre[0] >> Centre[1] >> Emits);
+        }
+    };
+    // whether a weapon's material takes a camo
+    bool TakenBy(const Materials::Source& Base)
+    {
+        return Base.BySemantic(SpecOcclusionMap) != nullptr && Base.BySemantic(ColorMap1) != nullptr && Lower(Base.Name).ends_with("_camo");
+    }
+
     class Wear final : public Materials::ICamo
     {
     public:
@@ -220,11 +237,10 @@ namespace
             Set->Name = Camo->value("name", std::string()), Set->Display = Display;
             for (const Materials::Source& Base : Model)
             {
-                const auto* Cover = Base.BySemantic(SpecOcclusionMap);
-                if (Cover == nullptr || Base.BySemantic(ColorMap1) == nullptr || !Lower(Base.Name).ends_with("_camo")) continue;
+                if (!TakenBy(Base)) continue;
                 CamoMaterial M = Laid(Worn[0], Of ? Of(Base.Name) : std::string());
                 if (M.Stack.Through.Empty()) return nullptr;
-                M.Base = Base.Name, M.Mask = { Cover->Path, 0, false };
+                M.Base = Base.Name, M.Mask = { Base.BySemantic(SpecOcclusionMap)->Path, 0, false };
                 Set->Materials.push_back(std::move(M));
             }
             return Set->Materials.empty() ? nullptr : Set;
@@ -242,15 +258,14 @@ namespace
             M.Stacked = M.KeepsBaseNormal = M.SecondUV = M.OwnSpecular = true, M.NormalBlend = 1;
             Materials::UvMotion& U = M.Motion;
             U.Corner = true;
-            float Scroll[2] = { 0, 0 }, Angle = 0, Rate = 0, Centre[2] = { 0, 0 }, Emits = 0;
-            std::istringstream Said(Place);
-            if (!(Said >> U.Tile[0] >> U.Tile[1] >> Scroll[0] >> Scroll[1] >> Angle >> Rate >> Centre[0] >> Centre[1] >> Emits))
-                M.Unread.push_back("how the weapon's material lays it");
+            const Laying L(Place);
+            if (!L.Said) M.Unread.push_back("how the weapon's material lays it");
+            std::copy_n(L.Tile, 2, U.Tile);
             // (the motion tiles before it turns, the shader after: the same for a tile even both ways)
-            const float Cos = std::cos(Angle), Sin = std::sin(Angle);
-            U.Rotate = Angle * 57.29577951f, U.TurnRate = Rate * 57.29577951f;
-            U.Offset[0] = (Cos * Centre[0] - Sin * Centre[1]) * U.Tile[0], U.Offset[1] = (Sin * Centre[0] + Cos * Centre[1]) * U.Tile[1];
-            for (int C = 0; C < 2; C++) U.Scroll[C] = Scroll[C] * U.Tile[C];
+            const float Cos = std::cos(L.Angle), Sin = std::sin(L.Angle);
+            U.Rotate = L.Angle * 57.29577951f, U.TurnRate = L.Rate * 57.29577951f;
+            U.Offset[0] = (Cos * L.Centre[0] - Sin * L.Centre[1]) * U.Tile[0], U.Offset[1] = (Sin * L.Centre[0] + Cos * L.Centre[1]) * U.Tile[1];
+            for (int C = 0; C < 2; C++) U.Scroll[C] = L.Scroll[C] * U.Tile[C];
 
             M.Surface.Albedo = { Image(ColorMap1), 0, false }, M.Surface.Normal = { Image(NormalMap1), 0, false };
             M.Surface.NormalEnc = Materials::NormalEncoding::Oct;
@@ -264,10 +279,10 @@ namespace
                 M.Tracks.push_back(TrackOf(Camo->contains("frame") ? Camo->at("frame") : First, ValueTrack::Target::Frame, (float)Cells));
                 if (Camo->contains("driven_by")) M.Unread.push_back("its cell follows the kills made: shown with none");
             }
-            if (const auto Light = Camo->find("light"); Light != Camo->end() && Emits > 0 && !Image(EmissiveMap1).empty())
+            if (const auto Light = Camo->find("light"); Light != Camo->end() && L.Emits > 0 && !Image(EmissiveMap1).empty())
             {
                 Materials::GlowLayer G;
-                G.Image = { Image(EmissiveMap1), 0, false }, G.Brightness = Emits;
+                G.Image = { Image(EmissiveMap1), 0, false }, G.Brightness = L.Emits;
                 M.Glow.push_back(std::move(G));
                 M.Tracks.push_back(TrackOf(*Light, ValueTrack::Target::Emission, 1));
             }
@@ -376,6 +391,12 @@ std::string Places(const ByteView& Zone, int64_t Material, const std::function<i
 IwCamoBook::Maker Wears(std::function<std::string(const std::string& Material)> Of)
 {
     IwCamoBook::Maker M;
+    // what moves a camo there: its scroll, its turn, the light it lets through
+    M.Takes = [Of](const Materials::Source& Base) {
+        if (!TakenBy(Base)) return std::string();
+        const Laying L(Of ? Of(Base.Name) : std::string());
+        return std::format("{:d}{:d}{:d}", L.Scroll[0] * L.Tile[0] != 0 || L.Scroll[1] * L.Tile[1] != 0, L.Rate != 0, L.Emits > 0);
+    };
     M.Make = [Of = std::move(Of)](std::shared_ptr<const Json> Camo, std::string Display) -> std::shared_ptr<const Materials::ICamo> {
         return std::make_shared<Wear>(std::move(Camo), std::move(Display), Of);
     };

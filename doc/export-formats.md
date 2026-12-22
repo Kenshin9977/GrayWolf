@@ -103,7 +103,7 @@
   48 kHz).
 - **Maps**: a `.glb` with a Blender import script (instanced props, materials, lights), or a Cast
   scene (`--map-cast`); `--map-radiant` writes a Radiant `.map` with its models and lights,
-  `--map-textures full|2k|1k` sizes the textures (`none`: the geometry alone, no texture). Every
+  `--map-textures full|2k|1k` sizes the textures (with DDS images; `none`: the geometry alone, no texture), `--image-cache <folder>` shares the images between exports of one game. Every
   map export also writes its lights as `<map>_lights.json` (Cast has no light node). The `.glb`'s
   lights follow `KHR_lights_punctual`: `range` in metres, a spot's inner cone kept. See
   [Maps](maps.md#lights).

@@ -8,6 +8,7 @@
 #include "GameModernWarfareRM.h"
 #include "Games/IW/IwEffects.h"
 #include "Games/IW/IwWeaponDefs.h"
+#include "Games/Treyarch/TreyarchPackages.h"
 #include "ICoDGame.h"
 #include "MapLive.h"
 #include "PAKSupport.h"
@@ -228,13 +229,7 @@ void RemasteredZone::Served(bool On)
     ImagesServed.emplace(G.ImagesElsewhere(), [this](const std::string& Header, std::vector<std::pair<uint32_t, std::string>>& Out) {
         return Books.Find(!Header.empty() && Header[0] == ',' ? Header.substr(1) : Header, Out);
     });
-    if (G.DetailsElsewhere)
-        DetailsServed.emplace(G.DetailsElsewhere(), [this](const std::string& Name, std::string& Techset, int& SortKey, uint8_t& State) {
-            IWMaterialBooks::Extra E;
-            if (!Books.Details(Name, E)) return false;
-            Techset = E.Techset, SortKey = E.SortKey, State = E.State;
-            return true;
-        });
+    DetailsServed.emplace(IwMaterial::Elsewhere, [this](const std::string& Name, IwMaterial::Details& Out) { return Books.Whole(Name, Out); });
 }
 
 void RemasteredZone::Fixups()
@@ -294,5 +289,16 @@ void RemasteredZone::ExportSounds(const DiskGame::Context& C, DiskGame::Totals& 
 
 bool RemasteredZone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
 {
-    return ReadLevel(Scene, Models, G.Level, G.ReadMaterial);
+    if (!ReadLevel(Scene, Models, G.Level, G.ReadMaterial)) return false;
+    // (Modern Warfare Remastered keeps its levels' visions in a common zone)
+    const bool Multiplayer = std::filesystem::path(FastFilePath()).filename().string().starts_with("mp_");
+    ReadLook(Scene, Multiplayer ? std::vector<std::string>{ "patch_common_mp.ff", "common_mp.ff" } : std::vector<std::string>{ "patch_common.ff", "common.ff" });
+    return true;
+}
+
+bool RemasteredZone::PullBeside(const std::string& File)
+{
+    if (Packages.Storage == nullptr) return false;
+    std::string Error;
+    return !TreyarchPackages::ExtractFastFiles(Packages.Storage.get(), File, std::filesystem::path(FastFilePath()).parent_path().string(), Error, ".fd").empty();
 }

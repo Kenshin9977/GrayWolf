@@ -243,6 +243,9 @@ namespace DiskGame
     // map_textures: full, 2k or 1k: a map's textures larger than that are copied under
     // maps/textures/ at that size with mips (ExportWriters::ResizedDdsCopies), and read from there.
     extern const Setting MapTextures;
+    // map_textures_encoder: how those copies are compressed when the game holds no such mip: best
+    // (DirectXTex, BC7 and BC6H on the GPU) or fast (BlockEncoder: the same formats, a little less exact).
+    extern const Setting MapTexturesEncoder;
     // map_cast: also the map as a Cast scene (MapCastWriter.h): <map>.cast, its placements referring
     // to maps/models/<model>.cast, for Maya and Cast's importers (the .glb stays the Blender one).
     extern const Setting MapCast;
@@ -488,11 +491,12 @@ namespace DiskGame
         // camos each model can wear written beside it (camos.txt). "none": none, but the pieces of a model only
         // some camos show said beside it, for a preview to leave out (ZonekitZone::Undressed)
         std::string Camo;
-        // Set: the run's first zone, read whole and kept from one run to the next (a weapon's camos
-        // previewed one after the other): taken from it, or opened and left in it, parked
+        // Set: the run's first zone, read for what Only asks and kept from one run to the next (a weapon's
+        // camos previewed one after the other): taken from it, or opened and left in it, parked
         struct HeldZone
         {
             std::string Path;
+            std::shared_ptr<const Selection> Only;   // what the zone was read for (null: read whole)
             std::unique_ptr<IDiskZone> Zone;
         };
         std::shared_ptr<HeldZone> Held;
@@ -888,6 +892,13 @@ namespace DiskGame
 
         // Whether its readers honour Context::NameFilter; false for one that writes a kind whole.
         virtual bool FiltersByName() const { return true; }
+        // Whether what its previews read of the install's camos is kept beside the index; KeepCamos keeps what is
+        // missing (zones read whole, some seconds each: behind the GUI, else the first list of camos waits for them)
+        virtual bool CamosKept(const ExportOptions& Options) const { (void)Options; return true; }
+        virtual void KeepCamos(const ExportOptions& Options, const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel) const
+        {
+            (void)Options, (void)Step, (void)Cancel;
+        }
         // Whether a model of that name may wear a camo, told without reading a zone: one whose camos a
         // preview offers (IDiskZone::CamosOf, the zone read then)
         virtual bool MayWearCamo(const std::string& Model) const { (void)Model; return false; }
@@ -1031,6 +1042,9 @@ namespace DiskGame
     // The install's zone files as they are now (each one's size and write time, its patches', a
     // CASC build's file): a key that changes when the game's files do
     std::string ZoneFilesStamp(const std::string& Install, const std::vector<std::string>& Names);
+    // The same for every zone the install index opens (IDiskGame::IndexedZones), from the folders'
+    // listings (fast: the image cache's stamp, ExportWriters::ImageCacheScope); "" when they are not listed
+    std::string InstallFilesStamp(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install);
 
     // The string cipher's table of Game's profile, when the profile has none of its own (the
     // exe-made strings.cipher.txt, never shipped): rebuilt from the install's zones once
@@ -1190,6 +1204,7 @@ namespace DiskGame
         // Wolff's index (wolff/InstallIndex.h), its types the kinds' names in Kinds' order (a type's
         // id is the kind's value, as the files keep it)
         static wolff::TypeList Types();
+        friend struct CamoIndex;
         // what the file at File says, read in place, else the text index of before; the zones' lists
         // are read when asked
         void Took();
@@ -1208,6 +1223,19 @@ namespace DiskGame
         const IDiskGame* Owner = nullptr;   // its IndexAliases, for DefinedIn
         mutable std::shared_ptr<std::once_flag> CdnOnce = std::make_shared<std::once_flag>();
         mutable std::vector<CdnAsset> Cdn;   // OnCdn's
+    };
+
+    // What an install's kept index says of its camos, for a preview's list of them: read once and held apart from the
+    // index, whose file stays free to be made again
+    struct CamoIndex
+    {
+        // null: no index is kept. Read again when its files change, and after five minutes (the install's zones listed).
+        // Read: the index just read, when the caller has it
+        static std::shared_ptr<const CamoIndex> Of(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install, const ZoneIndex* Read = nullptr);
+        std::string Label(const std::string& Camo) const;   // ZoneIndex::Label's
+        std::string File;                 // the index's
+        std::vector<std::string> Zones;   // those defining a camo that IDiskGame::IndexRereads names
+        std::unordered_map<std::string, std::string> Labels;   // by the camo's lower-case name
     };
 
     // The display names of an install's levels ("zm_highrise" -> "Die Rise"), read from the

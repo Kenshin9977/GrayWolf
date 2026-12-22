@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "CoDXModelTranslator.h"
+#include "Games/IW/IwLayerStack.h"
 
 class GameModernWarfare4
 {
@@ -21,6 +22,8 @@ public:
     // What a name-only material header (a leading ',') stands for, when the caller knows the
     // zones defining it (a disk zone's techsets_ zones): its images as (semantic, image name)
     static thread_local std::function<bool(const std::string& Name, std::vector<std::pair<uint32_t, std::string>>& Images)> ImagesElsewhere;
+    // ... and its technique set, sort key, flags and constants
+    static thread_local IwLayerStack::ElsewhereFn RecordsElsewhere;
     static const XMaterial_t ReadXMaterial(uint64_t MaterialPointer);
 
     static std::unique_ptr<XImageDDS> LoadXImage(const XImage_t& Image);

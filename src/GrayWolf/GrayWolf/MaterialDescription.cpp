@@ -194,13 +194,39 @@ namespace
 
 }
 
+    // a variance keeps six decimals (a rock's normals: 0.0002)
+    double VarianceText(float V) { return std::round((double)V * 1e6) / 1e6; }
+
     void PutMap(nlohmann::json& J, const char* Key, const Map& M, bool Channel)
     {
         if (M.Empty()) return;
         nlohmann::json O{ { "path", PortablePath(M.Path) } };
         if (Channel) O["channel"] = std::string(1, ChannelNames[M.Channel & 3]);
         if (M.Invert) O["invert"] = true;
+        if (M.UVScale[0] != 1.0f || M.UVScale[1] != 1.0f) O["uv_scale"] = { Rounded(M.UVScale[0]), Rounded(M.UVScale[1]) };
+        if (M.UVRotation != 0.0f) O["uv_rotation"] = Rounded(M.UVRotation);
+        if (M.Variance >= 0.0f) O["variance"] = VarianceText(M.Variance);
         J[Key] = std::move(O);
+    }
+    void PutVariance(nlohmann::json& J, const NormalVariance& V)
+    {
+        if (V.Empty()) return;
+        nlohmann::json O{ { "model", V.How == NormalVariance::Model::Gloss ? "gloss" : "roughness" }, { "base", Rounded(V.Base) } };
+        if (V.Damp != 0.0f) O["damp"] = Rounded(V.Damp);
+        if (V.Detail != 0.0f) O["detail"] = Rounded(V.Detail);
+        if (V.Max) O["combine"] = "max";
+        if (V.Range[0] >= 0.0f) O["range"] = { Rounded(V.Range[0]), Rounded(V.Range[1]) };
+        J["normal_variance"] = std::move(O);
+    }
+    void GetVariance(const nlohmann::json& J, NormalVariance& V)
+    {
+        if (!J.contains("normal_variance") || !J["normal_variance"].is_object()) return;
+        const auto& O = J["normal_variance"];
+        V.How = O.value("model", std::string()) == "gloss" ? NormalVariance::Model::Gloss : NormalVariance::Model::Roughness;
+        V.Base = O.value("base", 1.0f), V.Damp = O.value("damp", 0.0f), V.Detail = O.value("detail", 0.0f);
+        V.Max = O.value("combine", std::string()) == "max";
+        if (O.contains("range") && O["range"].is_array() && O["range"].size() == 2)
+            for (int K = 0; K < 2; K++) V.Range[K] = O["range"][K].get<float>();
     }
     void GetMap(const nlohmann::json& J, const char* Key, Map& M)
     {
@@ -211,6 +237,18 @@ namespace
         const char* At = std::strchr(ChannelNames, C.empty() ? 'r' : C[0]);
         M.Channel = At ? (int)(At - ChannelNames) : 0;
         M.Invert = O.value("invert", false);
+        M.UVRotation = O.value("uv_rotation", 0.0f);
+        M.Variance = O.value("variance", -1.0f);
+        // (an "uv_offset" beside it: the pair the description keeps itself, AlbedoUVScale...)
+        if (O.contains("uv_scale") && O["uv_scale"].is_array() && O["uv_scale"].size() == 2 && !O.contains("uv_offset"))
+            for (int K = 0; K < 2; K++) M.UVScale[K] = O["uv_scale"][K].get<float>();
+    }
+
+    // An entry whose "uv_scale" its owner keeps itself (a layer's mask, a reveal map...)
+    void GetOwnPlaced(const nlohmann::json& J, const char* Key, Map& M)
+    {
+        GetMap(J, Key, M);
+        M.UVScale[0] = M.UVScale[1] = 1.0f;
     }
 
 namespace
@@ -285,6 +323,9 @@ namespace
         nlohmann::json C = nlohmann::json::object();
         PutMap(C, "mask", T.Mask, true);
         C["color"] = Floats(T.Color, 3);
+        if (T.Diffuse) C["diffuse"] = true;
+        if (T.SoftLight) C["mode"] = "soft_light";
+        if (T.SoftLight && T.Branch) C["branch"] = true;
         return C;
     }
     void GetColorTint(const nlohmann::json& J, ColorTint& T)
@@ -293,7 +334,18 @@ namespace
         const auto& C = J["color_tint"];
         GetMap(C, "mask", T.Mask);
         T.Whole = !C.contains("mask");
+        T.Diffuse = C.value("diffuse", false);
+        T.SoftLight = C.value("mode", std::string()) == "soft_light", T.Branch = C.value("branch", false);
         GetFloats(C, "color", T.Color, 3);
+    }
+
+    // a "specular" that is a metal's mask
+    void PutMetal(nlohmann::json& J, const Map& M, const float Tint[3])
+    {
+        PutMap(J, "specular", M, true);
+        if (M.Empty()) return;
+        J["specular"]["mask"] = J["specular"]["metal"] = true;
+        J["specular"]["tint"] = Floats(Tint, 3);
     }
 
     nlohmann::json LayerJson(const Layer& L)
@@ -303,10 +355,13 @@ namespace
         PutMap(J, "normal", L.Normal, false);
         if (!L.Normal.Empty()) J["normal_scale"] = Rounded(L.NormalScale);
         PutMap(J, "roughness", L.Roughness, true);
-        PutMap(J, "specular", L.Specular, false);
+        if (L.SpecularMetal) PutMetal(J, L.Specular, L.SpecularTint);
+        else PutMap(J, "specular", L.Specular, false);
         PutMap(J, "occlusion", L.Occlusion, true);
         if (L.RoughnessValue >= 0) J["roughness_value"] = Rounded(L.RoughnessValue);
         if (!L.Roughness.Empty() && L.RoughnessRange[0] >= 0) J["roughness_range"] = Floats(L.RoughnessRange, 2);
+        if (!L.Roughness.Empty() && L.GlossRange[0] >= 0) J["gloss_range"] = Floats(L.GlossRange, 2);
+        PutVariance(J, L.Variance);
         J["uv_scale"] = Floats(L.UVScale, 2);
         if (L.UVRotation != 0) J["uv_rotation"] = Rounded(L.UVRotation);
         J["tint"] = Floats(L.Tint, 3);
@@ -315,6 +370,8 @@ namespace
         {
             PutMap(J, "mask", L.Mask, true);
             J["mask"]["uv_scale"] = Floats(L.MaskUVScale, 2);
+            if (L.MaskUVRotation != 0) J["mask"]["uv_rotation"] = Rounded(L.MaskUVRotation);
+            if (L.MaskUVOffset[0] != 0 || L.MaskUVOffset[1] != 0) J["mask"]["uv_offset"] = Floats(L.MaskUVOffset, 2);
             if (L.MaskLevels[0] != 0.0f || L.MaskLevels[1] != 1.0f || L.MaskLevels[2] != 0.0f || L.MaskLevels[3] != 1.0f)
                 J["mask"]["levels"] = Floats(L.MaskLevels, 4);
         }
@@ -326,6 +383,14 @@ namespace
         if (L.UVOffset[0] != 0 || L.UVOffset[1] != 0) J["uv_offset"] = Floats(L.UVOffset, 2);
         if (L.WeightValue != 1) J["weight_value"] = Rounded(L.WeightValue);
         if (L.VertexAlpha) J["vertex_alpha"] = true;
+        PutMap(J, "opacity_map", L.OpacityMap, true);
+        PutMap(J, "reveal_map", L.RevealMap, true);
+        if (!L.RevealMap.Empty() && L.RevealSharp > 0) J["reveal_map"]["sharp"] = Rounded(L.RevealSharp);
+        if (L.MultiplyAlpha) J["multiply_alpha"] = true;
+        PutMap(J, "metalness", L.Metalness, true);
+        if (L.Specular.Empty() && L.SpecularValue >= 0) J["specular_value"] = Rounded(L.SpecularValue);
+        if (L.Metalness.Empty() && L.MetalnessValue >= 0) J["metalness_value"] = Rounded(L.MetalnessValue);
+        if (L.VertexAlpha && L.VertexChannel != 'a') J["vertex_channel"] = std::string(1, L.VertexChannel);
         PutMap(J, "weight_map", L.WeightMap, true);
         if (!L.WeightMap.Empty() && L.WeightGamma != 1) J["weight_map"]["gamma"] = Rounded(L.WeightGamma);
         PutMap(J, "color_map", L.ColorMap, true);
@@ -344,12 +409,20 @@ namespace
         GetMap(J, "occlusion", L.Occlusion);
         L.RoughnessValue = J.value("roughness_value", -1.0f);
         GetFloats(J, "roughness_range", L.RoughnessRange, 2);
+        GetFloats(J, "gloss_range", L.GlossRange, 2);
+        GetVariance(J, L.Variance);
+        if (J.contains("specular") && J["specular"].is_object() && (L.SpecularMetal = J["specular"].value("metal", false)))
+            GetFloats(J["specular"], "tint", L.SpecularTint, 3);
         GetFloats(J, "uv_scale", L.UVScale, 2);
         L.UVRotation = J.value("uv_rotation", 0.0f);
         GetFloats(J, "tint", L.Tint, 3);
         GetColorTint(J, L.Color);
-        GetMap(J, "mask", L.Mask);
-        if (J.contains("mask")) GetFloats(J["mask"], "uv_scale", L.MaskUVScale, 2), GetFloats(J["mask"], "levels", L.MaskLevels, 4);
+        GetOwnPlaced(J, "mask", L.Mask);
+        if (J.contains("mask"))
+        {
+            GetFloats(J["mask"], "uv_scale", L.MaskUVScale, 2), GetFloats(J["mask"], "levels", L.MaskLevels, 4);
+            GetFloats(J["mask"], "uv_offset", L.MaskUVOffset, 2), L.MaskUVRotation = L.Mask.UVRotation, L.Mask.UVRotation = 0.0f;
+        }
         L.UVSet = J.value("uv_set", 0);
         if (const std::string W = J.value("weight", std::string()); W.size() == 1 && std::string("gba").find(W[0]) != std::string::npos)
             L.Weight = (int)std::string("rgba").find(W[0]);
@@ -362,12 +435,129 @@ namespace
         GetFloats(J, "uv_offset", L.UVOffset, 2);
         L.WeightValue = J.value("weight_value", 1.0f);
         L.VertexAlpha = J.value("vertex_alpha", false);
+        GetMap(J, "opacity_map", L.OpacityMap);
+        GetMap(J, "reveal_map", L.RevealMap);
+        if (J.contains("reveal_map") && J["reveal_map"].is_object()) L.RevealSharp = J["reveal_map"].value("sharp", 0.0f);
+        L.MultiplyAlpha = J.value("multiply_alpha", false);
+        GetMap(J, "metalness", L.Metalness);
+        L.MetalnessValue = J.value("metalness_value", -1.0f);
+        L.SpecularValue = J.value("specular_value", -1.0f);
+        if (const std::string C = J.value("vertex_channel", std::string("a")); C.size() == 1) L.VertexChannel = C[0];
         GetMap(J, "weight_map", L.WeightMap);
         if (J.contains("weight_map") && J["weight_map"].is_object()) L.WeightGamma = J["weight_map"].value("gamma", 1.0f);
         GetMap(J, "color_map", L.ColorMap);
         if (J.contains("color_scale") && J["color_scale"].is_array()) GetFloats(J, "color_scale", L.ColorScale, 3);
         else std::fill_n(L.ColorScale, 3, J.value("color_scale", 1.0f));
         return L;
+    }
+    constexpr const char* StackColors[] = { "lerp", "multiply", "overlay", "none" };
+    constexpr const char* StackBumps[] = { "replace", "add", "none" };
+    void PutStackMap(nlohmann::json& J, const char* Key, const StackMap& M, bool Channel)
+    {
+        Map Out;
+        Out.Path = M.Path, Out.Channel = M.Channel;
+        PutMap(J, Key, Out, Channel);
+    }
+    void GetStackMap(const nlohmann::json& J, const char* Key, StackMap& M)
+    {
+        Map In;
+        GetMap(J, Key, In);
+        M.Path = In.Path, M.Channel = In.Channel;
+    }
+    // (a value left out: StackLayer's own)
+    nlohmann::json StackJson(const LayerStack& S)
+    {
+        nlohmann::json Layers = nlohmann::json::array();
+        const auto Same = [](const float* A, const float* B, int N) { return std::equal(A, A + N, B); };
+        static const StackLayer Plain;
+        for (const StackLayer& L : S.Layers)
+        {
+            nlohmann::json J = nlohmann::json::object();
+            PutStackMap(J, "albedo", L.Albedo, false);
+            if (L.Albedo.Empty()) J["value"] = Rounded(L.Value);
+            PutStackMap(J, "nog", L.Nog, false);
+            PutStackMap(J, "opacity", L.Opacity, true);
+            if (L.Step >= 0.0f) J["opacity"]["step"] = Rounded(L.Step);
+            PutStackMap(J, "reveal", L.Reveal, true);
+            if (!L.Reveal.Empty()) J["reveal"]["soft"] = Rounded(L.Soft), J["reveal"]["ramp"] = Rounded(L.Ramp);
+            if (!L.Reveal.Empty() && L.Plain) J["reveal"]["plain"] = true;
+            if (L.Waves[0][0] != 0.0f || L.Waves[1][0] != 0.0f) J["waves"] = { Floats(L.Waves[0], 2), Floats(L.Waves[1], 2) };
+            PutStackMap(J, "mask", L.Mask, true);
+            if (L.UVSet > 0) J["uv_set"] = L.UVSet;
+            if (!Same(L.UV, Plain.UV, 6)) J["uv"] = Floats(L.UV, 6);
+            if (!Same(L.Reflect, Plain.Reflect, 2)) J["reflect"] = Floats(L.Reflect, 2);
+            if (!Same(L.Gloss, Plain.Gloss, 2)) J["gloss"] = Floats(L.Gloss, 2);
+            if (L.NormalScale != 1.0f) J["normal_scale"] = Rounded(L.NormalScale);
+            const bool Curved = L.Painted != StackLayer::PaintMode::Times, Glossed = L.GlossCurve[0] != 0.0f;
+            if (!Same(L.Paint, Plain.Paint, 3) || Curved) J["paint"] = Floats(L.Paint, 3);
+            if (J.contains("paint") || Glossed) PutStackMap(J, "paint_mask", L.PaintMask, true);
+            if (Curved) J["paint_mode"] = L.Painted == StackLayer::PaintMode::Curve ? "curve" : "overlay";
+            if (L.Painted == StackLayer::PaintMode::Curve) J["pivot"] = Floats(L.Pivot, 3), J["contrast"] = Floats(L.Contrast, 3);
+            if (Glossed) J["gloss_curve"] = Floats(L.GlossCurve, 3);
+            if (L.Weight == StackLayer::VertexAlpha) J["weight"] = "vertex_alpha";
+            else if (L.Weight >= 0) J["weight"] = std::string(1, "rgba"[L.Weight & 3]) + (L.Weight > 3 ? "1" : "");
+            if (L.Over != StackLayer::Color::Lerp) J["color"] = StackColors[(int)L.Over];
+            if (L.Bumps != StackLayer::Bump::Replace) J["bump"] = StackBumps[(int)L.Bumps];
+            if (!L.Normal || !L.Occlusion || !L.Glossy) J["writes"] = { L.Normal, L.Occlusion, L.Glossy };
+            if (L.Darker) J["darker"] = true;
+            if (L.Rougher) J["rougher"] = true;
+            Layers.push_back(std::move(J));
+        }
+        nlohmann::json J{ { "layers", std::move(Layers) } };
+        if (S.VertexColor) J["vertex_color"] = true;
+        if (S.Covers) J["covers"] = true;
+        if (S.Glass) J["glass"] = true;
+        for (const StackWave& W : S.Sea)
+        {
+            nlohmann::json O{ { "path", PortablePath(W.Image.Path) }, { "scale", std::round((double)W.Scale * 1e8) / 1e8 }, { "strength", Rounded(W.Strength) } };
+            if (W.Turn[1] != 0.0f || W.Turn[0] != 1.0f) O["turn"] = Floats(W.Turn, 2);
+            J["sea"].push_back(std::move(O));
+        }
+        return J;
+    }
+    LayerStack StackFromJson(const nlohmann::json& J)
+    {
+        LayerStack S;
+        S.VertexColor = J.value("vertex_color", false), S.Covers = J.value("covers", false), S.Glass = J.value("glass", false);
+        for (const auto& O : J.value("sea", nlohmann::json::array()))
+        {
+            StackWave W;
+            W.Image.Path = O.value("path", std::string()), W.Scale = O.value("scale", 0.0f), W.Strength = O.value("strength", 1.0f);
+            GetFloats(O, "turn", W.Turn, 2);
+            S.Sea.push_back(std::move(W));
+        }
+        for (const auto& O : J.value("layers", nlohmann::json::array()))
+        {
+            StackLayer L;
+            GetStackMap(O, "albedo", L.Albedo);
+            L.Value = O.value("value", 1.0f);
+            GetStackMap(O, "nog", L.Nog);
+            GetStackMap(O, "opacity", L.Opacity);
+            if (O.contains("opacity")) L.Step = O["opacity"].value("step", -1.0f);
+            GetStackMap(O, "reveal", L.Reveal);
+            if (O.contains("reveal")) L.Soft = O["reveal"].value("soft", 0.0f), L.Ramp = O["reveal"].value("ramp", 0.5f), L.Plain = O["reveal"].value("plain", false);
+            if (const auto W = O.find("waves"); W != O.end() && W->is_array() && W->size() == 2)
+                for (size_t I = 0; I < 2; I++)
+                    for (size_t C = 0; C < 2; C++) L.Waves[I][C] = (*W)[I][C].get<float>();
+            GetStackMap(O, "mask", L.Mask);
+            GetStackMap(O, "paint_mask", L.PaintMask);
+            L.UVSet = O.value("uv_set", 0);
+            GetFloats(O, "uv", L.UV, 6), GetFloats(O, "reflect", L.Reflect, 2), GetFloats(O, "gloss", L.Gloss, 2), GetFloats(O, "paint", L.Paint, 3);
+            if (const std::string W = O.value("paint_mode", std::string()); !W.empty()) L.Painted = W == "curve" ? StackLayer::PaintMode::Curve : StackLayer::PaintMode::Overlay;
+            GetFloats(O, "pivot", L.Pivot, 3), GetFloats(O, "contrast", L.Contrast, 3), GetFloats(O, "gloss_curve", L.GlossCurve, 3);
+            L.NormalScale = O.value("normal_scale", 1.0f);
+            if (const std::string W = O.value("weight", std::string()); W == "vertex_alpha") L.Weight = StackLayer::VertexAlpha;
+            else if (const size_t K = W.empty() ? std::string::npos : std::string("rgba").find(W[0]); K != std::string::npos) L.Weight = (int)K + (W.size() > 1 ? 4 : 0);
+            for (int K = 0; K < (int)std::size(StackColors); K++)
+                if (O.value("color", std::string("lerp")) == StackColors[K]) L.Over = (StackLayer::Color)K;
+            for (int K = 0; K < (int)std::size(StackBumps); K++)
+                if (O.value("bump", std::string("replace")) == StackBumps[K]) L.Bumps = (StackLayer::Bump)K;
+            if (const auto W = O.find("writes"); W != O.end() && W->is_array() && W->size() == 3)
+                L.Normal = (*W)[0].get<bool>(), L.Occlusion = (*W)[1].get<bool>(), L.Glossy = (*W)[2].get<bool>();
+            L.Darker = O.value("darker", false), L.Rougher = O.value("rougher", false);
+            S.Layers.push_back(std::move(L));
+        }
+        return S;
     }
 }
 
@@ -378,15 +568,24 @@ const Source::Image* Source::BySemantic(uint32_t Semantic) const
     return nullptr;
 }
 
-const Recipe* ShadingRecipe(const std::string& Profile, const std::string& Techset)
+namespace
+{
+// A profile's shading.txt: its rows by technique set, and its surfaces' block, a row for several
+struct ShadingTable
+{
+    std::map<std::string, Recipe> Rows;
+    std::map<std::string, std::shared_ptr<const Recipe>> Surfaces;
+};
+
+const ShadingTable& TableOf(const std::string& Profile)
 {
     static std::mutex Lock;
-    static std::map<std::string, std::map<std::string, Recipe>> Tables;
+    static std::map<std::string, ShadingTable> Tables;
     std::lock_guard<std::mutex> Guard(Lock);
     auto It = Tables.find(Profile);
     if (It == Tables.end())
     {
-        auto& Rows = Tables[Profile];
+        ShadingTable& Table = Tables[Profile];
         ZoneTables::Profile P;
         std::string Error;
         if (ZoneTables::LoadProfile(Profile, P, Error))
@@ -403,13 +602,34 @@ const Recipe* ShadingRecipe(const std::string& Profile, const std::string& Techs
                 if (std::getline(Fields, Part, '|')) R["recipe"] = Part;
                 while (std::getline(Fields, Part, '|'))
                     if (const size_t Eq = Part.find('='); Eq != std::string::npos) R[Part.substr(0, Eq)] = Part.substr(Eq + 1);
-                Rows[Key] = std::move(R);
+                if (R["recipe"] != "gbuffer")
+                {
+                    Table.Rows[Key] = std::move(R);
+                    continue;
+                }
+                const auto Shared = std::make_shared<const Recipe>(std::move(R));
+                std::stringstream Keys(Key);
+                while (std::getline(Keys, Part, ',')) Table.Surfaces[Part] = Shared;
             }
         }
         It = Tables.find(Profile);
     }
-    const auto Row = It->second.find(Techset);
-    return Row == It->second.end() ? nullptr : &Row->second;
+    return It->second;   // (a map's: it stays where it is)
+}
+}
+
+const Recipe* ShadingRecipe(const std::string& Profile, const std::string& Techset)
+{
+    const auto& Rows = TableOf(Profile).Rows;
+    const auto Row = Rows.find(Techset);
+    return Row == Rows.end() ? nullptr : &Row->second;
+}
+
+const Recipe* SurfaceRecipe(const std::string& Profile, const std::string& Techset)
+{
+    const auto& Rows = TableOf(Profile).Surfaces;
+    const auto Row = Rows.find(Techset);
+    return Row == Rows.end() ? nullptr : Row->second.get();
 }
 
 float RecipeFloat(const Recipe& R, const std::string& Field, ByteView Block, int Component, float Default)
@@ -441,6 +661,14 @@ const IAdapter& LegacySpecularAdapter(bool AlphaIsRoughness, bool ColourGamma2, 
         { { { false, false, G::Iw }, { false, false, G::Treyarch } }, { { false, true, G::Iw }, { false, true, G::Treyarch } } },
         { { { true, false, G::Iw }, { true, false, G::Treyarch } }, { { true, true, G::Iw }, { true, true, G::Treyarch } } } };
     return Each[AlphaIsRoughness][ColourGamma2][Gloss == G::Treyarch];
+}
+
+bool ReadsVertexColors(const Description& D)
+{
+    return D.VertexAlpha || D.LitVertexColor || D.UnlitVertexColor || D.Additive || D.MultiplyFades || D.MultiplyFrame != 0 || D.AlphaMap.Fades ||
+           D.AlphaMap.Sharp > 0 || !D.Darken.Empty() || D.Water.VertexAlpha || D.Water.VertexColor || (D.Canopy.On && D.Canopy.Occlusion != 0) || D.Stack.VertexColor ||
+           std::any_of(D.Stack.Layers.begin(), D.Stack.Layers.end(), [](const StackLayer& L) { return L.Weight == StackLayer::VertexAlpha; }) ||
+           std::any_of(D.Layers.begin(), D.Layers.end(), [](const Layer& L) { return L.VertexAlpha; });
 }
 
 const IAdapter& AdapterFor(const std::string& Engine)
@@ -583,6 +811,26 @@ namespace
         return ExportWriters::ImageAlpha((Dir / std::filesystem::path(MetalPath)).lexically_normal().string());
     }
 
+    // the normal maps of a description whose variance roughens it
+    std::vector<Map*> Varied(Description& D)
+    {
+        std::vector<Map*> Out;
+        bool Base = !D.Variance.Empty();
+        for (Layer& L : D.Layers)
+        {
+            if (L.Variance.Empty()) continue;
+            Base = true;
+            if (!L.Normal.Empty() && L.Variance.Detail != 0.0f) Out.push_back(&L.Normal);
+        }
+        if (Base && !D.Normal.Empty()) Out.push_back(&D.Normal);
+        if (!D.Variance.Empty() && !D.DetailNormal.Empty()) Out.push_back(&D.DetailNormal);
+        return Out;
+    }
+    float VarianceOf(const std::string& Image, const std::filesystem::path& Dir)
+    {
+        return ExportWriters::ImageVariance((Dir / std::filesystem::path(Image)).lexically_normal().string());
+    }
+
     // the sidecars written with an image not known yet (SettleSidecars)
     std::mutex UnsettledLock;
     std::set<std::string> Unsettled;
@@ -616,10 +864,22 @@ const Sidecar& WithColourAlpha(const Sidecar& S, const std::string& Path, Sideca
 {
     const std::filesystem::path Dir = std::filesystem::path(Path).parent_path();
     bool Copied = false;
+    const bool Patched = NormalsPatched();
     for (size_t I = 0; I < S.Materials.size(); I++)
     {
+        if (Patched && !Varied(const_cast<Description&>(S.Materials[I])).empty())
+        {
+            if (!Copied) Out = S, Copied = true;
+            for (Map* M : Varied(Out.Materials[I]))     // its file's blue is the Z: the variance said beside it, 0 until it is known
+            {
+                const float V = VarianceOf(M->Path, Dir);
+                if (V < 0.0f && Unknown) *Unknown = true;
+                M->Variance = std::max(V, 0.0f);
+            }
+        }
         const Description& D = S.Materials[I];
-        const int Alpha = ReflectanceAlpha(D.MetalEnc == Description::MetalEncoding::ReflectanceLinear, D.Metalness.Path, D.Metalness.Channel,
+        // (under a range of its own, an alpha of 1 is what the game reads too)
+        const int Alpha = ReflectanceAlpha(D.MetalEnc == Description::MetalEncoding::ReflectanceLinear && !D.HasReflectanceRange(), D.Metalness.Path, D.Metalness.Channel,
                                            D.Albedo.Path, Dir);
         if (Alpha < 0 && Unknown) *Unknown = true;
         if (Alpha != 0) continue;
@@ -667,12 +927,23 @@ size_t SettleSidecars()
         if (Root.value("format", std::string()) != "greyhound-materials" || !Root.contains("materials") || !Root["materials"].is_array()) continue;
         const std::filesystem::path Dir = std::filesystem::path(File).parent_path();
         size_t Here = 0;
+        const auto Settle = [&](nlohmann::json& Owner, const char* Key) {
+            if (!Owner.contains(Key) || !Owner[Key].is_object() || !Owner[Key].contains("variance")) return;
+            const float V = VarianceOf(Owner[Key].value("path", std::string()), Dir);
+            if (V < 0.0f || Owner[Key]["variance"].get<double>() == VarianceText(V)) return;
+            Owner[Key]["variance"] = VarianceText(V);
+            Here++;
+        };
         for (auto& J : Root["materials"])
         {
-            if (!J.is_object() || !J.contains("metalness") || !J["metalness"].is_object()) continue;
+            if (!J.is_object()) continue;
+            Settle(J, "normal"), Settle(J, "detail_normal");
+            if (J.contains("layers") && J["layers"].is_array())
+                for (auto& L : J["layers"]) Settle(L, "normal");
+            if (!J.contains("metalness") || !J["metalness"].is_object()) continue;
             const auto& M = J["metalness"];
             const std::string Albedo = J.contains("albedo") && J["albedo"].is_object() ? J["albedo"].value("path", std::string()) : std::string();
-            if (ReflectanceAlpha(M.value("encoding", std::string()) == "reflectance_linear", M.value("path", std::string()),
+            if (ReflectanceAlpha(M.value("encoding", std::string()) == "reflectance_linear" && !M.contains("range"), M.value("path", std::string()),
                                  M.value("channel", std::string()) == "a" ? 3 : 0, Albedo, Dir) != 0)
                 continue;
             Lose(Dir / std::filesystem::path(Albedo));
@@ -720,6 +991,7 @@ nlohmann::json ToJson(const Description& D)
     if (D.OpacityValue >= 0.0f) J["opacity_value"] = Rounded(D.OpacityValue);
     if (D.Decal) J["decal"] = true;
     if (D.VertexAlpha) J["vertex_alpha"] = true;
+    if (D.WeightAlpha) J["weight_alpha"] = true;
     if (D.Matte) J["matte"] = true;
     if (D.SunHighlight) J["sun_highlight"] = true;
     if (D.NormalOnly) J["normal_only"] = true;
@@ -740,7 +1012,23 @@ nlohmann::json ToJson(const Description& D)
     if (D.Additive && D.AdditiveLit) J["additive_lit"] = true;
     if (D.Additive && D.AdditiveDisplay) J["additive_display"] = true;
     if (D.Additive && D.AdditiveSolid) J["additive_solid"] = true;
+    if (const auto& F = D.FacingFade; D.Additive && F.Scale != 0)
+        J["facing_fade"] = { { "scale", Rounded(F.Scale) }, { "bias", Rounded(F.Bias) }, { "begin", Floats(F.Begin, 3) }, { "end", Floats(F.End, 3) } };
     if (D.LitVertexColor) J["vertex_color"] = true;
+    if (D.VertexColorLinear) J["vertex_color_linear"] = true;
+    if (D.UnlitLight > 0) J["unlit_light"] = Rounded(D.UnlitLight);
+    if (D.AlphaPower != 1) J["alpha_power"] = Rounded(D.AlphaPower);
+    if (D.Reflect[0] >= 0) J["reflect"] = Floats(D.Reflect, 3);
+    if (const CanopyLight& C = D.Canopy; C.On)
+    {
+        J["canopy"] = { { "bend", Rounded(C.Bend) }, { "occlusion", Rounded(C.Occlusion) } };
+        if (C.Up != 0) J["canopy"]["up"] = Rounded(C.Up);
+        if (C.Floor > 0) J["canopy"]["floor"] = Rounded(C.Floor);
+        if (C.SunScale != 1 || C.SunBias != 0) J["canopy"]["sun_scale"] = Rounded(C.SunScale), J["canopy"]["sun_bias"] = Rounded(C.SunBias);
+        if (C.OccludesSun) J["canopy"]["occludes_sun"] = 1;
+        if (C.Scatter[0] >= 0) J["canopy"]["scatter"] = Floats(C.Scatter, 3);
+        if (C.SunThrough[0] >= 0) J["canopy"]["sun_through"] = Floats(C.SunThrough, 3);
+    }
     if (D.Unlit) J["unlit"] = true;
     if (D.Unlit && D.UnlitVertexColor) J["unlit_vertex_color"] = true;
     if (D.UnlitScale != 1) J["unlit_scale"] = Rounded(D.UnlitScale);
@@ -768,9 +1056,11 @@ nlohmann::json ToJson(const Description& D)
         {
             J["water"]["reflect"] = Floats(W.Reflect, 3), J["water"]["reflect_lit"] = W.ReflectLit, J["water"]["fresnel"] = W.Fresnel;
             PutMap(J["water"], "reflect_map", W.ReflectMap, false);
+        if (!W.FacingMap.Empty()) PutMap(J["water"], "facing_map", W.FacingMap, false);
+        if (W.BodyScale != 1) J["water"]["body_scale"] = Rounded(W.BodyScale);
             if (W.HorizonFade[0] != 0.0f) J["water"]["horizon"] = Floats(W.Horizon, 3), J["water"]["horizon_fade"] = { W.HorizonFade[0], W.HorizonFade[1] };
         }
-        if (W.DepthFade > 0.0f) J["water"]["depth_fade"] = W.Ramp.Empty() ? Rounded(W.DepthFade) : std::round((double)W.DepthFade * 1e8) / 1e8, J["water"]["depth_curve"] = W.DepthCurve;
+        if (W.DepthFade > 0.0f) J["water"]["depth_fade"] = W.Ramp.Empty() && !W.Sea ? Rounded(W.DepthFade) : std::round((double)W.DepthFade * 1e8) / 1e8, J["water"]["depth_curve"] = W.DepthCurve;
         if (W.AlbedoAlpha) J["water"]["albedo_alpha"] = true;
         PutMap(J["water"], "opacity_map", W.OpacityMap, true);
         if (!W.OpacityMap.Empty())
@@ -780,6 +1070,8 @@ nlohmann::json ToJson(const Description& D)
         if (W.TwoColors) J["water"]["reflect_sky"] = Floats(W.Sky, 3), J["water"]["reflect_ground"] = Floats(W.Ground, 3);
         if (W.FalloffKind) J["water"]["falloff"] = Floats(W.Falloff, 3), J["water"]["falloff_curve"] = W.FalloffKind == 1 ? "exp2" : "power";
         if (W.VertexColor) J["water"]["vertex_color"] = true;
+        PutMap(J["water"], "by_angle", W.ByAngle, false);
+        if (!W.ByAngle.Empty() && W.ByAngleScale != 1.0f) J["water"]["by_angle"]["scale"] = Rounded(W.ByAngleScale);
         if (W.Additive) J["water"]["additive"] = true;
         if (W.Atlas[0] > 0.0f) J["water"]["atlas"] = Floats(W.Atlas, 2);
         PutMap(J["water"], "ramp", W.Ramp, false), PutMap(J["water"], "view", W.View, false);
@@ -791,6 +1083,14 @@ nlohmann::json ToJson(const Description& D)
             J["water"]["shore"] = { { "shallow", Floats(W.Body[0], 3) }, { "deep", Floats(W.Body[1], 3) }, { "shallow_scatter", Floats(W.Scatter[0], 3) },
                                     { "deep_scatter", Floats(W.Scatter[1], 3) }, { "bed_scale", Floats(W.BedScale, 4) }, { "reflection", Rounded(W.Mirror) } };
             PutMap(J["water"]["shore"], "control", W.Control, false);
+        }
+        if (W.Sea) J["water"]["sea"] = true, J["water"]["sea_depth"] = Rounded(W.SeaDepth);
+        if (W.Waves[0][0] != 0.0f)
+        {
+            auto& Waves = J["water"]["waves"] = nlohmann::json::array();
+            for (int K = 0; K < (W.WavesHi.Empty() ? 1 : 3); K++) Waves.push_back(std::vector<float>(W.Waves[K], W.Waves[K] + 4));   // (whole: a wave is thousands of inches long)
+            PutMap(J["water"], "waves_hi", W.WavesHi, false);
+            if (!W.WavesHi.Empty()) J["water"]["waves_hi"]["slope"] = { W.HiSlope[0], W.HiSlope[1] };
         }
     }
     PutMap(J, "normal", D.Normal, false);
@@ -804,6 +1104,7 @@ nlohmann::json ToJson(const Description& D)
     PutMap(J, "metalness", D.Metalness, true);
     if (!D.Metalness.Empty() && D.MetalEnc != Description::MetalEncoding::Linear)
         J["metalness"]["encoding"] = D.MetalEnc == Description::MetalEncoding::Reflectance ? "reflectance" : "reflectance_linear";
+    if (!D.Metalness.Empty() && D.HasReflectanceRange()) J["metalness"]["range"] = Floats(D.ReflectanceRange, 2);
     PutMap(J, "specular", D.Specular, D.SpecularMask);   // a mask names its channel
     if (!D.Specular.Empty() && D.LegacySpecular)
     {
@@ -815,6 +1116,7 @@ nlohmann::json ToJson(const Description& D)
     if (!D.Specular.Empty() && D.SpecularMask)
     {
         J["specular"]["mask"] = true;
+        if (D.SpecularMetal) J["specular"]["metal"] = true;
         J["specular"]["tint"] = Floats(D.SpecularTint, 3);
     }
     if (D.GlossRange[0] >= 0.0f)
@@ -829,9 +1131,37 @@ nlohmann::json ToJson(const Description& D)
     PutMap(J, "occlusion", D.Occlusion, true);
     if (!D.Occlusion.Empty() && (D.OcclusionGamma != 1 || D.OcclusionBias != 0))
         J["occlusion"]["gamma"] = Rounded(D.OcclusionGamma), J["occlusion"]["bias"] = Rounded(D.OcclusionBias);
+    if (!D.Occlusion.Empty() && D.OcclusionReflections) J["occlusion"]["reflections"] = true;
     if (!D.Normal.Empty() && (D.NormalUVScale[0] != 1 || D.NormalUVScale[1] != 1 || D.NormalUVOffset[0] != 0 || D.NormalUVOffset[1] != 0))
         J["normal"]["uv_scale"] = Floats(D.NormalUVScale, 2), J["normal"]["uv_offset"] = Floats(D.NormalUVOffset, 2);
     if (!D.Normal.Empty() && D.NormalStrength != 1) J["normal"]["strength"] = Rounded(D.NormalStrength);
+    PutMap(J, "detail_normal", D.DetailNormal, false);
+    if (!D.DetailNormal.Empty())
+    {
+        J["detail_normal"]["encoding"] = NormalEncodingName(D.NormalEnc);
+        if (D.DetailNormalStrength != 1) J["detail_normal"]["strength"] = Rounded(D.DetailNormalStrength);
+    }
+    PutVariance(J, D.Variance);
+    if (const WeatherCover& C = D.Weather; !C.Empty())
+    {
+        PutMap(J, "weather_cover", C.Albedo, false);
+        auto& O = J["weather_cover"];
+        O["tint"] = Floats(C.Tint, 3), O["direction"] = Floats(C.Direction, 3);
+        O["threshold"] = Rounded(C.Threshold), O["harshness"] = Rounded(C.Harshness);
+        PutMap(O, "breakup", C.BreakUp, true), PutMap(O, "roughness", C.Roughness, true), PutMap(O, "normal", C.Normal, false);
+        if (C.GlossRange[0] >= 0.0f) O["gloss_range"] = Floats(C.GlossRange, 2);
+        if (!C.Normal.Empty()) O["normal"]["encoding"] = NormalEncodingName(D.NormalEnc), O["normal"]["strength"] = Rounded(C.NormalStrength);
+    }
+    PutMap(J, "object_color", D.Object.Image, false);
+    if (const ObjectColor& O = D.Object; !O.Empty())
+    {
+        J["object_color"]["mode"] = O.How == ObjectColor::Mode::SoftLight ? "soft_light" : "multiply";
+        if (O.Branch) J["object_color"]["branch"] = true;
+        if (O.Over) J["object_color"]["over"] = true;
+        if (O.TintAfter) J["object_color"]["tint_after"] = true;
+        if (O.Amount != 1.0f) J["object_color"]["amount"] = Rounded(O.Amount);
+        if (O.Layers > 0) J["object_color"]["layers"] = O.Layers;
+    }
     PutMap(J, "detail", D.Detail, false);
     if (!D.Detail.Empty()) J["detail"]["scale"] = Floats(D.DetailScale, 2);
     PutMap(J, "emissive", D.Emissive, false);
@@ -842,10 +1172,34 @@ nlohmann::json ToJson(const Description& D)
     if (!D.Emissive.Empty() && D.EmissiveGamma > 0.0f) J["emissive"]["gamma"] = Rounded(D.EmissiveGamma);
     if (!D.Emissive.Empty() && D.EmissiveTimesAlpha) J["emissive"]["times_alpha"] = true;
     if (!D.Emissive.Empty() && D.EmissiveCovers) J["emissive"]["covers"] = true;
+    if (!D.Emissive.Empty() && D.EmissiveScale >= 0.0f)
+    {
+        J["emissive"]["scale"] = Rounded(D.EmissiveScale);
+        if (D.EmissiveRelative) J["emissive"]["relative"] = true;
+    }
+    if (!D.Emissive.Empty() && D.EmissiveFalloff > 0.0f)
+    {
+        J["emissive"]["falloff"] = Rounded(D.EmissiveFalloff);
+        if (D.EmissiveFalloffInvert) J["emissive"]["falloff_invert"] = true;
+    }
     if (!D.Transmission.Empty())
     {
         PutMap(J, "transmission", D.Transmission.Image, true);
         J["transmission"]["color"] = Floats(D.Transmission.Color, 3);
+        if (D.Transmission.Power != 1.0f) J["transmission"]["power"] = Rounded(D.Transmission.Power);
+        if (D.Transmission.Srgb) J["transmission"]["srgb"] = true;
+        if (D.Transmission.Hue) J["transmission"]["hue"] = true;
+    }
+    if (D.Glass.On)
+    {
+        auto& G = J["glass"] = nlohmann::json::object();
+        if (D.Glass.Opacity >= 0.0f) G["opacity"] = Rounded(D.Glass.Opacity);
+        if (D.Glass.HasBody) G["body"] = Floats(D.Glass.Body, 3);
+        if (D.Glass.Thick)
+        {
+            G["absorb"] = Floats(D.Glass.Absorb, 3), G["transmit"] = Rounded(D.Glass.Transmit);
+            PutMap(G, "thickness", D.Glass.Thickness, true);
+        }
     }
     if (!D.AlphaMap.Empty())
     {
@@ -853,8 +1207,12 @@ nlohmann::json ToJson(const Description& D)
         J["alpha_map"]["low"] = Rounded(D.AlphaMap.Low);
         J["alpha_map"]["high"] = Rounded(D.AlphaMap.High);
         J["alpha_map"]["uv_scale"] = Floats(D.AlphaMap.UVScale, 2);
+        if (D.AlphaMap.UVRotation != 0) J["alpha_map"]["uv_rotation"] = Rounded(D.AlphaMap.UVRotation);
+        if (D.AlphaMap.UVOffset[0] != 0 || D.AlphaMap.UVOffset[1] != 0) J["alpha_map"]["uv_offset"] = Floats(D.AlphaMap.UVOffset, 2);
         const float Curve[2] = { D.AlphaMap.Soft, D.AlphaMap.Ramp };
         if (D.AlphaMap.Fades) J["alpha_map"]["reveal"] = Floats(Curve, 2);
+        if (D.AlphaMap.Sharp > 0) J["alpha_map"]["sharp"] = Rounded(D.AlphaMap.Sharp);
+        PutMap(J["alpha_map"], "times", D.AlphaMap.Times, true);
     }
     if (D.Roughness.Empty()) J["roughness_value"] = Rounded(D.RoughnessValue);
     if (!D.Color.Empty()) J["color_tint"] = ColorTintJson(D.Color);
@@ -864,7 +1222,9 @@ nlohmann::json ToJson(const Description& D)
         nlohmann::json Ls = nlohmann::json::array();
         for (const Layer& L : D.Layers) Ls.push_back(LayerJson(L));
         J["layers"] = std::move(Ls);
+        if (D.LayersLinear) J["layers_linear"] = true;
     }
+    if (!D.Stack.Empty()) J["stack"] = StackJson(D.Stack);
     if (D.Metalness.Empty() && D.Specular.Empty()) J["metalness_value"] = Rounded(D.MetalnessValue);
     return J;
 }
@@ -919,10 +1279,18 @@ void ForEachPath(Description& D, const std::function<void(std::string& Path)>& F
         Visit(L.Roughness);
         Visit(L.Specular);
         Visit(L.Occlusion);
+        Visit(L.OpacityMap);
+        Visit(L.RevealMap);
+        Visit(L.Metalness);
         Visit(L.Mask);
         Visit(L.Color.Mask);
     }
-    for (Map* M : { &D.Albedo, &D.Normal, &D.Roughness, &D.Metalness, &D.Specular, &D.Occlusion, &D.Detail, &D.Emissive, &D.Transmission.Image, &D.AlphaMap.Image, &D.Darken.Image, &D.Cover.Albedo })
+    for (StackWave& W : D.Stack.Sea)
+        if (!W.Image.Empty()) F(W.Image.Path);
+    for (StackLayer& L : D.Stack.Layers)
+        for (StackMap* M : { &L.Albedo, &L.Nog, &L.Opacity, &L.Reveal, &L.PaintMask, &L.Mask })
+            if (!M->Empty()) F(M->Path);
+    for (Map* M : { &D.Albedo, &D.Normal, &D.Roughness, &D.Metalness, &D.Specular, &D.Occlusion, &D.Detail, &D.DetailNormal, &D.Object.Image, &D.Weather.Albedo, &D.Weather.Roughness, &D.Weather.Normal, &D.Weather.BreakUp, &D.Emissive, &D.Transmission.Image, &D.Glass.Thickness, &D.AlphaMap.Image, &D.AlphaMap.Times, &D.Darken.Image, &D.Cover.Albedo })
         Visit(*M);
 }
 
@@ -950,16 +1318,17 @@ Description DescriptionFromJson(const nlohmann::json& J)
     if (J.contains("albedo") && J["albedo"].is_object())
     {
         D.AlbedoTimesAlpha = J["albedo"].value("times_alpha", false);
-        GetFloats(J["albedo"], "uv_scale", D.AlbedoUVScale, 2);
+        if (J["albedo"].contains("uv_offset")) GetFloats(J["albedo"], "uv_scale", D.AlbedoUVScale, 2);
         GetFloats(J["albedo"], "uv_offset", D.AlbedoUVOffset, 2);
     }
     D.LayersAlpha = J.value("layers_alpha", -1.0f);
     D.Decal = J.value("decal", false);
     D.VertexAlpha = J.value("vertex_alpha", false);
+    D.WeightAlpha = J.value("weight_alpha", false);
     D.Matte = J.value("matte", false);
     D.SunHighlight = J.value("sun_highlight", false);
     D.NormalOnly = J.value("normal_only", false);
-    GetMap(J, "darken", D.Darken.Image);
+    GetOwnPlaced(J, "darken", D.Darken.Image);
     if (J.contains("darken") && J["darken"].is_object())
     {
         float Curve[2] = { 0.0f, 1.0f };
@@ -978,6 +1347,20 @@ Description DescriptionFromJson(const nlohmann::json& J)
     D.AdditiveDisplay = J.value("additive_display", false);
     D.AdditiveSolid = J.value("additive_solid", false);
     D.LitVertexColor = J.value("vertex_color", false);
+    D.VertexColorLinear = J.value("vertex_color_linear", false);
+    D.UnlitLight = J.value("unlit_light", 0.0f);
+    D.AlphaPower = J.value("alpha_power", 1.0f);
+    if (const auto R = J.find("reflect"); R != J.end() && R->size() == 3)
+        for (int K = 0; K < 3; K++) D.Reflect[K] = (*R)[K].get<float>();
+    if (const auto C = J.find("canopy"); C != J.end())
+    {
+        D.Canopy = { true, C->value("occludes_sun", 0) != 0, C->value("bend", 0.0f), C->value("up", 0.0f), C->value("occlusion", 0.0f),
+                     C->value("floor", 0.0f), C->value("sun_scale", 1.0f), C->value("sun_bias", 0.0f) };
+        if (const auto S = C->find("scatter"); S != C->end() && S->size() == 3)
+            for (int K = 0; K < 3; K++) D.Canopy.Scatter[K] = (*S)[K].get<float>();
+        if (const auto S = C->find("sun_through"); S != C->end() && S->size() == 3)
+            for (int K = 0; K < 3; K++) D.Canopy.SunThrough[K] = (*S)[K].get<float>();
+    }
     D.Unlit = J.value("unlit", false);
     D.UnlitVertexColor = J.value("unlit_vertex_color", false);
     D.UnlitScale = J.value("unlit_scale", 1.0f);
@@ -1006,6 +1389,7 @@ Description DescriptionFromJson(const nlohmann::json& J)
         GetFloats(W, "slope_scale", D.Water.SlopeScale, 2), GetFloats(W, "slope_bias", D.Water.SlopeBias, 2);
         GetFloats(W, "far", D.Water.Far, 3), D.Water.FarFade = W.value("far_fade", 0.0f);
         GetMap(W, "environment", D.Water.Environment), GetMap(W, "reflect_map", D.Water.ReflectMap);
+        GetMap(W, "facing_map", D.Water.FacingMap), D.Water.BodyScale = W.value("body_scale", 1.0f);
         GetFloats(W, "reflect", D.Water.Reflect, 3);
         GetFloats(W, "horizon", D.Water.Horizon, 3), GetFloats(W, "horizon_fade", D.Water.HorizonFade, 2);
         D.Water.ReflectLit = W.value("reflect_lit", false), D.Water.Fresnel = W.value("fresnel", true);
@@ -1028,10 +1412,18 @@ Description DescriptionFromJson(const nlohmann::json& J)
             GetFloats(Shore, "shallow_scatter", D.Water.Scatter[0], 3), GetFloats(Shore, "deep_scatter", D.Water.Scatter[1], 3);
             GetFloats(Shore, "bed_scale", D.Water.BedScale, 4), D.Water.Mirror = Shore.value("reflection", 0.0f);
         }
+        D.Water.Sea = W.value("sea", false), D.Water.SeaDepth = W.value("sea_depth", 1500.0f);
+        if (W.contains("waves") && W["waves"].is_array())
+            for (size_t K = 0; K < 3 && K < W["waves"].size(); K++)
+                for (size_t c = 0; c < 4 && c < W["waves"][K].size(); c++) D.Water.Waves[K][c] = W["waves"][K][c].get<float>();
+        GetMap(W, "waves_hi", D.Water.WavesHi);
+        if (!D.Water.WavesHi.Empty()) GetFloats(W["waves_hi"], "slope", D.Water.HiSlope, 2);
         D.Water.TwoColors = W.contains("reflect_sky"), GetFloats(W, "reflect_sky", D.Water.Sky, 3), GetFloats(W, "reflect_ground", D.Water.Ground, 3);
         const std::string Curve = W.value("falloff_curve", std::string());
         D.Water.FalloffKind = Curve == "exp2" ? 1 : Curve == "power" ? 2 : 0, GetFloats(W, "falloff", D.Water.Falloff, 3);
         D.Water.VertexColor = W.value("vertex_color", false);
+        GetMap(W, "by_angle", D.Water.ByAngle);
+        if (W.contains("by_angle")) D.Water.ByAngleScale = W["by_angle"].value("scale", 1.0f);
     }
     GetMap(J, "normal", D.Normal);
     if (J.contains("normal"))
@@ -1049,6 +1441,7 @@ Description DescriptionFromJson(const nlohmann::json& J)
         const std::string E = J["metalness"].value("encoding", std::string());
         if (E == "reflectance") D.MetalEnc = Description::MetalEncoding::Reflectance;
         else if (E == "reflectance_linear") D.MetalEnc = Description::MetalEncoding::ReflectanceLinear;
+        GetFloats(J["metalness"], "range", D.ReflectanceRange, 2);
     }
     GetMap(J, "specular", D.Specular);
     if (J.contains("specular") && J["specular"].is_object())
@@ -1056,7 +1449,7 @@ Description DescriptionFromJson(const nlohmann::json& J)
         D.LegacySpecular = J["specular"].value("legacy", false);
         D.SpecularScale = J["specular"].value("scale", 1.0f);
         D.SpecularGamma = J["specular"].value("gamma", 0.0f);
-        D.SpecularMask = J["specular"].value("mask", false);
+        D.SpecularMask = J["specular"].value("mask", false), D.SpecularMetal = J["specular"].value("metal", false);
         GetFloats(J["specular"], "tint", D.SpecularTint, 3);
     }
     GetFloats(J, "gloss_range", D.GlossRange, 2);
@@ -1064,31 +1457,75 @@ Description DescriptionFromJson(const nlohmann::json& J)
     D.GlossSqrt = J.value("gloss_decode", std::string()) == "sqrt";
     D.FilmF0 = J.value("film_f0", 0.0f), D.FilmHighlight = J.value("film_highlight", false);
     if (J.contains("occlusion") && J["occlusion"].is_object())
-        D.OcclusionGamma = J["occlusion"].value("gamma", 1.0f), D.OcclusionBias = J["occlusion"].value("bias", 0.0f);
+        D.OcclusionGamma = J["occlusion"].value("gamma", 1.0f), D.OcclusionBias = J["occlusion"].value("bias", 0.0f),
+        D.OcclusionReflections = J["occlusion"].value("reflections", false);
     if (J.contains("normal") && J["normal"].is_object())
     {
-        GetFloats(J["normal"], "uv_scale", D.NormalUVScale, 2), GetFloats(J["normal"], "uv_offset", D.NormalUVOffset, 2);
+        if (J["normal"].contains("uv_offset")) GetFloats(J["normal"], "uv_scale", D.NormalUVScale, 2), GetFloats(J["normal"], "uv_offset", D.NormalUVOffset, 2);
         D.NormalStrength = J["normal"].value("strength", 1.0f);
     }
     GetFloats(J, "roughness_range", D.RoughnessRange, 2);
     GetMap(J, "occlusion", D.Occlusion);
+    GetMap(J, "detail_normal", D.DetailNormal);
+    if (!D.DetailNormal.Empty()) D.DetailNormalStrength = J["detail_normal"].value("strength", 1.0f);
+    GetVariance(J, D.Variance);
+    GetMap(J, "weather_cover", D.Weather.Albedo);
+    if (!D.Weather.Albedo.Empty())
+    {
+        const auto& O = J["weather_cover"];
+        WeatherCover& C = D.Weather;
+        GetFloats(O, "tint", C.Tint, 3), GetFloats(O, "direction", C.Direction, 3), GetFloats(O, "gloss_range", C.GlossRange, 2);
+        C.Threshold = O.value("threshold", 0.0f), C.Harshness = O.value("harshness", 1.0f);
+        GetMap(O, "breakup", C.BreakUp), GetMap(O, "roughness", C.Roughness), GetMap(O, "normal", C.Normal);
+        if (!C.Normal.Empty()) C.NormalStrength = O["normal"].value("strength", 1.0f);
+    }
+    GetMap(J, "object_color", D.Object.Image);
+    if (!D.Object.Empty())
+    {
+        const auto& O = J["object_color"];
+        D.Object.How = O.value("mode", std::string()) == "soft_light" ? ObjectColor::Mode::SoftLight : ObjectColor::Mode::Multiply;
+        D.Object.Branch = O.value("branch", false), D.Object.Over = O.value("over", false), D.Object.TintAfter = O.value("tint_after", false), D.Object.Amount = O.value("amount", 1.0f), D.Object.Layers = O.value("layers", 0);
+    }
     GetMap(J, "detail", D.Detail);
     if (!D.Detail.Empty()) GetFloats(J["detail"], "scale", D.DetailScale, 2);
-    GetMap(J, "emissive", D.Emissive);
+    GetOwnPlaced(J, "emissive", D.Emissive);
     if (J.contains("emissive") && J["emissive"].is_object()) GetFloats(J["emissive"], "color", D.EmissiveColor, 3), GetFloats(J["emissive"], "uv_scale", D.EmissiveUVScale, 2), D.EmissiveDisplay = J["emissive"].value("display", 0.0f),
                                                                   D.EmissiveCovers = J["emissive"].value("covers", false);
     if (!D.Emissive.Empty()) D.EmissiveGamma = J["emissive"].value("gamma", 0.0f), D.EmissiveTimesAlpha = J["emissive"].value("times_alpha", false);
     GetMap(J, "transmission", D.Transmission.Image);
-    if (J.contains("transmission") && J["transmission"].is_object()) GetFloats(J["transmission"], "color", D.Transmission.Color, 3);
-    GetMap(J, "alpha_map", D.AlphaMap.Image);
+    if (J.contains("transmission") && J["transmission"].is_object())
+    {
+        const auto& T = J["transmission"];
+        GetFloats(T, "color", D.Transmission.Color, 3);
+        D.Transmission.Power = T.value("power", 1.0f), D.Transmission.Srgb = T.value("srgb", false), D.Transmission.Whole = D.Transmission.Image.Empty(), D.Transmission.Hue = T.value("hue", false);
+    }
+    if (J.contains("glass") && J["glass"].is_object())
+    {
+        const auto& G = J["glass"];
+        D.Glass.On = true;
+        D.Glass.Opacity = G.value("opacity", -1.0f), D.Glass.HasBody = G.contains("body"), D.Glass.Thick = G.contains("absorb");
+        GetFloats(G, "body", D.Glass.Body, 3), GetFloats(G, "absorb", D.Glass.Absorb, 3);
+        D.Glass.Transmit = G.value("transmit", 1.0f);
+        GetMap(G, "thickness", D.Glass.Thickness);
+    }
+    if (!D.Emissive.Empty())
+    {
+        const auto& E = J["emissive"];
+        D.EmissiveScale = E.value("scale", -1.0f), D.EmissiveRelative = E.value("relative", false);
+        D.EmissiveFalloff = E.value("falloff", 0.0f), D.EmissiveFalloffInvert = E.value("falloff_invert", false);
+    }
+    GetOwnPlaced(J, "alpha_map", D.AlphaMap.Image);
     if (J.contains("alpha_map") && J["alpha_map"].is_object())
     {
         D.AlphaMap.Low = J["alpha_map"].value("low", 0.0f);
         D.AlphaMap.High = J["alpha_map"].value("high", 1.0f);
-        GetFloats(J["alpha_map"], "uv_scale", D.AlphaMap.UVScale, 2);
+        GetFloats(J["alpha_map"], "uv_scale", D.AlphaMap.UVScale, 2), GetFloats(J["alpha_map"], "uv_offset", D.AlphaMap.UVOffset, 2);
+        D.AlphaMap.UVRotation = D.AlphaMap.Image.UVRotation, D.AlphaMap.Image.UVRotation = 0.0f;
         float Curve[2] = { 0.0f, 1.0f };
         GetFloats(J["alpha_map"], "reveal", Curve, 2);
         D.AlphaMap.Fades = J["alpha_map"].contains("reveal"), D.AlphaMap.Soft = Curve[0], D.AlphaMap.Ramp = Curve[1];
+        D.AlphaMap.Sharp = J["alpha_map"].value("sharp", 0.0f);
+        GetMap(J["alpha_map"], "times", D.AlphaMap.Times);
     }
     GetFloats(J, "base_color", D.BaseColor, 3);
     D.OpacityValue = J.value("opacity_value", D.OpacityValue);
@@ -1096,7 +1533,9 @@ Description DescriptionFromJson(const nlohmann::json& J)
     D.MetalnessValue = J.value("metalness_value", D.MetalnessValue);
     if (J.contains("tint") && J["tint"].is_object()) TintFromJson(J["tint"], D.Tint);
     GetColorTint(J, D.Color);
+    D.LayersLinear = J.value("layers_linear", false);
     for (const auto& L : J.value("layers", nlohmann::json::array())) D.Layers.push_back(LayerFromJson(L));
+    if (J.contains("stack") && J["stack"].is_object()) D.Stack = StackFromJson(J["stack"]);
     return D;
 }
 

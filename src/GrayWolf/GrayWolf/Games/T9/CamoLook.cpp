@@ -2,6 +2,9 @@
 
 #include "Games/T9/CamoLook.h"
 #include "CoDAssetType.h"
+#include "ExportWriters.h"
+#include "LiveExport.h"
+#include "Games/Treyarch/TreyarchCamos.h"
 #include "Games/Treyarch/TreyarchMaterials.h"
 
 #include <algorithm>
@@ -42,7 +45,7 @@ namespace
 #include "CamoShaders.inc"
     };
 
-    constexpr uint32_t TintMask = 0x199A03D3, FlickerMap = 0x53A3FCE2, BaseMask = 0x77151208, WobbleMap = 0x9783E4CD;
+    constexpr uint32_t TintMask = 0x199A03D3, FlickerMap = 0x53A3FCE2, WobbleMap = 0x9783E4CD;
     constexpr uint32_t LightMap[3] = { 0xC089AC16, 0xC089AC15, 0xC089AC14 };
     constexpr uint32_t OwnMask = 1;   // a record's own mask, put among its camo material's images (no semantic of the game's)
     constexpr float LeastLit = 1.0f;
@@ -156,6 +159,7 @@ namespace
             float Plain = 0;
             Materials::Description D = Materials::AdapterFor("T9").Describe(M);
             D.Layers.clear(), D.Tint = {}, D.Color = {}, D.Emissive = {}, D.Transmission = {}, D.AlphaMap = {};
+            D.Object = {}, D.DetailNormal = {}, D.SpecularMetal = false, D.LitVertexColor = false;
             D.Alpha = Has("mask") ? Materials::AlphaMode::Blend : Materials::AlphaMode::Opaque, D.Additive = false;
             D.Albedo = Image(TreyarchMaterials::ColorMap, 0, Plain);
             if (D.Albedo.Empty())
@@ -268,6 +272,45 @@ bool DescribeLook(const Look& M, CamoMaterial& Out)
     return true;
 }
 
+namespace
+{
+    // The light M shows of the camo material From: a layer without a transparent pixel hides those before it (the
+    // diamonds': nothing of them moves but a pixel or so, through BC7's rounding); asked only where one of those moves,
+    // a zone decodes the image
+    void Uncovered(const Look& From, CamoMaterial& M, const std::function<bool(uint32_t Semantic)>& Opaque)
+    {
+        if (!M.Moves()) return;
+        for (size_t K = M.Glow.size(); K-- > 1;)
+        {
+            const Look::Image* Over = nullptr;
+            for (const uint32_t Semantic : LightMap)
+                if (const Look::Image* At = From.BySemantic(Semantic); At != nullptr && At->Path == M.Glow[K].Image.Path) Over = At;
+            if (Over == nullptr || M.Glow[K].Image.Empty() || !Opaque(Over->Semantic)) continue;
+            M.Glow.erase(M.Glow.begin(), M.Glow.begin() + (ptrdiff_t)K);
+            break;
+        }
+    }
+    // the sets without a mask cover their base whole
+    bool TakesMask(const std::string& Techset)
+    {
+        const Pass* P = PassOf(Techset);
+        return P == nullptr || P->Words.count("mask") != 0;
+    }
+}
+
+Treyarch::CamoPart::Look Listed(const Treyarch::CamoPart::Material& M)
+{
+    const Look From = LiveExport::SourceOf(Treyarch::ReaderMaterial(M, [](const std::string&) { return ExportWriters::ImageElsewhere; }));
+    CamoMaterial Out;
+    DescribeLook(From, Out);
+    Uncovered(From, Out, [&](uint32_t Semantic) {
+        return std::any_of(M.Images.begin(), M.Images.end(), [&](const auto& I) { return I.Semantic == Semantic && I.Opaque; });
+    });
+    return { Out.Moves(), !TakesMask(M.Techset) };
+}
+
+bool IsLightMap(uint32_t Semantic) { return std::find(std::begin(LightMap), std::end(LightMap), Semantic) != std::end(LightMap); }
+
 Wear::Wear(std::string Name, std::string Display, std::vector<std::vector<Channel>> Sets, std::function<XMaterial_t(uint64_t)> Material,
            std::function<bool(uint64_t, uint32_t)> Opaque)
     : Name(std::move(Name)), Display(std::move(Display)), Sets(std::move(Sets)), Material(std::move(Material)), Opaque(std::move(Opaque))
@@ -317,27 +360,14 @@ std::shared_ptr<Materials::CamoSet> Wear::Describe(const std::vector<Look>& Mode
         CamoMaterial M;
         M.Base = Base.Name, M.Material = Camo[I].Name;
         DescribeLook(Camo[I], M);
-        // a layer of light without a transparent pixel hides those before it (the diamonds': nothing of them moves
-        // but a pixel or so, through BC7's rounding); asked only where one of those moves, it decodes the image
-        if (M.Moves())
-            for (size_t K = M.Glow.size(); K-- > 1;)
-            {
-                const Look::Image* Over = nullptr;
-                for (const uint32_t Semantic : LightMap)
-                    if (const Look::Image* At = Camo[I].BySemantic(Semantic); At != nullptr && At->Path == M.Glow[K].Image.Path) Over = At;
-                if (Over == nullptr || M.Glow[K].Image.Empty() || !Opaque(C.MaterialAddress, Over->Semantic)) continue;
-                M.Glow.erase(M.Glow.begin(), M.Glow.begin() + (ptrdiff_t)K);
-                break;
-            }
-        // the sets without a mask cover their base whole
-        if (const Pass* P = PassOf(Camo[I].Techset); P == nullptr || P->Words.count("mask") != 0)
+        Uncovered(Camo[I], M, [&](uint32_t Semantic) { return Opaque(C.MaterialAddress, Semantic); });
+        if (TakesMask(Camo[I].Techset))
         {
-            // the record's mask, else the base material's own
-            const Look::Image* Mask = C.Mask.empty() ? Base.BySemantic(BaseMask) : C.Mask[0] == '$' ? nullptr : Camo[I].BySemantic(OwnMask);
-            const std::string File = !C.Mask.empty() ? C.Mask : Mask != nullptr ? FileOf(Mask->Path) : "$black";
+            const Look::Image* Mask = C.Mask.empty() ? Base.BySemantic(Treyarch::BaseMask) : C.Mask[0] == '$' ? nullptr : Camo[I].BySemantic(OwnMask);
+            const std::string File = Treyarch::MaskFile(C.Mask, Base, "T9");
             if (File.rfind("$black", 0) == 0) continue;   // covered nowhere
             if (File[0] != '$' && Mask != nullptr) M.Mask = { Mask->Path, 0, false };
-            else if (File.rfind("$white", 0) != 0) M.Unread.push_back("mask " + File);
+            else if (File.rfind("$white", 0) != 0 && File != Treyarch::WhiteMask) M.Unread.push_back("mask " + File);
         }
         for (int K = 0; K < 2; K++) M.Scale[K] = C.Scale[K] != 0.0f ? C.Scale[K] : 1.0f, M.Translation[K] = C.Translation[K];
         M.Rotation = C.Rotation, M.NormalBlend = C.NormalBlend, M.GlossBlend = C.GlossBlend, M.KeepsBaseNormal = true;

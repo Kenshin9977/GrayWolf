@@ -7,6 +7,6 @@
 // material, 1 / 5 / 2 / 6 the further layers.
 namespace
 {
-    const MWIIIMaterials::Adapter Adapter("mwii");
+    const MWIIIMaterials::Adapter Adapter("mwii", MWIIIMaterials::Stack<IwLayerRow::ModernWarfare2>, IwLayerRow::ModernWarfare2);
     const Materials::AdapterRegistration Registered("IW9", Adapter);
 }

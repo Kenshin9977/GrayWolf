@@ -23,6 +23,7 @@ namespace T6Water
     constexpr uint32_t Environment = T5Water::Environment;
     constexpr uint32_t Body = 0x424F4459;    // "BODY"
     constexpr uint32_t Cover = 0x434F5652;   // "COVR"
+    constexpr uint32_t BodyFacing = 0x46434E47;   // "FCNG": Body seen straight down (Body: at a grazing view)
     // The game's
     constexpr uint32_t PoolWaves = 0x1ACA8A8F;    // normalMap00
     constexpr uint32_t ShoreWaves = 0x1ACA7F0E;   // normalMapHi

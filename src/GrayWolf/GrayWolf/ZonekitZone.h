@@ -264,6 +264,15 @@ protected:
     // Whether the game draws a material as geometry (false: a shadow caster): ExportMap leaves the
     // placed models' surfaces of the others out
     virtual bool MaterialDrawn(const XMaterial_t& M) const { return true; }
+    // Each static model's reflection probe (a u8 at Field of its record), over what AddStaticModels added
+    void NameModelProbes(Maps::MapScene& Scene, int64_t Array, int64_t Stride, int64_t Field) const;
+    // Whether the map's placed models keep their vertices' colours: the game's shaders multiply the
+    // colour by them. Read whatever "exportvtxcolor" says (a model file's setting, off by default);
+    // false: white, as that setting leaves them
+    virtual bool MapModelColors() const { return false; }
+    // Whether the vertices' rgb of that placed model's material is a colour (false: something else, a
+    // tree's sway: written white, the alpha kept)
+    virtual bool VertexRgbTints(const Maps::Material& M) const { (void)M; return true; }
     // The heads each body wears, as the game's character data says (body -> its heads, the default
     // first; lower case, as the model kind names them): with the char_heads setting on, the model kind
     // also writes each body this zone exports joined with its head(s) this zone holds, as

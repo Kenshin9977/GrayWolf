@@ -5,6 +5,7 @@
 #include "CoDAssets.h"
 #include "CoDQTangent.h"
 #include "HalfFloats.h"
+#include "SettingsManager.h"
 #include "WraithModel.h"
 
 #include <algorithm>
@@ -445,6 +446,18 @@ Buffer FromPackage(uint64_t Key, int32_t Size)
     return Result;
 }
 
+namespace
+{
+    thread_local int MapsRead = 0;
+}
+MapColors::MapColors() { MapsRead++; }
+MapColors::~MapColors() { MapsRead--; }
+
+bool KeepsColors()
+{
+    return MapsRead > 0 || SettingsManager::GetSetting("exportvtxcolor", "true") == "true";
+}
+
 SubmeshStreams StreamsOf(const XModelSubmesh_t& Sub, bool Colors)
 {
     SubmeshStreams S;
@@ -542,11 +555,14 @@ void DecodeLod(const Bytes& B, const XModelLod_t& Lod, const LodFormat& F, bool 
     Model.PrepareSubmeshes((uint32_t)Lod.Submeshes.size());
     std::vector<WeightsData> Weights;
     std::vector<uint8_t> InZone;
-    for (const auto& Sub : Lod.Submeshes)
+    for (size_t I = 0; I < Lod.Submeshes.size(); I++)
     {
+        const auto& Sub = Lod.Submeshes[I];
         auto& Mesh = Model.AddSubmesh();
         Mesh.AddMaterial(Sub.MaterialIndex);
-        const SubmeshStreams S = StreamsOf(Sub, Colors);
+        // (one material a submesh, as GameReaders::ReadSurfaces pairs them)
+        const bool Drawn = Lod.DrawnColors && I < Lod.Materials.size() && Lod.Materials[I].Vertices != XMaterial_t::VertexUse::Unknown;
+        const SubmeshStreams S = StreamsOf(Sub, Colors || Drawn);
         if (!VerticesFit(B, S, F.Mesh)) continue;
         const WeightsData* W = nullptr;
         if (Model.BoneCount() > 1)
@@ -566,9 +582,18 @@ void DecodeLod(const Bytes& B, const XModelLod_t& Lod, const LodFormat& F, bool 
             const uint64_t Covered = Index + std::accumulate(std::begin(Sub.WeightCounts), std::end(Sub.WeightCounts), 0ull);
             if (DecodeSubmesh(B, S, F.Mesh, W, Mesh) && Covered > 0 && Covered < Sub.VertexCount)
                 WeightFromNearest(Mesh, (uint32_t)Covered);
-            continue;
         }
-        DecodeSubmesh(B, S, F.Mesh, W, Mesh);
+        else
+            DecodeSubmesh(B, S, F.Mesh, W, Mesh);
+        // the second UV set (half floats), when a layer of its material lies on it
+        const uint64_t More = Sub.VertexSecondUVsPtr;
+        if (Lod.DrawnColors && I < Lod.Materials.size() && Lod.Materials[I].ReadsSecondUVs && More != 0xFFFFFFFF && More + (uint64_t)Mesh.Verticies.size() * 4 <= B.Size)
+            for (size_t V = 0; V < Mesh.Verticies.size(); V++)
+            {
+                uint16_t Uv[2];
+                std::memcpy(Uv, B.Data + More + V * 4, 4);
+                Mesh.Verticies[V].AddUVLayer(HalfFloats::ToFloat(Uv[0]), HalfFloats::ToFloat(Uv[1]));
+            }
     }
 }
 }

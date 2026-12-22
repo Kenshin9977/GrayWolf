@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CamoDescription.h"
+#include "Games/Treyarch/TreyarchCamos.h"
 
 #include <functional>
 
@@ -22,6 +23,11 @@ namespace ColdWarCamos
     // What the camo material M (its images named as the files) looks like and how it moves, into Out: all but
     // its place on the base. False when no row describes its technique set (Out.Unread says so)
     bool DescribeLook(const Materials::Source& M, Materials::CamoMaterial& Out);
+    // what a list of camos says of the camo material M (Treyarch::ICamoZone::Look), as Wear describes it
+    Treyarch::CamoPart::Look Listed(const Treyarch::CamoPart::Material& M);
+
+    // whether this semantic is one of a camo's light maps
+    bool IsLightMap(uint32_t Semantic);
 
     class Wear final : public Materials::ICamo
     {

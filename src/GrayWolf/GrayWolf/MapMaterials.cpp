@@ -2,6 +2,8 @@
 
 #include "MapMaterials.h"
 
+#include <algorithm>
+
 namespace fs = std::filesystem;
 
 namespace Maps
@@ -29,7 +31,6 @@ std::pair<Materials::Source, Materials::Description> DescribeMaterial(const MapS
     Src.Name = M.Name;
     Src.Techset = M.Techset;
     Src.Constants = M.Constants;
-    Src.Paints = M.Paints;
     Src.SortKey = M.SortKey;
     Src.MultipliesTarget = M.MultipliesTarget;
     Src.AlphaTested = M.AlphaTested;
@@ -47,6 +48,40 @@ std::pair<Materials::Source, Materials::Description> DescribeMaterial(const MapS
         Src.Images.push_back(std::move(SI));
     }
     Materials::Description D = Adapter.Describe(Src);
+    for (size_t K = 0; K < M.Ground.size() && K < 8; K++)
+    {
+        const GroundLayer& G = M.Ground[K];
+        const auto Of = Scene.Materials.find(G.Material);
+        if (Of == Scene.Materials.end() || !Of->second.Ground.empty()) continue;
+        const Materials::Description Own = DescribeMaterial(Scene, Of->second, Adapter, Dir).second;
+        Materials::Layer L;
+        if (!Own.Layers.empty()) L = Own.Layers.front();
+        else L.Albedo = Own.Albedo, L.Roughness = Own.Roughness, std::copy_n(Own.RoughnessRange, 2, L.RoughnessRange), L.Normal = Own.Normal;
+        if (L.Albedo.Empty()) continue;
+        if (L.Roughness.Empty()) L.RoughnessValue = Own.RoughnessValue;
+        L.UVScale[0] = L.UVScale[1] = G.Scale, L.UVRotation = G.Turn, L.UVSet = 1;
+        L.Color = {};
+        std::copy_n(G.Tint, 3, L.Tint);
+        if (G.Whole)
+        {
+            L.Color.Whole = true;
+            std::copy_n(G.Tint, 3, L.Color.Color), std::fill_n(L.Tint, 3, 1.0f);
+        }
+        if (!D.Layers.empty()) L.Weight = (int)K;
+        L.Mask = {};
+        D.Layers.push_back(std::move(L));
+    }
+    if (M.Projected)
+    {
+        // over what it lies on, times the fade and the paint its box put in the vertices (a reveal map takes
+        // them itself)
+        D.Decal = true;
+        if (!D.Multiply && !D.Additive) D.Alpha = Materials::AlphaMode::Blend;   // (a cut-out is a guess of its name)
+        if (!D.AlphaMap.Fades) D.VertexAlpha = true;
+        // (a normal map in the colour's slot: a set that writes the normals and the gloss alone, a puddle's)
+        // (by the images' names: their files are not there yet when the decals are laid)
+        if (!M.ColorMap.empty() && std::count_if(M.Textures.begin(), M.Textures.end(), [&](const Texture& T) { return T.Image == M.ColorMap; }) > 1) D.NormalOnly = true;
+    }
     return { std::move(Src), std::move(D) };
 }
 }

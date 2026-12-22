@@ -145,6 +145,7 @@ def cast_mesh(node, name, mat):
     me.loops.foreach_set("vertex_index", idx)
     me.polygons.add(len(idx) // 3)
     me.polygons.foreach_set("loop_start", np.arange(0, len(idx), 3, dtype=np.int32))
+    first_uvs = None
     for layer in range(int(node.one("ul", 1))):
         u = node.props.get("u%d" % layer)
         if u is None:
@@ -152,17 +153,38 @@ def cast_mesh(node, name, mat):
         uvs = np.array(u, np.float32)[idx]
         uvs[:, 1] = 1.0 - uvs[:, 1]
         me.uv_layers.new(name="UVMap" if layer == 0 else "UVMap%d" % layer).uv.foreach_set("vector", uvs.ravel())
+        first_uvs = uvs if layer == 0 else first_uvs
     c = node.props.get("c0")
     needed = mat is not None and bool(mat.get("graywolf_vertex_color"))
+    d = (SIDECAR.get(re.sub(r"\.\d{3}$", "", mat.name)) or {}) if mat is not None else {}
+    for k in {Ly.get("uv_set", 0) for Ly in (d.get("stack") or {}).get("layers") or []}:   # a set the file leaves out: the first
+        if k and first_uvs is not None and "UVMap%d" % k not in me.uv_layers:
+            me.uv_layers.new(name="UVMap%d" % k).uv.foreach_set("vector", first_uvs.ravel())
+    # a material whose upper layers are weighed by colours the file leaves out ("exportvtxcolor" off; the set's folder says
+    # it reads them, "tmco/..."): its first layer alone, not the last one over all of it
+    first = c is None and "stack" in d and not d["stack"].get("covers") and "c" in str(d.get("techset", "")).split("/")[0]
     if c is None and needed:
-        c = np.full(len(me.vertices), 0xffffffff, np.uint32)
+        c = np.full(len(me.vertices), 0x00ffffff if first else 0xffffffff, np.uint32)
     if c is not None:
         c = np.asarray(c, np.uint32).view(np.uint8).reshape(-1, 4)
         if (c != 255).any() or needed:
             me.color_attributes.new("Col", "BYTE_COLOR", "POINT").data.foreach_set("color_srgb", (c.astype(np.float32) / 255.0).ravel())
+    stack = (d.get("stack") or {}).get("layers") or []
+    for k in {Ly.get("uv_set", 0) for Ly in stack} - {0}:   # a layer's own UV set the file does not hold: its first
+        if "UVMap" in me.uv_layers and "UVMap%d" % k not in me.uv_layers:
+            at = np.empty(len(me.loops) * 2, np.float32)
+            me.uv_layers["UVMap"].uv.foreach_get("vector", at)
+            me.uv_layers.new(name="UVMap%d" % k).uv.foreach_set("vector", at)
     for layer in ("LayerWeights", "LayerWeights1"):   # a model file holds no layer weights: full, where Blender would read 0
         if mat is not None and mat.node_tree is not None and mat.node_tree.get("graywolf_" + layer):
-            me.color_attributes.new(layer, "FLOAT_COLOR", "POINT").data.foreach_set("color", np.ones(len(me.vertices) * 4, np.float32))
+            w = np.full(len(me.vertices) * 4, 0.0 if first else 1.0, np.float32)
+            if c is None and layer == "LayerWeights":   # a layer laid whole over the others with nothing to show it by: those colours'
+                for Ly in stack[1:]:
+                    if "color" not in Ly and not any(q in Ly for q in ("opacity", "reveal", "mask")) and Ly.get("weight", "") in ("r", "g", "b", "a"):
+                        w["rgba".index(Ly["weight"])::4] = 0.0
+            if layer == "LayerWeights" and "stack" in d and c is not None:
+                w = c.astype(np.float32).ravel() / 255.0   # (its vertices' colours are those weights: Vanguard)
+            me.color_attributes.new(layer, "FLOAT_COLOR", "POINT").data.foreach_set("color", w)
     if mat is not None:
         me.materials.append(mat)
     me.validate(clean_customdata=False)

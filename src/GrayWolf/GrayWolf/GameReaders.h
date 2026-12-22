@@ -4,6 +4,7 @@
 // IW-engine layout names alike. Each game keeps its own structs; these templates read them by
 // field name, so a layout difference stays in DBGameAssets.h.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -48,6 +49,22 @@ namespace GameReaders
     // Whether a material's surface flags (u32) say it is never drawn (caulk, clips, shadow casters):
     // bit 0x80, Modern Warfare II to Modern Warfare 4. Some effects' materials hold all ones: no flags
     inline bool NoDrawFlags(uint32_t Surface) { return Surface != 0xffffffff && (Surface & 0x80) != 0; }
+    // A material's constants (the rows Games/IW/IwLayerStack.h reads: {u32 semantic, 16 bytes}, one after the other):
+    // SlotCount {u8 semantic, u8 row} at Slots, RowCount rows of 16 bytes at Rows (Modern Warfare III to Modern Warfare 4)
+    inline std::vector<std::vector<uint8_t>> ConstantRows(uint64_t Slots, uint32_t SlotCount, uint64_t Rows, uint32_t RowCount)
+    {
+        std::vector<uint8_t> Out;
+        for (uint32_t K = 0; K < SlotCount && Slots != 0 && Rows != 0; K++)
+        {
+            const uint16_t Slot = CoDAssets::GameInstance->Read<uint16_t>(Slots + (uint64_t)K * 2);
+            if ((uint32_t)(Slot >> 8) >= RowCount) continue;
+            const std::array<uint32_t, 4> Row = CoDAssets::GameInstance->Read<std::array<uint32_t, 4>>(Rows + (uint64_t)(Slot >> 8) * 16);
+            const uint32_t All[5] = { (uint32_t)(Slot & 0xff), Row[0], Row[1], Row[2], Row[3] };
+            Out.insert(Out.end(), (const uint8_t*)All, (const uint8_t*)All + sizeof(All));
+        }
+        if (Out.empty()) return {};
+        return { std::move(Out) };
+    }
 
     // The same from Treyarch's materials, Black Ops to Cold War: their gameFlags' bit 0 (Black Ops' exe leaves such a
     // surface out of every camera draw list). What draws it does not tell: BO3's wc/shadowcaster has a gbuffer technique
