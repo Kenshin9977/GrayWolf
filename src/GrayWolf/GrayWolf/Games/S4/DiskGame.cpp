@@ -31,6 +31,7 @@
 #include "XSUBCache.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -165,10 +166,12 @@ namespace
                     Read(C, T);
                     CamoLabels.reset();
                 });
-            // the models' records checked against the meshes before they are read (counters)
+            // the models' records checked against the meshes before they are read (counters); a
+            // campaign level's LODs may be its transient zones' xmodelsurfs: those zones loaded beside
             if (const auto* Models = ExporterOf(Kind::Model))
                 Exports(Kind::Model, [this, Read = *Models](const Context& C, Totals& T) {
                     CheckModels(C);
+                    LinkTransientLods([&](const std::string& Name) { return C.Wants(Kind::Model, Name); });
                     Read(C, T);
                 });
         }
@@ -287,8 +290,11 @@ namespace
             ImagesServed.reset(), RecordsServed.reset();
             if (On) RecordsServed.emplace(S4Readers::RecordsElsewhere, [this](const std::string& Name, IWMaterialBooks::Extra& Out) { return Books.Details(Name, Out); });
             if (On)
+            {
                 ImagesServed.emplace(S4Readers::ImagesElsewhere,
                                      [this](const std::string& Name, IWMaterialBooks::ImageList& Out) { return Books.Find(Name, Out); });
+                MeshZones.Serve();
+            }
         }
 
     private:
@@ -312,15 +318,29 @@ namespace
         // (model_check_*), what does not hold counted beside it
         void CheckModels(const Context& C);
 
+        // A campaign level's models whose LODs name an xmodelsurfs only (",name": sp_rus_summer's
+        // tm/s4_rus_statue_frog_01) get the xmodelsurfs its transient zones define (MeshZones), as the
+        // game's load-time fixup would; once per zone, before the models are read
+        void LinkTransientLods(const std::function<bool(const std::string& Model)>& Wanted);
+        bool TransientLodsLinked = false;
+        // The level's transient zones loaded beside once (MeshZones, served): its models' meshes and
+        // its world's vertices
+        void LoadLevelTransients();
+        bool TransientsTried = false;
+        // <level>_<part>_tr.ff, those of a level whose name goes on from this one's left out
+        // (sp_rus_summer_post's for sp_rus_summer): beside the .ff, else pulled from the storage
+        std::vector<std::string> LevelTransients() const;
+
     private:
-        // The largest level the install holds (its record index), -1 none; its bytes and size
-        int BestMip(int64_t Pos, uint32_t& Size, uint16_t& W, uint16_t& H) const
+        // The largest level below Below the install holds, or the game's CDN when cdn_images allows it
+        // (its record index), -1 none; its bytes and size
+        int BestMip(int64_t Pos, uint32_t& Size, uint16_t& W, uint16_t& H, int Below = INT_MAX) const
         {
             const auto& Img = Image();
             const int Count = At<uint8_t>(Img, Pos + ImageMipCount);
             const int64_t Mips = Off(PointerAt(Pos + ImageMips));
             if (Count == 0 || Mips < 0 || Mips + Count * MipSize > (int64_t)Img.size() || CoDAssets::GamePackageCache == nullptr) return -1;
-            for (int K = Count - 1; K >= 0; K--)
+            for (int K = std::min(Count, Below) - 1; K >= 0; K--)
             {
                 const int64_t R = Mips + K * MipSize;
                 const uint64_t Key = At<uint64_t>(Img, R);
@@ -360,12 +380,17 @@ namespace
             }
             else
             {
-                const int K = BestMip(Pos, Size, W, H);
-                if (K < 0) return nullptr;
-                const uint64_t Key = At<uint64_t>(Img, Off(PointerAt(Pos + ImageMips)) + K * MipSize);
-                uint32_t Got = 0;
-                Data = CoDAssets::GamePackageCache->ExtractPackageObject(Key, (int32_t)Size, Got);
-                if (Data == nullptr || Got < Size) return nullptr;
+                // (a level the CDN does not give: the next one down)
+                for (int Below = INT_MAX;;)
+                {
+                    const int K = BestMip(Pos, Size, W, H, Below);
+                    if (K < 0) return nullptr;
+                    const uint64_t Key = At<uint64_t>(Img, Off(PointerAt(Pos + ImageMips)) + K * MipSize);
+                    uint32_t Got = 0;
+                    Data = CoDAssets::GamePackageCache->ExtractPackageObject(Key, (int32_t)Size, Got);
+                    if (Data != nullptr && Got >= Size) break;
+                    Below = K;
+                }
             }
             return CoDRawImageTranslator::TranslateBC(Data, Size, W, H, Dxgi[Format], 1, false, D);
         }
@@ -693,6 +718,89 @@ namespace
         }
     }
 
+    void GameZone::LinkTransientLods(const std::function<bool(const std::string& Model)>& Wanted)
+    {
+        if (TransientLodsLinked) return;
+        TransientLodsLinked = true;
+        const auto& Img = Image();
+        const int64_t Size = (int64_t)Img.size();
+        LodList Lods;
+        for (const auto& I : Walk().Instances)
+        {
+            if (!OwnerIs(I, "xmodel") || I.Pos + (int64_t)sizeof(S4XModel) > Size) continue;
+            const std::string Name = AssetName(Kind::Model, I.Pos);
+            if (IsReference(Kind::Model, Name, I.Pos) || !Wanted(Name)) continue;
+            const auto M = At<S4XModel>(Img, I.Pos);
+            const int64_t Records = Off(M.ModelLodsPtr);
+            for (uint32_t L = 0; Records >= 0 && L < M.NumLods; L++)
+            {
+                const int64_t Lod = Records + L * (int64_t)sizeof(S4XModelLod);
+                if (Lod + (int64_t)sizeof(S4XModelLod) > Size) break;
+                const int64_t Mesh = Off(PointerAt(Lod + offsetof(S4XModelLod, MeshPtr)));
+                if (Mesh < 0 || Mesh + (int64_t)sizeof(S4XModelMesh) > Size || PointerAt(Mesh + offsetof(S4XModelMesh, SurfsPtr)) != 0) continue;
+                if (const std::string N = StringAt(PointerAt(Mesh)); N.size() > 1 && N[0] == ',') Lods.emplace_back(Lod, SurfsKey(N.substr(1)));
+            }
+        }
+        Counter("model_lods_elsewhere") += Lods.size();
+        if (Lods.empty()) return;
+        LoadLevelTransients();
+        if (MeshZones.Empty())
+        {
+            Counter("model_lods_no_transient_zone") += Lods.size();
+            return;
+        }
+        LodLayout L;
+        L.LodModelSurfs = offsetof(S4XModelLod, MeshPtr), L.LodSurfs = offsetof(S4XModelLod, SurfsPtr), L.ModelSurfsSurfs = offsetof(S4XModelMesh, SurfsPtr);
+        Counter("model_lods_beside") += LinkLods(L, MeshZones, Lods);
+    }
+
+    void GameZone::LoadLevelTransients()
+    {
+        if (TransientsTried) return;
+        TransientsTried = true;
+        std::string Error;
+        const auto* Loaded = ExportWriters::ZoneProfile(Profile(), Error);
+        const auto Paths = LevelTransients();
+        if (Loaded == nullptr || Paths.empty()) return;
+        std::map<std::string, size_t> Counts;
+        MeshZones.Load(Paths, *Loaded, Live().Origin() + Image().size(), Counts);
+        for (const auto& [K, N] : Counts) Counter("transient_" + K) += N;
+        MeshZones.Serve();
+    }
+
+    std::vector<std::string> GameZone::LevelTransients() const
+    {
+        const fs::path Me(FastFilePath()), Dir = Me.parent_path();
+        const std::string Level = ExportNaming::Lower(Me.stem().string()) + "_";
+        if (Level.ends_with("_tr_")) return {};
+        std::vector<std::string> Names;
+        std::error_code Ec;
+        for (const auto& E : fs::directory_iterator(Dir, Ec)) Names.push_back(ExportNaming::Lower(E.path().filename().string()));
+        if (Storage != nullptr)
+            for (const auto& N : TreyarchPackages::ListFastFiles(Storage.get())) Names.push_back(ExportNaming::Lower(N));
+        std::vector<std::string> Longer;
+        for (const auto& N : Names)
+            if (N.starts_with(Level) && N.ends_with(".ff") && !N.ends_with("_tr.ff")) Longer.push_back(N.substr(0, N.size() - 3) + "_");
+        std::set<std::string> Mine;
+        for (const auto& N : Names)
+            if (N.starts_with(Level) && N.ends_with("_tr.ff") &&
+                std::none_of(Longer.begin(), Longer.end(), [&](const std::string& O) { return N.starts_with(O); }))
+                Mine.insert(N);
+        std::vector<std::string> Paths;
+        for (const auto& N : Mine)
+        {
+            if (fs::is_regular_file(Dir / N, Ec))
+            {
+                Paths.push_back((Dir / N).string());
+                continue;
+            }
+            std::string Error;
+            if (Storage != nullptr)
+                for (auto& P : TreyarchPackages::ExtractFastFiles(Storage.get(), N, Dir.string(), Error, ".fp")) Paths.push_back(std::move(P));
+        }
+        return Paths;
+    }
+
     // ---- the level (the s4 tables' gfx_map 0x526a890, gfx_map_trzone 0x526dc20; C2M's Vanguard.cs as a
     // second opinion). GfxWorld (0x7a80): its base name 8; GfxWorldDraw inline at 0x88 (0x6c74310:
     // surface count u32 0x88, surface data count u32 0x8c, material count u32 0x90; the 32-byte
@@ -737,9 +845,10 @@ namespace
         Scene.Name = StringAt(PointerAt(World + WorldBaseName));
         if (Scene.Name.empty()) Scene.Name = Name();
 
-        // the transient zones here, by number
+        // the transient zones here, by number (Bytes: the zone holding their vertices and indices)
         struct Tr
         {
+            ByteView Bytes;
             int64_t Vertices = -1, Indices = -1;
             uint32_t VertexSize = 0, IndexCount = 0;
         };
@@ -748,7 +857,7 @@ namespace
         for (const auto& I : Walk().Instances)
             if (I.Parent < 0 && OwnerIs(I, "gfx_map_trzone"))
             {
-                const Tr Z{ Off(PointerAt(I.Pos + TrVertices)), Off(PointerAt(I.Pos + TrIndices)), At<uint32_t>(Img, I.Pos + TrVertexSize),
+                const Tr Z{ Img, Off(PointerAt(I.Pos + TrVertices)), Off(PointerAt(I.Pos + TrIndices)), At<uint32_t>(Img, I.Pos + TrVertexSize),
                             At<uint32_t>(Img, I.Pos + TrIndexCount) };
                 Zones[At<uint32_t>(Img, I.Pos + TrNumber)] = Z;
                 LightZones.push_back({ At<uint32_t>(Img, I.Pos + TrNumber), PointerAt(I.Pos + TrLightmap), PointerAt(I.Pos + TrBoxes) });
@@ -760,6 +869,36 @@ namespace
         const uint32_t MaterialCount = At<uint32_t>(Img, World + MaterialCountAt);
         const int64_t Surfaces = Off(PointerAt(World + SurfacesAt)), Data = Off(PointerAt(World + SurfaceDataAt));
         const int64_t MaterialList = Off(PointerAt(World + MaterialsAt));
+        // a campaign level's: in its _tr zones, loaded beside (their own pointers resolved to where
+        // each is placed); the models' LODs those zones define linked at the same time
+        bool Elsewhere = false;
+        for (uint32_t D = 0; Data >= 0 && D < DataCount && !Elsewhere; D++)
+        {
+            const auto Z = Zones.find(At<uint32_t>(Img, Data + (int64_t)D * DataSize + DataZone));
+            Elsewhere = Z == Zones.end() || Z->second.Vertices < 0 || Z->second.Indices < 0;
+        }
+        if (Elsewhere)
+        {
+            LoadLevelTransients();
+            for (const auto& Z : MeshZones.All())
+            {
+                const auto In = [&Z](uint64_t A) { return A >= Z->Base && A < Z->Base + Z->Bytes.size() ? (int64_t)(A - Z->Base) : (int64_t)-1; };
+                for (const auto& I : Z->R.Instances)
+                    if (I.Parent < 0 && I.Owner < Z->R.OwnerNames.size() && Z->R.OwnerNames[I.Owner] == "gfx_map_trzone")
+                    {
+                        const Tr T{ Z->Bytes, In(At<uint64_t>(Z->Bytes, I.Pos + TrVertices)), In(At<uint64_t>(Z->Bytes, I.Pos + TrIndices)),
+                                    At<uint32_t>(Z->Bytes, I.Pos + TrVertexSize), At<uint32_t>(Z->Bytes, I.Pos + TrIndexCount) };
+                        if (T.Vertices < 0 || T.Indices < 0) continue;
+                        auto& Here = Zones[At<uint32_t>(Z->Bytes, I.Pos + TrNumber)];
+                        if (Here.Vertices < 0 || Here.Indices < 0)
+                        {
+                            Here = T;
+                            Counter("map_transient_zones_beside")++;
+                        }
+                    }
+            }
+            LinkTransientLods([](const std::string&) { return true; });
+        }
         if (Dbg)
             std::fprintf(Dbg, "[map] %s surfaces %u at %llx data %u at %llx materials %u at %llx\n", Scene.Name.c_str(), SurfaceCount,
                          (long long)Surfaces, DataCount, (long long)Data, MaterialCount, (long long)MaterialList);
@@ -793,19 +932,19 @@ namespace
             if (P + 8 > (int64_t)T.VertexSize) return false;
             // three 21-bit unsigned fields, each x the scale plus the offset (a grid of 1/16 unit
             // from the data's corner, not a model's box about its centre)
-            const uint64_t Packed = At<uint64_t>(Img, T.Vertices + P);
+            const uint64_t Packed = At<uint64_t>(T.Bytes, T.Vertices + P);
             const float Scale = At<float>(Img, D + DataScale);
             for (int K = 0; K < 3; K++) V.Pos[K] = (float)((Packed >> (21 * K)) & 0x1fffff) * Scale + At<float>(Img, D + DataOffset + K * 4);
             if (const int64_t N = Stream(D, 2) + (int64_t)Local * 4; N + 4 <= (int64_t)T.VertexSize)
             {
-                const Vector3 Normal = MeshDecode::UnpackPackedQuat(At<uint32_t>(Img, T.Vertices + N));
+                const Vector3 Normal = MeshDecode::UnpackPackedQuat(At<uint32_t>(T.Bytes, T.Vertices + N));
                 V.Normal[0] = Normal.X, V.Normal[1] = Normal.Y, V.Normal[2] = Normal.Z;
             }
             const int64_t Layers = std::max<int64_t>(At<uint32_t>(Img, D + DataLayers), 1);
             if (const int64_t C = Stream(D, 4) + (int64_t)Local * (Layers > 4 ? 8 : 4); Stream(D, 4) != 0 && C + 4 <= (int64_t)T.VertexSize)
-                std::memcpy(V.Color, Img.data() + T.Vertices + C, 4);
+                std::memcpy(V.Color, T.Bytes.data() + T.Vertices + C, 4);
             if (const int64_t U = Stream(D, 5) + (int64_t)Local * 8 * Layers; U + 8 <= (int64_t)T.VertexSize)
-                for (int K = 0; K < 2; K++) V.Uv[K] = At<float>(Img, T.Vertices + U + K * 4);
+                for (int K = 0; K < 2; K++) V.Uv[K] = At<float>(T.Bytes, T.Vertices + U + K * 4);
             return true;
         };
         // a blended surface's other UV sets: DataLayers pairs a vertex in a row, the first its Uv
@@ -819,7 +958,7 @@ namespace
             const int64_t U = Stream(D, 5) + (int64_t)Local * 8 * Layers;
             const uint32_t N = std::min((uint32_t)(Layers - 1), Max);
             for (uint32_t L = 0; L < N; L++)
-                if (U + (L + 2) * 8 <= (int64_t)Z->second.VertexSize) std::memcpy(Out + L * 2, Img.data() + Z->second.Vertices + U + (L + 1) * 8, 8);
+                if (U + (L + 2) * 8 <= (int64_t)Z->second.VertexSize) std::memcpy(Out + L * 2, Z->second.Bytes.data() + Z->second.Vertices + U + (L + 1) * 8, 8);
             return N;
         };
         // the zones' lightmap pages, and a vertex's uv in its zone's
@@ -848,7 +987,7 @@ namespace
             const auto Z = Zones.find(At<uint32_t>(Img, D + DataZone));
             if (Z == Zones.end() || Z->second.Vertices < 0) return;
             if (const int64_t C = Stream(D, 4) + (int64_t)Local * 8 + 4; C + 4 <= (int64_t)Z->second.VertexSize)
-                std::memcpy(Out, Img.data() + Z->second.Vertices + C, 4);
+                std::memcpy(Out, Z->second.Bytes.data() + Z->second.Vertices + C, 4);
         };
         // A material's slots whose pointer lands on no image the walk read are left out, and a
         // material whose own name is no text is named by its address (both counted: none on
@@ -928,7 +1067,7 @@ namespace
                 bool Inside = true;
                 for (int K = 0; K < 3; K++)
                 {
-                    const uint16_t Local = At<uint16_t>(Img, Z->second.Indices + (I + K) * 2);
+                    const uint16_t Local = At<uint16_t>(Z->second.Bytes, Z->second.Indices + (I + K) * 2);
                     Inside = Inside && Local < Vertices;
                     Key[K] = First + Local;
                 }

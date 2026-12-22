@@ -136,6 +136,11 @@ std::string CdnObjects::BaseOf(const std::filesystem::path& Folder)
             // (the Xbox app's exes cannot be read: the title its name gives)
             Title = File.substr(0, File.size() - std::strlen("-cod.exe"));
         }
+    // an exe named after its title alone (Vanguard.exe: "pc/s4_1"): any exe beside the packages
+    Ec.clear();
+    for (std::filesystem::directory_iterator It(Folder, Ec), End; !Ec && It != End; It.increment(Ec))
+        if (ExportNaming::Lower(It->path().extension().string()) == ".exe")
+            if (std::string Url = BaseInExe(It->path()); !Url.empty()) return Url;
     // Modern Warfare II (cod22, its campaign sp22), MWIII and Black Ops 6's campaign: iw9_2
     const bool Two = Title == "cod22" || Title == "sp22" || Title == "cod23" || Title == "sp24";
     return std::string("http://cod-assets.cdn.callofduty.com/pc/") + (Two ? "iw9_2" : "iw9_3");

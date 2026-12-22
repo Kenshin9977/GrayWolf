@@ -37,6 +37,7 @@ private:
     std::once_flag RemoteIndexed;
     std::vector<RemoteObject> Remote; // sorted by key
     std::vector<std::string> RemoteBases; // the *_cdn.xpak folders
+    std::string InstallFolder;            // LoadPackageCache's: a Battle.net storage's indexes' folder
     std::vector<std::string> RemoteUrls;  // their CDN's URL, found at the first download
     std::mutex RemoteBaseLock;
     std::string RemoteBase(uint8_t Index);
