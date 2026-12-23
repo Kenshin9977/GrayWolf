@@ -67,7 +67,7 @@ namespace Treyarch
         // (the material kind, through the install index)
         std::function<void(const std::string& Material)> NeedMaterial;
 
-        // With the image kind in the run (C): the materials read by Read, one another zone defines
+        // When the run's exports come with their images (Context::WithImages): the materials read by Read, one another zone defines
         // needed from there (the material kind) unless NeedOthers is false
         void ReadMaterials(const DiskGame::Context& C, decltype(Material) Read, bool NeedOthers = true);
         // The asset at an address by name: AssetName's, else the text its first field (a

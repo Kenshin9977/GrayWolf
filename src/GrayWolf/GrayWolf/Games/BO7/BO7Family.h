@@ -187,7 +187,7 @@ namespace BO7Family
         // a zone's camos and films counted by its own asset list (IwHeadList)
         bool HeadCounts(const std::string& Path, std::map<DiskGame::Kind, size_t>& Out) const override
         {
-            return IwHeadList::Counts(S.Profile, Path, IwHeadList::SideTypes(), Out);
+            return IwHeadList::Counts(S.Profile, Path, IwHeadList::SideTypes("particlesystem"), Out);
         }
         // the zones holding camos (Black Ops 7: cod25\global_shared_mp 2 412 of 2 422, ww_global_shared_mp,
         // code_post_gfx), which an index of before them reads again (Modern Warfare 4 alike, and its global_stream_mp 30,
@@ -195,6 +195,7 @@ namespace BO7Family
         bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
         {
             if (K == DiskGame::Kind::Video) return IwctxReaders::MayHoldMovies(Zone);
+            if (K == DiskGame::Kind::Fx) return IwctxReaders::MayHoldEffects(Zone);
             if (K != DiskGame::Kind::Camo) return true;
             const std::string S = ExportNaming::Lower(std::filesystem::path(Zone).stem().string());
             return S == "global" || S == "code_post_gfx" || S.ends_with("global_shared_mp") || S.rfind("global_stream", 0) == 0;

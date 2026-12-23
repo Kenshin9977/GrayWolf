@@ -453,6 +453,11 @@ bool IwctxReaders::MayHoldMovies(const std::string& Zone)
     return Languages::OfZone(Zone).empty();
 }
 
+bool IwctxReaders::MayHoldEffects(const std::string& Zone)
+{
+    return !ExportNaming::Lower(std::filesystem::path(Zone).stem().string()).ends_with("_tr");
+}
+
 DiskGame::CipherSource IwctxReaders::ScriptStringCipher(const char* Profile, const char* Exe)
 {
     DiskGame::CipherSource S;

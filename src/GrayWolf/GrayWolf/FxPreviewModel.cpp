@@ -1117,6 +1117,11 @@ const Material* TextureIndex::FindMaterial(const std::string& Name) const
 std::string TextureIndex::FindModel(const std::string& ModelName) const
 {
     std::string N = Lower(ModelName);
+    if (!N.empty() && N[0] == ',') N.erase(0, 1);   // another zone's
+    // a name's folder is part of its file's name (WWII's me/rubble_1: me_rubble_1), or left out of it
+    std::string Flat = N;
+    std::replace_if(Flat.begin(), Flat.end(), [](char C) { return C == '/' || C == '\\'; }, '_');
+    if (const auto Named = ModelFiles.find(Flat); Named != ModelFiles.end()) return Named->second;
     if (const size_t Slash = N.find_last_of("/\\"); Slash != std::string::npos) N = N.substr(Slash + 1);
     const auto It = ModelFiles.find(N);
     return It == ModelFiles.end() ? std::string() : It->second;

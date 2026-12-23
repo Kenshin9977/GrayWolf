@@ -388,7 +388,7 @@ void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGa
     // the index as it is kept; its side file, when stale, caught up behind (StartCatchUp)
     auto Ix = DiskGame::ZoneIndex::Kept(Game, Options, Install);
     if (Ix) DiskGame::CamoIndex::Of(Game, Options, Install, Ix.get());   // (what the previews' lists of camos read of it)
-    if (Ix && (!Ix->SideKept() || !Game.CamosKept(Options))) StartCatchUp(Game, Options, Install);
+    if (Ix && (!Ix->SideKept() || !Game.CamosKept(Options) || !Ix->EffectsKept())) StartCatchUp(Game, Options, Install);
     std::vector<std::string> Listed;
     {
         std::lock_guard<std::mutex> Lk(Mutex);
@@ -420,7 +420,8 @@ void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGa
         for (size_t Z = 0; Z < Listed.size(); Z++)
         {
             if (InIndex[Z] == NotIndexed) continue;
-            for (const auto& A : Ix->Defined(InIndex[Z])) Counts[Z][A.K]++;
+            for (const auto& A : Ix->Defined(InIndex[Z]))
+                if (!DiskGame::IsEffectField(A.K, A.Name)) Counts[Z][A.K]++;
             Footprints[Z] = Ix->Footprint(InIndex[Z]);
         }
     // the size samples measured last time for this install, if any
@@ -466,18 +467,28 @@ void LoadGamePanel::StartCatchUp(const DiskGame::IDiskGame& Game, const DiskGame
     CatchUpCancel.store(false);
     DiskGame::ExportOptions O = Options;
     O.IndexInBackground = true;
-    CatchUp = std::thread([this, &Game, O, Install] {
+    CatchUp = std::thread([this, &Game, O, Install]() mutable {
         SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
         WraithX::InitializeAPI();
         const auto Start = std::chrono::steady_clock::now();
-        AppLog::Log().info("load game: the {} install index's camos, films and weapon parts caught up in the background", Game.Id());
+        AppLog::Log().info("load game: the {} install index caught up in the background", Game.Id());
+        const char* What = "camos, films and weapon parts";
         const auto Step = [&](size_t Done, size_t Count) {
             std::lock_guard<std::mutex> Lk(Mutex);
-            CatchUpStep = "zone " + std::to_string(std::min(Done + 1, Count)) + "/" + std::to_string(Count);
+            CatchUpStep = std::string(What) + ", zone " + std::to_string(std::min(Done + 1, Count)) + "/" + std::to_string(Count);
         };
-        const auto Ix = DiskGame::ZoneIndex::Kept(Game, O, Install, true, Step, &CatchUpCancel);
+        auto Ix = DiskGame::ZoneIndex::Kept(Game, O, Install, true, Step, &CatchUpCancel);
         Game.KeepCamos(O, Step, &CatchUpCancel);
-        const bool Made = Ix && Ix->SideKept();
+        bool Made = Ix && Ix->SideKept();
+        // then the effects, a longer read (most zones hold some): what is made already is listed meanwhile
+        if (Made && !Ix->EffectsKept() && !CatchUpCancel.load())
+        {
+            CaughtUp.store(true);
+            What = "effects";
+            O.EffectsIndexed = true;
+            Ix = DiskGame::ZoneIndex::Kept(Game, O, Install, true, Step, &CatchUpCancel);
+            Made = Ix && Ix->EffectsKept();
+        }
         AppLog::Log().info("load game: the {} install index caught up: {} in {}", Game.Id(), Made ? "done" : "not made",
                            Clock(std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count()));
         {
@@ -1050,8 +1061,9 @@ void LoadGamePanel::DrawOptions()
     Shown += KindsFound + DumpsFound;
     if (KindsFound + DumpsFound > 0)
     {
-        ImGui::TextUnformatted("Kinds exported by zone");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Used when exporting by zone / map; by asset exports what you picked");
+        ImGui::TextUnformatted("Kinds exported by zone / map");
+        ImGui::SameLine();
+        ImGui::TextDisabled(ExportByAsset ? "(not used by asset: your picks are exported)" : "(not used by asset)");
     }
     const auto KindBoxes = [&](bool Research, int Columns) {
         if (!ImGui::BeginTable(Research ? "##diskdumpkinds" : "##diskkinds", Columns, ImGuiTableFlags_SizingStretchSame)) return;

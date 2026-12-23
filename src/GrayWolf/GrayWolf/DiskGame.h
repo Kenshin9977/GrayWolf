@@ -47,6 +47,9 @@ namespace DiskGame
         bool ByDefault = true; // part of a run that names no kind
         bool Research = false; // a data dump for naming or reading the game, not an asset: the GUI folds it away
     };
+    // A vector field an effect of another zone names, listed with the effects (vectorfields/<name>) for an
+    // export to find it: never an effect to pick
+    inline bool IsEffectField(Kind K, const std::string& Name) { return K == Kind::Fx && Name.starts_with("vectorfields/"); }
     inline constexpr KindInfo Kinds[] = {
         { Kind::Model, "model", "models", "Models" },
         { Kind::Anim, "anim", "anims", "Anims" },
@@ -62,8 +65,9 @@ namespace DiskGame
         // assets as Black Ops 3 Mod Tools GDT entries: BO3 own, a later title ported (Gdt.h); by name only
         { Kind::Gdt, "gdt", "gdt", "BO3 GDT entries", false },
         // effects as data: each effect's elements, their timings and what they draw, as JSON
-        // (Games/Treyarch/TreyarchEffects.h); asked for by name only
-        { Kind::Fx, "fx", "fx", "Effects (JSON)", false, true },
+        // (Games/Treyarch/TreyarchEffects.h); asked for by name only. A side kind of the install index, on a
+        // shelf of its own (ZoneIndex). A picked one brings what it draws and runs (Context::Brings)
+        { Kind::Fx, "fx", "fx", "Effects (JSON)", false },
         // which images each material names, one CSV per zone (ZonekitZone::ExportsMaterialLinks):
         // for naming work on hashed images; asked for by name only
         { Kind::MaterialLinks, "matlinks", "matlinks", "Material image links (CSV)", false, true },
@@ -226,6 +230,9 @@ namespace DiskGame
         // the install index's side file caught up behind the GUI (ZoneIndex::Kept's upgrade): its
         // workers at background priority (CPU and disk), the machine and the GUI first
         bool IndexInBackground = false;
+        // the run needs the list of the install's effects (ZoneIndex's effects shelf): an index kept before
+        // it gets it first, most zones read again once. Else it is read when there, never waited for
+        bool EffectsIndexed = false;
         // set by a run whose kinds read each zone alone (material links): a game may then leave out
         // the zones it loads beside a map
         bool ZoneAlone = false;
@@ -532,6 +539,12 @@ namespace DiskGame
         // An asset this zone cannot give whole (a name-only reference, a texture whose pixels are
         // elsewhere): the run exports it from the zone that defines it.
         void Needs(Kind K, const std::string& Name) const { if (OnNeeds) OnNeeds({ K, Name }); }
+        // An asset an exported one goes with (what an effect draws and runs: its materials, models, effects),
+        // in this zone or another: the run exports it with it, from this zone when it defines it, else as
+        // a dependency.
+        void Brings(Kind K, const std::string& Name) const { if (OnBrings) OnBrings({ K, Name }); }
+        // Whether what is exported comes with its images: the run exports images, or picked assets, whole
+        bool WithImages() const { return Kinds.count(Kind::Image) != 0 || Only != nullptr; }
         // Work that needs what the run writes later (a map's textures pulled from another
         // zone): run once the dependencies are written, in the order given. What: what it does,
         // for the progress and the log ("the map's textures as PNG").
@@ -541,7 +554,7 @@ namespace DiskGame
             else Work();
         }
         // Export's own: what Wants accepted and what Needs asked, zone by zone; the After work.
-        std::function<void(const AssetId&)> OnWanted, OnNeeds;
+        std::function<void(const AssetId&)> OnWanted, OnNeeds, OnBrings;
         std::function<void(std::function<void()>, const std::string& What)> OnAfter;
         // The materials a zone names only (a model's name-only material headers), as the zones the
         // install index says define them read them (IDiskZone::MaterialImages), into Out by name:
@@ -1111,6 +1124,7 @@ namespace DiskGame
         std::shared_ptr<const Selection> Previous;
     };
 
+    struct SideShelf;   // a file kept beside the install index (DiskGame.Index.cpp)
     class ZoneIndex
     {
     public:
@@ -1199,6 +1213,9 @@ namespace DiskGame
         // whether what is kept beside it (the camos, films, listed models, labels) was read, made for
         // this file and the side kinds' versions; false: Kept's upgrade has to catch up
         bool SideKept() const { return SideRead; }
+        // the same of its effects, kept in a file of their own (<File>.side.fx): they are in nearly every
+        // zone, so an index of before them reads most of them again; true for a game without effects
+        bool EffectsKept() const { return EffectsRead; }
 
     private:
         // Wolff's index (wolff/InstallIndex.h), its types the kinds' names in Kinds' order (a type's
@@ -1208,6 +1225,7 @@ namespace DiskGame
         // what the file at File says, read in place, else the text index of before; the zones' lists
         // are read when asked
         void Took();
+        bool TookShelf(const SideShelf& S);   // one of the files beside it; false: not made for it
         wolff::InstallIndex Ix{ Types() };
         mutable std::vector<std::vector<AssetId>> Assets;   // each zone's, read from Ix when asked
         mutable std::vector<std::vector<Weight>> AssetWeights;   // beside Assets, read with them
@@ -1218,7 +1236,7 @@ namespace DiskGame
         std::vector<std::vector<Weight>> SideWeights;   // beside SideAssets (a film's size and place)
         std::map<std::pair<Kind, std::string>, std::vector<size_t>> SideWhere;
         std::map<std::pair<Kind, std::string>, std::map<std::string, std::string>> Labels;
-        bool SideRead = false;
+        bool SideRead = false, EffectsRead = false;
         std::shared_ptr<std::mutex> Lock = std::make_shared<std::mutex>();   // Defined's reads of Ix
         const IDiskGame* Owner = nullptr;   // its IndexAliases, for DefinedIn
         mutable std::shared_ptr<std::once_flag> CdnOnce = std::make_shared<std::once_flag>();

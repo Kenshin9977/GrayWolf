@@ -72,10 +72,8 @@ namespace IwHeadList
         return true;
     }
 
-    const std::vector<std::pair<DiskGame::Kind, const char*>>& SideTypes()
+    std::vector<std::pair<DiskGame::Kind, const char*>> SideTypes(const char* Effect)
     {
-        static const std::vector<std::pair<DiskGame::Kind, const char*>> Types = {
-            { DiskGame::Kind::Camo, "camo" }, { DiskGame::Kind::Video, "movie" }, { DiskGame::Kind::Model, "xmodel" } };
-        return Types;
+        return { { DiskGame::Kind::Camo, "camo" }, { DiskGame::Kind::Video, "movie" }, { DiskGame::Kind::Model, "xmodel" }, { DiskGame::Kind::Fx, Effect } };
     }
 }

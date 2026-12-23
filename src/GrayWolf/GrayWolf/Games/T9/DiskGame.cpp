@@ -208,21 +208,32 @@ namespace
             // the sound_assets, Opus from the .xsub packages (the live ReadXSound)
             Exports(Kind::Sound, [this](const Context& C, Totals& T) { ExportSounds(C, T); });
             // fx (0x90, elements 0x340) as far as the tables say: types, visuals, effects started
-            Exports(Kind::Fx, [this](const Context& C, Totals& T) {
+            ExportsFx("fx", [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
-                Z.AssetName = [this](int64_t P) { return NamedAsset("asset", P); };
+                // an effect started is named as its own file is (fx_<hash> when no index names it), so
+                // the reference finds it
+                std::unordered_set<int64_t> Effects;
+                for (const auto& I : Walk().Instances)
+                    if (OwnerIs(I, "fx")) Effects.insert(I.Pos);
+                Z.AssetName = [this, &Effects](int64_t P) { return Effects.count(P) ? AssetName(Kind::Fx, P) : NamedAsset("asset", P); };
                 // an element's sounds: 60-bit name hashes (Prefix_<hex> when no index names them)
                 Z.Hashed = [this](uint64_t H, const char* Prefix) {
                     std::string N = HashName(H & HashMask);
                     if (N.empty()) N = std::format("{}_{:x}", Prefix, H & HashMask);
                     return N;
                 };
-                // with the images: each material's, for the preview to find among them
-                Z.ReadMaterials(C, Treyarch::MaterialReader([](uint64_t A) { return GameBlackOpsCW::ReadXMaterial(A); }, [this](uint64_t A) { return Off(A); }),
-                                false);
+                // with the images: each material's names them, and they are written
+                std::set<std::string> Images;
+                auto Read = Treyarch::MaterialReader([](uint64_t A) { return GameBlackOpsCW::ReadXMaterial(A); }, [this](uint64_t A) { return Off(A); });
+                Z.ReadMaterials(C, [&Images, Read](uint64_t A, Treyarch::EffectZone::MaterialInfo& M) {
+                    if (!Read(A, M)) return false;
+                    for (const auto& I : M.Images) Images.insert(I.Name);
+                    return true;
+                }, false);
                 ExportEffects(C, T, "fx", [&](int64_t Pos, const std::string& N, std::string& J) {
                     return Treyarch::ReadEffect(Z, Treyarch::EffectLayout::ColdWar, Pos, N, J);
                 });
+                ExportMaterialImages(std::move(Images), C, T);
             });
             // rawfile and luafile (0x18) {hash, u32 len 8, buffer 0x10 (len + 1 read)}, as they are
             // (rawfilepreproc and rawtextfile, the same shape, are encrypted: not written)
@@ -458,6 +469,9 @@ namespace
             if (K == Kind::Rawfile) return Name.empty() || (At<uint32_t>(Image(), Pos + 8) != 0 && Off(PointerAt(Pos + 0x10)) < 0);
             if (K == Kind::Data)
                 return Name.empty() || ((uint64_t)At<uint32_t>(Image(), Pos + 8) * At<uint32_t>(Image(), Pos + 0xc) != 0 && Off(PointerAt(Pos + 0x18)) < 0);
+            // an effect without elements here: only its name, another zone's (Treyarch::ReadEffect's header)
+            if (K == Kind::Fx)
+                return Name.empty() || At<uint16_t>(Image(), Pos + 0x1c) + At<uint16_t>(Image(), Pos + 0x1e) + At<uint16_t>(Image(), Pos + 0x20) == 0;
             return Name.empty();
         }
 

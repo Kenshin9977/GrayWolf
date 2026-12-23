@@ -13,6 +13,7 @@
 #include "IwInstall.h"
 
 #include "CoDAssets.h"
+#include "EffectFiles.h"
 #include "CoDAssetType.h"
 #include "CoDIWIDecoder.h"
 #include "ExportNaming.h"
@@ -1595,9 +1596,14 @@ namespace
                 else if (ExportWriters::WriteBytes(Dir / (A.Name + ".json"), reinterpret_cast<const uint8_t*>(Json.data()), Json.size()))
                     Kt.Written++;
                 else T.Fail(ZoneName, Kind::Fx, A.Name, "write failed");
+                // an effect picked: its models and the effects it starts (its images below)
+                if (C.Only && C.OnBrings && !Json.empty())
+                    DiskGame::EffectRefs(nlohmann::json::parse(Json, nullptr, false), [&](Kind K, const std::string& Of) {
+                        if (K != Kind::Material) C.Brings(K, Of);
+                    });
             }
             C.Advance(List.size(), List.size());
-            if (!C.Kinds.count(Kind::Image)) return;
+            if (!C.WithImages()) return;
             std::vector<ImageJob> Jobs;
             for (const auto& [Path, Name] : Textures) Jobs.push_back({ Path, Name });
             DiskGame::KindTotals Own;

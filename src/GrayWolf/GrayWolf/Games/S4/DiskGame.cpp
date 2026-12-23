@@ -15,6 +15,7 @@
 #include "Games/IW/IwSky.h"
 #include "Games/IW/IWZone.h"
 #include "Games/IW/IwVision.h"
+#include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwCamoRecord.h"
 #include "Games/IW/IwCamoTable.h"
 #include "Games/IW/IwSplines.h"
@@ -142,7 +143,7 @@ namespace
             // vfx (ParticleSystemDef) as the vfx core's JSON (Games/IW/Vfx.h, S4::VfxLayout); a
             // material's images, atlas and techset from the techsets_ zones' books when the zone
             // names it only
-            Exports(Kind::Fx, [this](const Context& C, Totals& T) {
+            ExportsFx("vfx", [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
                 Z.ReadMaterials(C, Treyarch::MaterialReader([](uint64_t A) { return S4Readers::ReadXMaterial(A); },
                                                             [this](uint64_t A) { return Off(A); }),
@@ -153,7 +154,7 @@ namespace
                     IWMaterialBooks::AddEffectDetails(J, Books);
                     return true;
                 });
-                if (C.Kinds.count(Kind::Image) && !N.Images.empty()) ExportTextures(N.Images, C, T);
+                if (C.WithImages() && !N.Images.empty()) ExportTextures(N.Images, C, T);
                 for (const auto& [K, V] : N.Named()) Counter(K) += V;
             });
             ExportsCamos(Camos());
@@ -1017,6 +1018,7 @@ namespace
         // index of before them reads again
         bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
         {
+            if (K == DiskGame::Kind::Fx) return IwctxReaders::MayHoldEffects(Zone);
             return K != DiskGame::Kind::Camo || ExportNaming::Lower(std::filesystem::path(Zone).stem().string()).ends_with("global_mp");
         }
 

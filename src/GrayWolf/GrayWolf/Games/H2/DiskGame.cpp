@@ -17,6 +17,7 @@
 #include "Games/IW/IWMaterialBooks.h"
 #include "Games/IW/IWSoundAliases.h"
 #include "Games/IW/IwEffects.h"
+#include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwWeaponDefs.h"
 #include "Games/IW/IwZoneAnimOwners.h"
 #include "Games/Treyarch/TreyarchPackages.h"
@@ -255,6 +256,7 @@ namespace
         // is walked; its weights and its sounds' dry run hold the session lock
         bool IndexInParallel() const override { return true; }
         bool IndexWeighsSounds() const override { return true; }
+        bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override { return K != DiskGame::Kind::Fx || IwctxReaders::MayHoldEffects(Zone); }
         // its fast files and packages are LZ4: no Oodle, none looked for in its install
         bool OodleFromInstall() const override { return false; }
 

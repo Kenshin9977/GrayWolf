@@ -1296,7 +1296,7 @@ bool EffectZone::AddMaterial(nlohmann::ordered_json& V, const std::string& Name,
 
 void EffectZone::ReadMaterials(const DiskGame::Context& C, decltype(Material) Read, bool NeedOthers)
 {
-    if (!C.Kinds.count(DiskGame::Kind::Image)) return;
+    if (!C.WithImages()) return;
     Material = std::move(Read);
     if (NeedOthers) NeedMaterial = [&C](const std::string& N) { C.Needs(DiskGame::Kind::Material, N); };
 }
@@ -1543,7 +1543,7 @@ void ZonekitZone::ExportsEffects(std::function<XMaterial_t(uint64_t Address)> Re
     // the install index lists the zone's materials (an effect's, pulled from where they are)
     ExportsMaterials("material", Treyarch::MaterialKind(Materials()));
     // with the images: each material's, for the preview to find among them
-    Exports(Kind::Fx, [this, L, Materials](const Context& C, Totals& T) {
+    ExportsFx("fx", [this, L, Materials](const Context& C, Totals& T) {
         auto Z = EffectView();
         Z.ReadMaterials(C, Materials());
         ExportEffects(C, T, "fx", [&](int64_t Pos, const std::string& N, std::string& J) { return Treyarch::ReadEffect(Z, L, Pos, N, J); });

@@ -11,6 +11,7 @@
 #include "CoDAssets.h"
 #include "SettingsManager.h"
 #include "Sound.h"
+#include "EffectFiles.h"
 #include "ExportNaming.h"
 #include "FastFile.h"
 #include "PackedZones.h"
@@ -1995,6 +1996,7 @@ void ZonekitZone::ExportGdt(const DiskGame::Context& C, DiskGame::Totals& T)
 void ZonekitZone::ExportEffects(const DiskGame::Context& C, DiskGame::Totals& T, const char* Type, const EffectReader& Read)
 {
     using DiskGame::Kind;
+    const bool Materials = C.OnBrings && C.WithImages() && ListsMaterials(), Rest = C.OnBrings && C.Only != nullptr;
     auto& Kt = T.Kinds[Kind::Fx];
     std::vector<int64_t> Found;
     for (const auto& I : R.Instances)
@@ -2018,19 +2020,14 @@ void ZonekitZone::ExportEffects(const DiskGame::Context& C, DiskGame::Totals& T,
             T.Fail(ZoneName, Kind::Fx, Name, "elements not read");
             continue;
         }
-        // fx/explosions/fx_exp_grenade: its folders kept, each part a safe file name
-        fs::path File = Dir;
-        std::string Part;
-        for (char Ch : Name + "/")
-            if (Ch == '/' || Ch == '\\')
-            {
-                if (!Part.empty() && Part != "." && Part != "..") File /= ExportNaming::SafeFileName(Part);
-                Part.clear();
-            }
-            else Part += Ch;
-        File += ".json";
+        const fs::path File = Dir / DiskGame::EffectFile(Name);
         if (ExportWriters::WriteBytes(File, reinterpret_cast<const uint8_t*>(Json.data()), Json.size())) Kt.Written++;
         else T.Fail(ZoneName, Kind::Fx, Name, "write failed");
+        if (Materials || Rest)
+            DiskGame::EffectRefs(nlohmann::json::parse(Json, nullptr, false), [&](Kind K, const std::string& N) {
+                if (K == Kind::Fx && EffectFieldType == nullptr && N.starts_with("vectorfields/")) return;
+                if (K == Kind::Material ? Materials : Rest) C.Brings(K, N);
+            });
     }
     C.Advance(Found.size(), Found.size());
 }
@@ -2118,6 +2115,18 @@ void ZonekitZone::DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& 
             if (!Name.empty() && !IsReference(Kind::Camo, Name, I.Pos) && Camos.insert(ExportNaming::Lower(Name)).second)
                 Out.push_back({ { Kind::Camo, std::move(Name) }, I.Pos });
         }
+    // the effects its fx kind writes (each name once), and what it writes beside them
+    std::set<std::string> Effects;
+    for (const char* Type : { EffectType, EffectFieldType })
+        if (Type)
+            for (const auto& I : R.Instances)
+            {
+                if (I.Parent >= 0 || !OwnerIs(I, Type)) continue;
+                std::string Name = Type == EffectType ? AssetName(Kind::Fx, I.Pos) : StringAt(PointerAt(I.Pos));
+                if (!Name.empty() && !(Type == EffectType ? IsReference(Kind::Fx, Name, I.Pos) : Name[0] == ',') &&
+                    Effects.insert(ExportNaming::Lower(Name)).second)
+                    Out.push_back({ { Kind::Fx, std::move(Name) }, I.Pos });
+            }
     // its films, for a game that exports them (each name once)
     std::set<std::string> Movies;
     if (MovieType)

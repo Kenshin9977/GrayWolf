@@ -135,6 +135,7 @@ namespace MWIIIFamily
 
         bool IsReference(DiskGame::Kind K, const std::string& Name, int64_t Pos) const override;
         const char* Unwritable(DiskGame::Kind K, int64_t Pos) const override;
+        bool ListsMaterials() const override { return S.DefinesMaterials || ZonekitZone::ListsMaterials(); }
         void DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const override;
         std::string IndexKey() const override;
         void Parts(std::vector<std::pair<std::string, uint64_t>>& Out) const override;
@@ -226,7 +227,7 @@ namespace MWIIIFamily
         // a zone's camos, films and models counted by its own asset list (IwHeadList)
         bool HeadCounts(const std::string& Path, std::map<DiskGame::Kind, size_t>& Out) const override
         {
-            return IwHeadList::Counts(S.Profile, Path, IwHeadList::SideTypes(), Out);
+            return IwHeadList::Counts(S.Profile, Path, IwHeadList::SideTypes("vfx"), Out);
         }
         // the index opens the zones that define shared assets: not the localized or server ones, nor the
         // techsets_ ones (no material there); the transient (_tr) zones for their LOD meshes (MeshesBeside)
@@ -237,6 +238,7 @@ namespace MWIIIFamily
         bool IndexInParallel() const override { return true; }
         bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
         {
+            if (K == DiskGame::Kind::Fx) return IwctxReaders::MayHoldEffects(Zone);
             return K != DiskGame::Kind::Video || IwctxReaders::MayHoldMovies(Zone);
         }
         // the string cipher's strings (DiskGame::EnsureStringCipher): every zone's script strings but

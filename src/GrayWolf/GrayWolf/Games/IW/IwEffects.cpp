@@ -667,7 +667,8 @@ void IWZone::ExportsIwEffects(const IwEffects::Layout& L, std::function<XMateria
     };
     // the install index lists the zone's materials (an effect's, pulled from where they are)
     ExportsMaterials("material", Treyarch::MaterialKind(Material(nullptr)));
-    Exports(Kind::Fx, [this, &L, Material](const Context& C, Totals& T) {
+    EffectFieldType = "vectorfield";
+    ExportsFx("fx", [this, &L, Material](const Context& C, Totals& T) {
         auto Z = EffectView();
         // with the images: each material's, for the preview to find among them; a material or
         // an image of another zone pulled from there
@@ -690,6 +691,7 @@ void IWZone::ExportsIwEffects(const IwEffects::Layout& L, std::function<XMateria
         for (const auto& [N, Pos] : Fields)
         {
             if (N.find('/') == std::string::npos && N.find('\\') == std::string::npos) continue;   // the short key
+            if (C.Only && !C.Wants(Kind::Fx, N)) continue;   // (a picked effect's: those its elements name are in it)
             std::string J;
             if (!IwEffects::ReadVectorField(Z, L, Pos, N, J)) continue;
             std::filesystem::path File = C.KindDir(Kind::Fx);

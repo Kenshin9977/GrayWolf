@@ -18,6 +18,7 @@ namespace IwHeadList
     // assets come from), 0 for one it holds none of. False when it does not decompress or parse.
     bool Counts(const char* Profile, const std::string& Path, const std::vector<std::pair<DiskGame::Kind, const char*>>& Types,
                 std::map<DiskGame::Kind, size_t>& Out);
-    // The types of the side kinds and the listed models in these games' profiles (camo, movie, xmodel)
-    const std::vector<std::pair<DiskGame::Kind, const char*>>& SideTypes();
+    // The types of the side kinds and the listed models in these games' profiles (camo, movie, xmodel, and
+    // Effect the game's effects')
+    std::vector<std::pair<DiskGame::Kind, const char*>> SideTypes(const char* Effect);
 }

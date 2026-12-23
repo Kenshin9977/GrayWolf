@@ -115,7 +115,7 @@ namespace
                 ExportsMaterials("material", Treyarch::MaterialKind(Materials(), [this](uint64_t A, nlohmann::ordered_json& J) {
                     Vfx::AddAtlas(J, BO6::VfxLayout(), Image(), Off(A), 0x80);
                 }));
-                Exports(Kind::Fx, [this](const Context& C, Totals& T) {
+                ExportsFx("particlesystem", [this](const Context& C, Totals& T) {
                     auto Z = EffectView();
                     Z.AssetName = [this](int64_t Pos) { return AssetName(Kind::Fx, Pos); };
                     Z.ReadMaterials(C, Materials());
@@ -1343,7 +1343,7 @@ namespace
         // a zone's camos and films counted by its own asset list (IwHeadList)
         bool HeadCounts(const std::string& Path, std::map<Kind, size_t>& Out) const override
         {
-            return IwHeadList::Counts(Campaign ? "bo6sp" : "bo6", Path, IwHeadList::SideTypes(), Out);
+            return IwHeadList::Counts(Campaign ? "bo6sp" : "bo6", Path, IwHeadList::SideTypes("particlesystem"), Out);
         }
         // the zones holding camos (cod24\global_shared_mp 1 744 of 1 772, global, ww_global_shared_mp,
         // code_post_gfx), which an index of before them reads again

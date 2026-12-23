@@ -16,6 +16,7 @@
 #include "Games/IW/IWSoundAliases.h"
 #include "Games/IW/IWZone.h"
 #include "Games/IW/IwEffects.h"
+#include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwWeaponDefs.h"
 #include "Games/IW/IwZoneAnimOwners.h"
 #include "Games/S1/EntityKeys.h"
@@ -449,6 +450,7 @@ namespace
         // and is walked (ZonekitZone); its weights, parts and its sounds' dry run (the .pak files beside the
         // zone, under the package lock too) hold the session lock
         bool IndexInParallel() const override { return true; }
+        bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override { return K != DiskGame::Kind::Fx || IwctxReaders::MayHoldEffects(Zone); }
         bool IndexWeighsSounds() const override { return true; }
 
         std::unique_ptr<DiskGame::IDiskZone> Open(const std::string& Path, const DiskGame::ExportOptions& Options, std::string& Error) const override

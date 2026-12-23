@@ -153,6 +153,10 @@ namespace IwctxReaders
     // Whether a zone may define movie assets (IDiskGame::IndexRereads), by its name: never a transient (_tr)
     // zone, a techset one, a language's, the server's (none of those walked holds one) or a cosmetic one held in a package
     bool MayHoldMovies(const std::string& Zone);
+    // Whether a zone may define effects (IDiskGame::IndexRereads), by its name: never a transient (_tr) zone.
+    // None of the installs' does (2026-12-23), of Modern Warfare Remastered's 6,653, Vanguard's
+    // 5,500, Advanced Warfare's 2,658, Modern Warfare II's 5,728, Infinite Warfare's 650, Modern Warfare 4's and Black Ops 7's; Ghosts' do
+    bool MayHoldEffects(const std::string& Zone);
     // the string cipher's strings of a profile's zones (DiskGame::EnsureStringCipher): every zone's
     // script strings but the transient ones' (its list's size the profile's zone_load.asset_list_size);
     // Exe: the one whose build names the published table (CipherSource::Exe)

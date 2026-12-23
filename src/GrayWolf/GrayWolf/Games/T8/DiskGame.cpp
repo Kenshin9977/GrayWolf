@@ -135,7 +135,7 @@ namespace
                              false);
             // fx (0xa0, elements 0x280) as JSON, Black Ops III's shape; with the images, each
             // material's (common zones' through their books) and those images
-            Exports(Kind::Fx, [this](const Context& C, Totals& T) {
+            ExportsFx("fx", [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
                 // names: an effect as the effects are named (EffectName); a sound by the asset name
                 // cache, else the string hashes (its alias: pfx_spark_med); the others by the cache
@@ -147,7 +147,7 @@ namespace
                 };
                 std::set<std::string> Images;
                 auto Read = Treyarch::MaterialReader([](uint64_t A) { return GameBlackOps4::ReadXMaterial(A); }, [this](uint64_t A) { return Off(A); });
-                if (C.Kinds.count(Kind::Image))
+                if (C.WithImages())
                     Z.Material = [&Images, Read](uint64_t A, Treyarch::EffectZone::MaterialInfo& M) {
                         if (!Read(A, M)) return false;
                         for (const auto& I : M.Images) Images.insert(I.Name);

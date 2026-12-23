@@ -469,11 +469,21 @@ namespace ShellUi
             // spelled as its files are ("tm/x" is written tm_x)
             const std::string Want = ExportNaming::SafeFileName(S.SelectWhenListed);
             const std::string W = ExportNaming::Lower(Want);
+            // an effect: its file under the preview's folder ("fx/dlc1/castle/fx_x.json")
+            const std::string File = W.ends_with(".json") ? "/" + ExportNaming::Lower(S.SelectWhenListed) : std::string();
             int Best = -1, BestRank = 3;
             for (int k = 0; k < (int)S.Catalog.Models.size() && BestRank > 0; k++)
             {
                 const Item& I = S.Catalog.Models[k];
-                if (!ContainsNoCase(I.Path, "graywolf_preview") || !ContainsNoCase(I.Path, Want.c_str())) continue;
+                if (!ContainsNoCase(I.Path, "graywolf_preview")) continue;
+                if (!File.empty())
+                {
+                    std::string Path = ExportNaming::Lower(I.Path);
+                    std::replace(Path.begin(), Path.end(), '\\', '/');
+                    if (Path.ends_with(File)) Best = k, BestRank = 0;
+                    continue;
+                }
+                if (!ContainsNoCase(I.Path, Want.c_str())) continue;
                 const std::string N = ExportNaming::Lower(I.Name);
                 const bool Lod = N.size() > W.size() && N.compare(0, W.size(), W) == 0 && N.compare(W.size(), 4, "_lod") == 0;
                 const int Rank = (N == W || Lod) ? 0 : N.compare(0, W.size(), W) == 0 ? 1 : 2;

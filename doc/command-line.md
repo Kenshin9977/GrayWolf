@@ -58,7 +58,8 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
 - `identify`: a game or an asset from its name or hash. `coverage`: what one fast file gives,
   per asset type. `disk-where`: which zone defines an asset (`--names`, or
   `--name-filter`: camos by display name and weapons by in-game name too, `AK-27` gives `sat_vm_ar_kite_*`;
-  the name shown is the fifth column).
+  the name shown is the fifth column; `--type fx` for the effects, which an index kept from before
+  lists after one more read of the zones).
 - Containers: `casc-list`, `casc-extract`, `xpak-index`, `xsub-index`, `xsub-extract`,
   `ifs-extract`, `zone-decompress`, `decompress-ff`, `oat-extract`.
 - Rendering: `render-model` (software, `--gpu`, `--turntable N`; `--gpu --time 0,1,2`: an animated

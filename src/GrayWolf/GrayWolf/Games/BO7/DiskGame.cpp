@@ -132,7 +132,7 @@ namespace
             ExportsMaterials("material", Treyarch::MaterialKind(Materials(), [this](uint64_t A, nlohmann::ordered_json& J) {
                 Vfx::AddAtlas(J, Family.VfxLayout(), Image(), Off(A), Family.Material.Size);
             }));
-            Exports(Kind::Fx, [this](const Context& C, Totals& T) {
+            ExportsFx("particlesystem", [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
                 Z.AssetName = [this](int64_t Pos) { return AssetName(Kind::Fx, Pos); };
                 Z.ReadMaterials(C, Materials());

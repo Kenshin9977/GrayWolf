@@ -12,6 +12,7 @@
 #include "AppLog.h"
 #include "DiskGame.h"
 #include "ExportFormats.h"
+#include "EffectFiles.h"
 #include "ExportNaming.h"
 #include "SettingsManager.h"
 #include "WraithX.h"
@@ -132,6 +133,7 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vect
             const auto& Defined = Shared->Defined(Z);
             for (size_t I = 0; I < Defined.size(); I++)
             {
+                if (DiskGame::IsEffectField(Defined[I].K, Defined[I].Name)) continue;
                 const auto In = Shared->HeldIn(Defined[I]);   // a listed model too (IDiskZone::Listed)
                 if (!In.empty() && In.front() != Z) continue;   // listed at its first zone only
                 Rows->Rows.emplace_back((uint32_t)Z, (uint32_t)I);
@@ -354,7 +356,7 @@ void LoadGamePanel::DrawAssetTab()
     }
 
     Search();
-    // the side file catching up behind (StartCatchUp): its camos, films and weapon parts come when it ends
+    // the side files catching up behind (StartCatchUp): what they list comes when each ends
     if (CatchingUp.load())
     {
         std::string Step;
@@ -362,7 +364,25 @@ void LoadGamePanel::DrawAssetTab()
             std::lock_guard<std::mutex> Lock(Mutex);
             Step = CatchUpStep;
         }
-        ImGui::TextDisabled("Adding the camos, films and weapon parts to the index in the background (%s)", Step.c_str());
+        ImGui::TextDisabled("Updating the index in the background: %s", Step.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Stop##catchup")) CatchUpCancel.store(true);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("What was read is kept: it goes on from there next time");
+    }
+    else if (Ix && !Ix->EffectsKept() && !Busy.load())
+    {
+        ImGui::TextDisabled("The effects are not listed yet.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("List the effects"))
+        {
+            const std::string Install = GameBuf;
+            {
+                std::lock_guard<std::mutex> Lock(Mutex);
+                CatchUpTried.erase(std::string(Disk->Id()) + "|" + Install);
+            }
+            StartCatchUp(*Disk, DiskOptions(*Disk, Install), Install);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads the zones once, in the background");
     }
     // the side pane beside the list in a wide window, under it in a narrow one
     const ImVec2 Room = ImGui::GetContentRegionAvail();
@@ -583,7 +603,8 @@ void LoadGamePanel::DrawAssetTab()
         if (File) ImGui::TextDisabled("Preview lists it in the Library and plays it in the Viewport (or double-click its row).");
         else
             ImGui::TextDisabled("Preview exports it alone to a temporary folder and shows it in the Viewport (or double-click its row). "
-                                "Its images and materials come along, from whichever zone holds them.");
+                                "%s come along, from whichever zone holds them.",
+                                A.K == DiskGame::Kind::Fx ? "Its materials, images and models, and the effects it starts," : "Its images and materials");
         ImGui::PopTextWrapPos();
     }
     if (!AssetPicks.empty())
@@ -889,7 +910,10 @@ void LoadGamePanel::DoPreview()
         std::lock_guard<std::mutex> Lock(Mutex);
         PreviewDir = C.OutRoot;
         // (a name cut short: its first characters, which the Assets browser finds the file by)
-        PreviewName = A.Name.ends_with('*') ? A.Name.substr(0, A.Name.size() - 1) : A.Name;
+        // (an effect: its file, under its folders)
+        PreviewName = A.K == DiskGame::Kind::Fx ? (fs::path(DiskGame::KindFolder(A.K)) / DiskGame::EffectFile(A.Name)).generic_string()
+                      : A.Name.ends_with('*')   ? A.Name.substr(0, A.Name.size() - 1)
+                                                : A.Name;
         Status = "preview of " + A.Name + " written to " + C.OutRoot;
         if (Dressable) Camos.Model = A.Name, Camos.Worn = CamoWanted;
         else Camos = {};

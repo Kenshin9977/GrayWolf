@@ -252,7 +252,15 @@ output folder, or "Open export log") is welcome.
   it is, the films held in its zones with their tags and sizes. A double-click previews either (a file plays
   from where it is stored, nothing extracted); Export writes the files picked as stored to `videos\`, and
   as MP4 too with **Video files** on MP4, as `video-export` does.
-- **FX**: each effect's elements, timings and what they draw, as JSON. Cold War's give their timings, spawn
+- **FX**: each effect's elements, timings and what they draw, as JSON. Load Game's **By asset** lists
+  the effects (kind fx) beside the models: searched, previewed and picked like them. An effect picked
+  (or named with `--assets fx:<name>`) comes with what it draws and runs, from whichever zone holds it:
+  its materials with their images, its models, the effects it starts, and the vector fields it names.
+  An index kept from before lists the effects after one more read of the zones, in the background
+  (one to three minutes for most games, up to ten from a hard disk); it can be stopped and goes on
+  from there. A whole zone's effects
+  (`--type fx`) are the JSON alone; `--type fx,image` adds the materials and images they draw, those of
+  other zones too. The preview says how many of an effect's materials have no image. Cold War's give their timings, spawn
   shape, angles, rotation, gravity, collision box, atlas, velocity graph, sounds and their colour, size,
   rotation and scale over life (read from the graphs the game samples, written as Black Ops III's visual
   samples: the preview plays them, and the velocity graphs the element turns on), their emitted
@@ -294,7 +302,7 @@ output folder, or "Open export log") is welcome.
   plays from its name. A vfx sprite's size is a half size, as in the older games (the same effects keep the same
   numbers).
   The Assets tab plays them in 3D (FX), textured when the images are exported with them
-  (`--type fx,image`, the common zone's too); `render-fx <json>` draws one offscreen.
+  (picked by asset, or `--type fx,image`); `render-fx <json>` draws one offscreen.
   Black Ops 6 (multiplayer and zombies), 7, Modern Warfare 4, MW2019, Modern Warfare II and MWIII
   (`~`): every module
   of the particle systems, as JSON, played through the same modules as Infinite Warfare's where

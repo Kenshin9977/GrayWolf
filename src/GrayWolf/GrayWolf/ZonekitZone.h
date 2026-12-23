@@ -500,7 +500,17 @@ protected:
     // of Type, named by AssetName(Kind::Fx) (a reference left out), read by Read into JSON text
     // (false: not read, a failure) and written as fx/<name>.json, the name's folders kept.
     using EffectReader = std::function<bool(int64_t Pos, const std::string& Name, std::string& Json)>;
+    // What each draws and runs comes with it (Context::Brings): its materials, when the run exports images,
+    // and, of an effect picked, its models, the effects it starts and the vector fields other zones hold
     void ExportEffects(const DiskGame::Context& C, DiskGame::Totals& T, const char* Type, const EffectReader& Read);
+    // The fx kind's exporter, its assets of Type listed by the install index
+    void ExportsFx(const char* Type, Exporter E)
+    {
+        EffectType = Type;
+        Exports(DiskGame::Kind::Fx, std::move(E));
+    }
+    // Whether the install index lists the zone's materials (ExportsMaterials' Indexed)
+    virtual bool ListsMaterials() const { return MaterialType != nullptr; }
     // The served zone as the effect readers read it (Treyarch::EffectZone); and the material and
     // fx kinds of a game whose effects Treyarch's reader reads with layout L, its materials
     // through the live reader Read (both in Games/Treyarch/TreyarchEffects.cpp)
@@ -875,6 +885,12 @@ private:
     } Whole;                          // a partial open's: its resume index's keys and hashes
     std::map<std::string, std::vector<int64_t>> WholeRanked;   // a partial open's: Ranked's instances
     const char* MaterialType = nullptr;   // ExportsMaterials' type: Defines lists those materials
+    const char* EffectType = nullptr;     // ExportsFx's type: Defines lists those effects
+protected:
+    // A type whose assets the fx kind also writes, as fx/<name>.json, and Defines lists with the effects:
+    // the classic Infinity Ward vector fields (vectorfields/<name>), which effects of other zones name
+    const char* EffectFieldType = nullptr;
+private:
     const char* CamoType = nullptr;       // ExportsCamos' type: Defines lists those camos
     const char* MovieType = nullptr;      // ExportsMovies' type: Defines lists those films
     std::optional<MovieLayout> Movie;      // ExportsMovies' layout: Weighs tells each film's size and place

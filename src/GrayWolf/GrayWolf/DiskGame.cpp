@@ -778,10 +778,12 @@ namespace
     {
         Selection Exported;
         Selection Met, Asked;
+        Selection Brought;   // Context::Brings', not looked at yet (ExportBrought)
         void Wire(Context& C)
         {
             C.OnWanted = [this](const AssetId& A) { Met.insert(A); };
             C.OnNeeds = [this](const AssetId& A) { Asked.insert(A); };
+            C.OnBrings = [this](const AssetId& A) { Brought.insert(A); };
         }
         Selection Settle()
         {
@@ -795,6 +797,54 @@ namespace
             return Needs;
         }
     };
+
+    // What the assets Zone just exported go with (Context::Brings): those it defines exported from it, and
+    // what these bring in turn; those it does not told as needed (Ledger::Asked), another zone's then
+    void ExportBrought(const IDiskZone& Zone, const std::string& ZoneName, const std::set<Kind>& Declared, const Context& Run, Ledger& L, Totals& T,
+                       const std::function<bool()>& Cancelled, RunMonitor& Mon)
+    {
+        Selection Here, Tried;
+        bool Read = false;
+        while (!L.Brought.empty() && !Cancelled())
+        {
+            std::map<Kind, std::shared_ptr<Selection>> From;
+            for (const AssetId& A : std::exchange(L.Brought, {}))
+            {
+                if (!Declared.count(A.K) || L.Exported.count(A) || L.Met.count(A) || !Tried.insert(A).second) continue;
+                if (!Read)
+                {
+                    std::vector<AssetId> Defined;
+                    Zone.Defines(Defined);
+                    Here = Selection(std::make_move_iterator(Defined.begin()), std::make_move_iterator(Defined.end()));
+                    Read = true;
+                }
+                if (!Here.count(A))
+                {
+                    L.Asked.insert(A);
+                    continue;
+                }
+                auto& Only = From[A.K];
+                if (!Only) Only = std::make_shared<Selection>();
+                Only->insert(A);
+            }
+            for (auto& [K, Only] : From)
+            {
+                if (Cancelled()) break;
+                Context With = Run;
+                With.Only = std::move(Only);
+                With.NameFilter.clear();
+                With.Kinds = { K };
+                Mon.Where(ZoneName, std::string("what the effects bring: ") + KindName(K));
+                const KindMeter Meter(T, K);
+                Zone.Export(K, With, T);
+                Mon.EndAsset();
+                const KindSample S = Meter.Stop(T);
+                Mon.AddKind(std::string("brought ") + KindName(K), S);
+                Mon.Log("  " + ZoneName + " " + KindName(K) + " brought: " + S.Describe());
+            }
+        }
+        L.Brought.clear();
+    }
 
     double Seconds(std::chrono::steady_clock::time_point Since)
     {
@@ -855,7 +905,10 @@ namespace
         Mon.Where("the install", "indexing");
         Mon.Log(std::to_string(Pending.size()) + " dependencies to pull: reading the install index");
         std::string Error;
-        const auto Index = ZoneIndex::For(Game, Options, Install, ReaderKey, [&](size_t Done, size_t Count) {
+        // (an effect among them: the index's list of effects, added to one kept before it)
+        ExportOptions Indexed = Options;
+        Indexed.EffectsIndexed = std::any_of(Pending.begin(), Pending.end(), [](const auto& W) { return W.first.K == Kind::Fx; });
+        const auto Index = ZoneIndex::For(Game, Indexed, Install, ReaderKey, [&](size_t Done, size_t Count) {
             Mon.Touch();
             P.Done = Done;
             P.Count = Count;
@@ -876,6 +929,7 @@ namespace
         for (const auto& R : Index->Renamed) Mon.Log("index: a name that is not text: " + R);
         T.IndexRenamed.insert(T.IndexRenamed.end(), Index->Renamed.begin(), Index->Renamed.end());
 
+        const std::set<Kind> Declared = Game.Kinds();
         Totals Deps;                               // the dependency exports: Written is what was pulled
         std::map<AssetId, std::string> LastWhy;    // why the last zone asked did not give it
         Selection GivenUp;                         // reported unresolved, once
@@ -1041,6 +1095,13 @@ namespace
                     const KindSample S = Meter.Stop(Deps);
                     Mon.AddKind(std::string("deps ") + KindName(K), S);
                     Mon.Log("  " + From + " " + KindName(K) + ": " + S.Describe());
+                }
+                {
+                    std::map<Kind, size_t> Before;
+                    for (const auto& [K, V] : Deps.Kinds) Before[K] = V.Written;
+                    ExportBrought(*Zone, From, Declared, Run, L, Deps, Cancelled, Mon);
+                    for (const auto& [K, V] : Deps.Kinds)
+                        if (V.Written > Before[K]) T.PulledFrom[K].insert(From);
                 }
                 // kept while memory allows twice its size: the next round may ask it again (a partial
                 // open is not: what it is asked next is what it did not walk, opened afresh)
@@ -1682,6 +1743,7 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
             Mon.AddKind(KindName(K), S);
             Mon.Log("  " + P.ZoneName + " " + KindName(K) + ": " + S.Describe());
         }
+        ExportBrought(*Zone, P.ZoneName, Declared, Run, L, T, Cancelled, Mon);
         Zone->Measures(T);   // after the exports, which measure too
         if (OwnAnims && !T.Cancelled) NoteAnimZone(Game, *Zone, Path, L.Met, L.Asked, AnimZones);
         const auto Closing = std::chrono::steady_clock::now();

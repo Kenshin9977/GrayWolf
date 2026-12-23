@@ -123,7 +123,7 @@ namespace
             // a model's material headers: the materials this zone or another defines
             ReadsMaterials(Codol::ReadXMaterial);
             // FxEffectDef (0x20, elements 0x104: the codol tables f8ac60, f8abe0), CoD4's grown
-            Exports(Kind::Fx, [this](const Context& C, Totals& T) {
+            ExportsFx("fx", [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
                 // an asset by the name at its 0, a material's at 0x10 (a header's ",name" as name)
                 std::set<int64_t> Materials;

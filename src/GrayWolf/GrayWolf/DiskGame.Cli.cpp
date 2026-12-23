@@ -555,7 +555,9 @@ namespace
         if (O.Install.empty()) O.Install = Install;
         const std::vector<std::string> Names = SplitNameFilter(Options.WhereNames), Parts = SplitNameFilter(Options.NameFilter);
         if (Names.empty() && Parts.empty()) return Fail("no --names and no --name-filter");
-        // the kept index whatever its tables (as disk-estimate), else built
+        // the kept index whatever its tables (as disk-estimate), else built; the effects of one kept before
+        // them listed only when asked for (--type fx: most zones are read again, once)
+        O.EffectsIndexed = Kinds.count(Kind::Fx) != 0;
         auto Ix = ZoneIndex::Kept(*Game, O, Install, true);
         if (!Ix) Ix = ZoneIndex::Build(*Game, O, Install, nullptr, nullptr, Error);
         if (!Ix) return Fail(Error);
@@ -640,7 +642,8 @@ namespace
             if (!Seen.count(N)) Lines += "missing=" + N + "\n";
         CliReport(Options, std::string("result=ok\ngame=") + Game->Id() + "\nassets=" + std::to_string(Found.size() + OnCdn) + "\nrows=" +
                                std::to_string(Rows) + (OnCdn ? "\nassets_on_cdn=" + std::to_string(OnCdn) : std::string()) + (FilmsOnCdn ? "\nfilms_on_cdn=" + std::to_string(FilmsOnCdn) : std::string()) + "\nindex=" + Ix->File +
-                               "\nbuilt=" + (Ix->Built ? "1" : "0") + "\nside_kept=" + (Ix->SideKept() ? "1" : "0") + "\n" + Ix->BuildTimes +
+                               "\nbuilt=" + (Ix->Built ? "1" : "0") + "\nside_kept=" + (Ix->SideKept() ? "1" : "0") +
+                               (Ix->EffectsKept() ? "\n" : "\neffects_kept=0\nnote=this index lists no effect yet: --type fx lists them, once\n") + Ix->BuildTimes +
                                "# asset=<kind>\\t<name>\\t<zone>\\t<zone footprint, bytes>[\\t<display name>[\\tcdn|cdn_cut|film <bytes>|film_cdn <bytes>|film_elsewhere <bytes>, then hdr or hdr_sdr_twin for an HDR film]], the smallest zone first, "
                                "then those only the game's CDN holds (downloaded when exported)\n" + Lines);
         return 0;

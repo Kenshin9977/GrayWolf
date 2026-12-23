@@ -21,7 +21,7 @@ Claude Desktop, in `claude_desktop_config.json`:
 
 - `graywolf_list_installs`, `graywolf_list_zones`, `graywolf_find_assets`: the installs, their
   zones (with level names), and which zone defines an asset (`on_cdn`: a Warzone cosmetic zone
-  only the game's CDN holds, downloaded when exported). `game` takes `warzone` too.
+  only the game's CDN holds, downloaded when exported; effects: kind `fx`). `game` takes `warzone` too.
 - `graywolf_game_info`: what a game exports: its kinds, the formats of each, its options
   (`map_radiant`, `material_gdt`, `with_heads`...), and whether its full-size images are on its
   CDN. Read from GrayWolf's own code, so it always matches the build you run.

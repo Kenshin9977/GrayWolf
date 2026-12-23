@@ -18,6 +18,7 @@
 #include "Games/IW/IWMaterialBooks.h"
 #include "Games/IW/IWZone.h"
 #include "Games/IW/IwBesideZones.h"
+#include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwWeaponDefs.h"
 #include "Games/IW/IwZoneAnimOwners.h"
 #include "Games/IW7/Camos.h"
@@ -304,7 +305,7 @@ namespace
             }));
             Exports(Kind::Camo, [this](const Context& C, Totals& T) { ExportCamos(C, T); });
             // vfx (ParticleSystemDef) as the vfx core's JSON (Games/IW/Vfx.h)
-            Exports(Kind::Fx, [this](const Context& C, Totals& T) {
+            ExportsFx("vfx", [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
                 Z.ReadMaterials(C, Materials());
                 Vfx::Counts N;
@@ -1039,6 +1040,7 @@ namespace
         // the zones holding camos (techsets_global_mp and its patch), which an index of before them reads again
         bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
         {
+            if (K == DiskGame::Kind::Fx) return IwctxReaders::MayHoldEffects(Zone);
             return K != DiskGame::Kind::Camo || ExportNaming::Lower(fs::path(Zone).stem().string()).ends_with("techsets_global_mp");
         }
         // only the models the game puts a camo on (their materials' second layer is the camo's)

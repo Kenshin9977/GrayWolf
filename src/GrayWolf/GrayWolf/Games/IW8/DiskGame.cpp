@@ -315,7 +315,7 @@ namespace
             });
             // vfx (ParticleSystemDef) as the vfx core's JSON (Games/IW/Vfx.h); a material's images
             // and atlas from the techsets_ zones' books, the zone's materials being name-only headers
-            Exports(Kind::Fx, [this](const Context& C, Totals& T) {
+            ExportsFx("vfx", [this](const Context& C, Totals& T) {
                 auto Z = EffectView();
                 Z.ReadMaterials(C, Treyarch::MaterialReader([](uint64_t A) { return GameModernWarfare4::ReadXMaterial(A); },
                                                             [this](uint64_t A) { return Off(A); }),
@@ -327,7 +327,7 @@ namespace
                     return true;
                 });
                 // their materials' images, the others needed from the zones holding them
-                if (C.Kinds.count(Kind::Image) && !N.Images.empty()) ExportTextures(N.Images, C, T);
+                if (C.WithImages() && !N.Images.empty()) ExportTextures(N.Images, C, T);
                 for (const auto& [K, V] : N.Named()) Counter(K) += V;
             });
             ExportsCamos(Camos());

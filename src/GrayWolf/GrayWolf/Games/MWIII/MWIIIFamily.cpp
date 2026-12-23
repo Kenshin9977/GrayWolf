@@ -90,7 +90,7 @@ namespace MWIIIFamily
         ExportsMovies({ "movie", { { -1, 0x18, 0x20, 0x24, 0x10 } } });
         // scriptable and scriptablevariant: no key/value table, dumped by offset
         ExportsStructDumps(Kind::Scriptables, { { "scriptable" }, { "scriptablevariant" } }, Decrypt);
-        Exports(Kind::Fx, [this](const Context& C, Totals& T) {
+        ExportsFx("vfx", [this](const Context& C, Totals& T) {
             if (S.FxMaterialsElsewhere) WithMaterialsElsewhere([&] { ExportFx(C, T); });
             else ExportFx(C, T);
         });
@@ -553,7 +553,7 @@ namespace MWIIIFamily
             return true;
         });
         // their materials' images, the others needed from the zones holding them
-        if (C.Kinds.count(Kind::Image) && !N.Images.empty()) ExportTextures(N.Images, C, T);
+        if (C.WithImages() && !N.Images.empty()) ExportTextures(N.Images, C, T);
         for (const auto& [K, V] : N.Named()) Counter(K) += V;
     }
 

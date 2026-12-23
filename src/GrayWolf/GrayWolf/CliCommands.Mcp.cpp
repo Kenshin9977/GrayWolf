@@ -111,7 +111,7 @@ namespace
     fs::path g_OutRoot;       // every export writes under it
     HANDLE g_Job = nullptr;   // the children; closing it (or this process dying) kills them
 
-    const std::vector<std::string> kKinds = { "model", "anim", "image", "sound", "rawfile", "data", "localize", "map", "script", "material" };
+    const std::vector<std::string> kKinds = { "model", "anim", "image", "sound", "rawfile", "data", "localize", "map", "script", "material", "fx" };
     const std::vector<std::string> kModelFormats = { "cast", "semodel", "obj", "ma", "xna", "xmodel_export", "xmodel_bin", "smd", "gltf", "glb" };
     const std::vector<std::string> kAnimFormats = { "cast", "seanim", "xanim_export", "xanim_bin" };
 
@@ -861,6 +861,7 @@ namespace
         Out["game"] = I.Game;
         Out["assets"] = ToInt(R.Get("assets", "0"));
         Out["missing"] = R.All("missing");
+        if (R.Get("effects_kept", "1") == "0") Out["note"] = "this index lists no effect yet: kinds [\"fx\"] lists them (a read of the zones, once)";
         return Mcp::ToolResult::Object(Out);
     }
 
@@ -1532,14 +1533,14 @@ namespace
         T.push_back({ "graywolf_find_assets", "Find which zones define assets",
             "Which zones of an install define assets, from GrayWolf's install index (built on first use: can take minutes for a "
             "large install, then kept). names: whole asset names, any case; contains: substrings of names. kinds: model, anim, "
-            "image, sound, ... Each row: kind, name, zone, the zone's size in bytes; the smallest zone first for each asset (the "
+            "image, sound, fx (effects), ... Each row: kind, name, zone, the zone's size in bytes; the smallest zone first for each asset (the "
             "quickest to export it from). Names not found are listed. on_cdn: a model of a zone only the game's CDN holds (Modern "
             "Warfare 4's Warzone cosmetics), as the zone's name tells it, downloaded when exported if CDN downloads are allowed; "
             "name_cut: the zone's name cut the model's, the name is its first characters and a '*' (export's assets take it as is).",
             Schema(R"({"type": "object", "required": ["install"], "properties": {"install": {"type": "string"}, "names": )" + OptArr +
                    R"(, "contains": )" + OptArr + R"(, "kinds": )" + OptArr + R"(, "game": )" + OptStr + ", " + PageProps + "}}"),
             Schema(R"({"type": "object", "properties": {"game": {"type": "string"}, "assets": {"type": "integer"},
-                "missing": {"type": "array", "items": {"type": "string"}}, )" + PageOut + "}}"),
+                "missing": {"type": "array", "items": {"type": "string"}}, "note": {"type": "string"}, )" + PageOut + "}}"),
             Annotations(true), FindAssets });
         T.push_back({ "graywolf_estimate", "Estimate an export's size",
             "The size an export of these zones would write, as GrayWolf's Load Game panel estimates it (a sample of each kind is "
