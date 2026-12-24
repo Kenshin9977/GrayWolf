@@ -9,6 +9,7 @@
 // snd/<locale> banks (Bo3ExportZoneSounds, zm_genesis' Salsa20 bank included).
 
 #include "Bo3AnimOwners.h"
+#include "Bo3MapLook.h"
 #include "Bo3SlotStrings.h"
 #include "Bo3SoundAliases.h"
 #include "Bo3SoundNames.h"
@@ -242,6 +243,7 @@ namespace
         void ExportWeaponStats(const DiskGame::Context& C, DiskGame::Totals& T);
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
         void CompleteMapMaterials(Maps::MapScene& Scene) override;
+        bool ColorTableAt(int64_t Field, std::string& Material, std::string& Image, uint32_t& Width, uint32_t& Height, std::vector<uint32_t>& Texels);
         void CheckBrushModels(const Maps::MapScene& Scene, const Maps::WorldLayout& L, uint32_t ClipModels);
 
         // The raw pointer field at Pos, unrelocated: the exact "== FollowsInline" test that gates a
@@ -989,6 +991,36 @@ namespace
         }
     }
 
+    // The texels of the first image of the material the pointer field at Field names (its map's colour table, RGB10A2)
+    bool T7Zone::ColorTableAt(int64_t Field, std::string& Material, std::string& Image, uint32_t& Width, uint32_t& Height, std::vector<uint32_t>& Texels)
+    {
+        constexpr uint8_t Rgb10A2 = 24;   // DXGI_FORMAT_R10G10B10A2_UNORM
+        const uint64_t Address = PointerAt(Field);
+        if (Off(Address) < 0) return false;
+        const XMaterial_t M = GameBlackOps3::ReadXMaterial(Address);
+        Material = M.MaterialName;
+        Bo3ZoneImage I;
+        const int64_t Pos = M.Images.empty() ? -1 : Off(M.Images[0].ImagePtr);
+        if (Pos < 0 || !DescribeImage(Pos, I) || I.Format != Rgb10A2) return false;
+        const uint64_t Bytes = (uint64_t)I.Width * I.Height * 4;
+        if (Bytes == 0 || I.Size < Bytes) return false;
+        Texels.resize((size_t)(Bytes / 4));
+        if (I.PixelOffset != 0)
+        {
+            if (I.PixelOffset + Bytes > Zone().size()) return false;
+            std::memcpy(Texels.data(), Zone().data() + I.PixelOffset, (size_t)Bytes);
+        }
+        else
+        {
+            uint32_t Got = 0;
+            const auto Data = Packages().ExtractPackageObject(I.Hash, (int32_t)I.Size, Got);
+            if (!Data || Got < Bytes) return false;
+            std::memcpy(Texels.data(), Data.get(), (size_t)Bytes);
+        }
+        Image = I.Name, Width = I.Width, Height = I.Height;
+        return true;
+    }
+
     bool T7Zone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
     {
         const int64_t World = Root("gfx_map");
@@ -1110,6 +1142,19 @@ namespace
         // ---- the sun (its direct light, which the probes leave out): the import script's sun lamp
         Treyarch::ProbeLight::Sun(Treyarch::ProbeLight::BlackOps3, Light, World, LightState, Scene.Sky);
         if (Scene.Sky.SunBrightness <= 0.0f) Scene.Sky.SunBrightness = Treyarch::UsualSun;
+        // ---- what the map stores of its light and post, for the lighting state exported (its sun too, when another than
+        // the one above), its reflection probes' records among it
+        const Bo3MapLook::Source LookFrom{ Img, Light.Follow,
+            [this](int64_t Field, std::string& Material, std::string& Image, uint32_t& Width, uint32_t& Height, std::vector<uint32_t>& Texels) {
+                return ColorTableAt(Field, Material, Image, Width, Height, Texels);
+            } };
+        Scene.LookOf = [this, LookFrom, Light, World, LightState, Lighting = Scene.Lighting](Maps::MapScene& To, int Asked, bool Images) {
+            const int Shown = Asked < 0 ? LightState : Asked;
+            if (Shown != LightState) Treyarch::ProbeLight::Sun(Treyarch::ProbeLight::BlackOps3, Light, World, Shown, To.Sky);
+            Bo3MapLook::Read(LookFrom, World, Shown, To, Images);
+            if (Lighting) Lighting->Reflections(To.Look.Probes, Images);
+        };
+        if (Scene.Lighting) Scene.Images["$env_brdf_generic"];   // the table the game's reflections are weighed by (core_gfx's)
         Treyarch::Decals(Img, World, { .Count = 0x5c8, .List = 0x5d0, .Size = 0xb8, .Axis = 0, .Half = 0x60, .Feather = 0x6c, .Reveal = 0x78, .Uv = 0x88, .Placed = true,
                                        .Facing = -1, .Material = 0x98, .Paint = 0x5d8, .PaintPixels = 0xd8, .PaintWidth = 0xc0 },
                          [this](int64_t P) { return PointerAt(P); }, [this](uint64_t A) { return Off(A); },

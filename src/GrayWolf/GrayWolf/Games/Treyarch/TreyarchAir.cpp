@@ -24,13 +24,14 @@ void AirOf(ByteView Img, int64_t State, const AirFields& F, int SkyEntry, Maps::
     for (int K = 0; K < 11; K++) V[K] = At<float>(Img, State + F.Fog + K * 4);
     const bool Real = std::all_of(V, V + 11, [](float X) { return std::isfinite(X); });
     // (a state without fog holds the dummy's: a base height of a million inches under the map)
-    if (Real && V[1] > -1e6f && V[2] > 0 && V[3] > 0 && V[10] > 0 && V[10] <= 1)
+    const float Most = F.FogLeast ? 1 - V[4] : V[10], SkyMost = F.FogLeast ? 1 - V[6] : V[4];
+    if (Real && V[1] > -1e6f && V[2] > 0 && V[3] > 0 && Most > 0 && Most <= 1)
     {
         Maps::Fog& Fog = Scene.Fog;
         Fog.Set = Fog.Linear = Fog.LightUnit = true;
-        Fog.Start = V[0], Fog.BaseHeight = V[1], Fog.HalfDistance = V[2], Fog.HalfHeight = V[3], Fog.Opacity = V[10];
+        Fog.Start = V[0], Fog.BaseHeight = V[1], Fog.HalfDistance = V[2], Fog.HalfHeight = V[3], Fog.Opacity = Most, Fog.OpacityCaps = F.FogLeast;
         for (int K = 0; K < 3; K++) Fog.LinearColor[K] = Fog.SunColor[K] = std::max(V[7 + K], 0.0f);
-        Fog.SkyOpacity = std::clamp(V[4], 0.0f, 1.0f), Fog.SkyHalfHeight = V[5] > 0 ? V[5] : V[3];
+        Fog.SkyOpacity = std::clamp(SkyMost, 0.0f, 1.0f), Fog.SkyHalfHeight = V[5] > 0 ? V[5] : V[3];
         // the colour as a script would give it, for who reads no unit: against the sun's light
         for (int K = 0; K < 3; K++)
             Fog.Color[K] = std::sqrt(std::clamp(Fog.LinearColor[K] / std::max(Scene.Sky.SunBrightness, 1.0f), 0.0f, 1.0f));

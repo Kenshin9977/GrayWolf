@@ -42,6 +42,7 @@ namespace Bo4DiskExport
         uint32_t MipSize = 0;
         uint16_t MipWidth = 0, MipHeight = 0;
         std::vector<uint64_t> MipKeys;   // every mip record's package key, widest or not
+        int64_t MipRecords = -1;         // where those records are in the zone
     };
 
     struct ZoneAssets
@@ -157,6 +158,9 @@ namespace Bo4DiskExport
                              const std::string& OutDir, const NameTest& Wants,
                              CoDPackageCache* Packages = nullptr, const StepFn& Step = nullptr,
                              const std::function<void(const std::string&)>& OnReference = nullptr);
+    // A streamed image's mip of Width texels (a cube's six faces), its first level: from Packages, null when it is
+    // not there. What BuildDds gives of the widest one
+    std::unique_ptr<XImageDDS> StreamedMip(ByteView Zone, const ImageInfo& Img, uint32_t Width, CoDPackageCache* Packages);
     // a name-only header: no size and no mips (another zone defines the image)
     inline bool IsReference(const ImageInfo& I) { return I.Width == 0 && I.PayloadSize == 0 && I.MipHash == 0; }
     // A sized image whose pixels are neither read with the zone nor described by a mip record: the

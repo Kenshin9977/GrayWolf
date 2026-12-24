@@ -268,6 +268,7 @@
     <ClCompile Include="MapCollisionWriter.cpp" />
     <ClCompile Include="MapNavmeshWriter.cpp" />
     <ClCompile Include="MapLightsWriter.cpp" />
+    <ClCompile Include="MapLookWriter.cpp" />
     <ClCompile Include="MapMaterials.cpp" />
     <ClCompile Include="ModelViewport.cpp" />
     <ClCompile Include="CastReader.cpp" />
@@ -385,6 +386,7 @@
     <ClInclude Include="CoDIWIDecoder.h" />
     <ClInclude Include="MapSceneExport.h" />
     <ClInclude Include="MapSky.h" />
+    <ClInclude Include="MapLook.h" />
     <ClInclude Include="CoDIWITranslator.h" />
     <ClInclude Include="CoDPackageCache.h" />
     <ClInclude Include="CoDQTangent.h" />

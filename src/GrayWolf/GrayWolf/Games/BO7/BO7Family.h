@@ -102,6 +102,7 @@ namespace BO7Family
         // its lightmap record and its models' light boxes' (pointers; TzLightmap 0: not looked for), as Light lays them out
         int64_t TzLightmap = 0x58, TzBoxes = 0xa0;
         const BakedPages::Layout* Light = &BakedPages::BlackOps7;
+        bool MapLook = false;        // its map's look read (Games/BO7/LevelLook.h): Black Ops 7 only, checked on no other
         float LightUnit = 1000.0f;   // what a baked light of 1 is, cd/m^2 (inferred from the maps' medians: Modern Warfare 4's 1)
         // map_ents: the spawn points' u32 count and pointer (-1: none there), the scriptable
         // instances' count and records (0x60 each)

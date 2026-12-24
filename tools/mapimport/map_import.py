@@ -85,6 +85,11 @@ FOG = globals().get("FOG", True)
 if "--fog" in _ARGS[:-1]:
     FOG = _ARGS[_ARGS.index("--fog") + 1] not in ("off", "0", "false")
 FOG_SCALE = float(globals().get("FOG_SCALE", 1.0))
+# The reflection probes <map>_look.json lists with their images (Black Ops III): each surface reflects the one that weighs
+# the most where it is, by the game's formula (EEVEE; Cycles traces the map itself). False: not drawn.
+PROBES = globals().get("PROBES")   # None: where they show for their cost (look_probes)
+if "--probes" in _ARGS:
+    PROBES = _ARGS[_ARGS.index("--probes") + 1] not in ("off", "0", "false")
 # the map's vision set (extras.vision.post: the game's own tone curve and film, as its reader computed
 # them) in the compositor, under the Standard view at 0 EV, with its bloom. False: none
 VISION = globals().get("VISION", True)
@@ -93,6 +98,7 @@ if "--vision" in _ARGS[:-1]:
 # 16x anisotropic filtering, a user preference: "auto" sets it in a command-line render (-b) only,
 # True for this session (not saved), False never
 ANISOTROPIC = globals().get("ANISOTROPIC", "auto")
+from glob import glob
 from urllib.parse import unquote
 from mathutils import Matrix, Vector
 
@@ -171,6 +177,103 @@ LAMPS_LIVE = (DOC.get("scenes", [{}])[0].get("extras", {}).get("lightmaps") or {
 REFLECTIONS = (DOC.get("scenes") or [{}])[DOC.get("scene", 0)].get("extras", {}).get("reflections")
 if BAKED and (BAKED.get("sun") or REFLECTIONS):
     BAKED_FACES += ("baked_extra",)
+
+
+def look_probes():
+    """the reflection probes of <map>_look.json that have an image, as [(record, values)]; empty when nothing draws them"""
+    name = os.path.join(DIR, os.path.splitext(os.path.basename(GLB))[0] + "_look.json")
+    if PROBES is False or not BAKED or BAKED.get("models_only") or REFLECTIONS or not os.path.exists(name):
+        return []
+    with open(name, encoding="utf-8") as at:
+        found = json.load(at).get("reflection_probes", [])
+    # (Black Ops 4's, without attenuation boxes, change little and may ask for more memory than there is)
+    if PROBES is None and not any(p.get("values", {}).get("attenuation") for p in found):
+        return []
+    return [(p, p.get("values", {})) for p in found
+            if p.get("layout") == "panorama" and "slice" in p and os.path.exists(os.path.join(DIR, p["image"]))]
+
+
+LOOK_PROBES = look_probes()
+if LOOK_PROBES:
+    BAKED_FACES += ("baked_probe",)   # a placement's: the probe it reflects + 1 (x), that probe's exposure as shown (y)
+
+
+def box_weight(b, P):
+    """how much an attenuation box of a probe holds the points P (game units): the product of its sides' fades"""
+    D = (P - np.asarray(b["origin"], np.float32)) @ np.asarray(b["axis"], np.float32).reshape(3, 3).T
+    if b.get("planes"):   # its own (normal, distance, fade), inside where n . p >= distance
+        w = np.ones(len(P), np.float32)
+        for nx, ny, nz, d, fade in b["planes"]:
+            w *= np.clip((D @ np.array((nx, ny, nz), np.float32) + (0.0 if b.get("taken") else fade) - d) / max(fade, 0.1), 0.0, 1.0)
+        return w
+    lo, hi = np.maximum(b["fade"][:3], 0.01), np.maximum(b["fade"][3:], 0.01)
+    return (np.clip((b["high"] + hi - D) / hi, 0.0, 1.0) * np.clip((b["low"] + lo + D) / lo, 0.0, 1.0)).prod(1).astype(np.float32)
+
+
+def look_probe_at(P):
+    """the probe (its place in LOOK_PROBES) each point P (game units) reflects: the game adds them by their weights, the
+    overriding ones first and the level's own for what they leave; the heaviest is taken here. A probe without attenuation
+    boxes holds the inside of its box (the smallest first)"""
+    P = np.asarray(P, np.float32).reshape(-1, 3)
+    own = next((i for i, (_, v) in enumerate(LOOK_PROBES) if v.get("global")), None)
+    best, who = np.zeros(len(P), np.float32), np.full(len(P), -1, np.int32)
+    total = np.zeros(len(P), np.float32)
+    plain = np.full(len(P), np.inf, np.float32)
+    if not len(P):
+        return who
+    least, most = P.min(0), P.max(0)
+    order = sorted(range(len(LOOK_PROBES)), key=lambda i: not LOOK_PROBES[i][1].get("override"))
+    taken = None
+    for i in order:
+        p, v = LOOK_PROBES[i]
+        if i == own or v.get("disabled"):
+            continue
+        if taken is None and not v.get("override"):   # what the overriding ones leave to the others
+            taken = total.copy()
+        boxes = v.get("attenuation")
+        if boxes:
+            near = np.zeros(len(P), bool)
+            for b in boxes:
+                if "reach" not in b:   # its bounds in the world, its fades in
+                    r = (np.maximum(np.add(b["low"], b["fade"][:3]), np.add(b["high"], b["fade"][3:])).clip(0) + 1.0) @ np.abs(
+                        np.asarray(b["axis"], np.float32).reshape(3, 3))
+                    r = np.inf if b.get("planes") else r
+                    b["reach"] = np.subtract(b["origin"], r), np.add(b["origin"], r)
+                lo, hi = b["reach"]
+                if not b.get("taken") and (most >= lo).all() and (least <= hi).all():
+                    near |= ((P >= lo) & (P <= hi)).all(1)
+            at = np.nonzero(near)[0]
+            if not len(at):
+                continue
+            w = np.zeros(len(at), np.float32)
+            for k, b in enumerate(boxes):
+                if k == 0 or not b.get("taken"):
+                    w = np.maximum(w, box_weight(b, P[at]))
+            for b in boxes[1:]:
+                if b.get("taken"):
+                    w *= 1.0 - box_weight(b, P[at])
+            if not v.get("override"):
+                w = np.clip(w - taken[at], 0.0, 1.0)
+            total[at] += w
+            more = w > best[at]
+            best[at[more]], who[at[more]] = w[more], i
+        elif p.get("box"):
+            half = np.asarray(p["box"]["half"], np.float32)
+            D = np.abs((P - np.asarray(p["box"]["center"], np.float32)) @ np.asarray(p["box"]["axis"], np.float32).reshape(3, 3).T)
+            size = float(half.prod())
+            more = (D <= half).all(1) & (size < plain)
+            plain[more], best[more], who[more], total[more] = size, 1.0, i, 1.0
+    if own is not None:
+        who[(who < 0) | (1.0 - total > best)] = own
+    return who
+
+
+def look_probe_values(P, scale):
+    """what a surface at P (game units), its light shown times scale, carries of its probe: its number + 1, its exposure
+    so shown (0: the images hold the light itself)"""
+    who = look_probe_at(P)
+    e = np.array([v.get("exposure", 1.0) for _, v in LOOK_PROBES] + [0.0], np.float32)
+    return np.stack((who + 1, e[who] * scale, np.zeros(len(who))), 1).astype(np.float32)
 # a lightmap whose models' light was not read, on a map without lamps of its own in the render (its sun is live):
 # the lightmap's median on every side of every placed model (a choice), not black models
 UNREAD_CUBE = None
@@ -460,7 +563,7 @@ def is_cutout(index):
 
 # ---- meshes: a glTF mesh read as arrays (every primitive, its triangles numbering their glTF
 # material), then one Blender mesh with a material slot per material used
-ARRAYS = ("pos", "nrm", "uv", "xuv", "col", "wts", "wts1", "lgt", "lmuv", "lm", "npl", "prb")
+ARRAYS = ("pos", "nrm", "uv", "xuv", "col", "wts", "wts1", "lgt", "lmuv", "lm", "npl", "prb", "shown")
 
 
 def stack_uv_sets(m):
@@ -472,7 +575,7 @@ def stack_uv_sets(m):
 def gather(index, world=False):
     src = DOC["meshes"][index]
     pos, nrm, uv, xuv, col, wts, wts1, lgt, lmuv, lm, npl, idx, tmat, lift = [], [], [], [], [], [], [], [], [], [], [], [], [], []
-    prb = []
+    prb, shown = [], []
     base = 0
     for p in src["primitives"]:
         a = p["attributes"]
@@ -496,7 +599,10 @@ def gather(index, world=False):
         # the level's baked light (map_lighting), linear RGB
         light = accessor(a["_BAKED_LIGHT"]) if "_BAKED_LIGHT" in a else np.zeros((len(P), 3), np.float32)
         if LOCAL_EXPOSURE and "_PROBE_EXPOSURE" in a:   # exposed as the game would there (EXPOSURE)
-            light = light * exposure_scale(accessor(a["_PROBE_EXPOSURE"]), P)[:, None]
+            shown.append(exposure_scale(accessor(a["_PROBE_EXPOSURE"]), P))
+            light = light * shown[-1][:, None]
+        else:
+            shown.append(np.ones(len(P), np.float32))
         lgt.append(light)
         # a baked lightmap's UV and its number + 1 (0: none)
         lit = "_LIGHTMAP_UV" in a and "lightmap" in p.get("extras", {})
@@ -516,7 +622,7 @@ def gather(index, world=False):
          "nrm": np.concatenate(nrm).astype(np.float32), "uv": np.concatenate(uv), "xuv": np.concatenate(xuv),
          "col": np.concatenate(col), "wts": np.concatenate(wts), "wts1": np.concatenate(wts1),
          "lgt": np.concatenate(lgt).astype(np.float32),
-         "lmuv": np.concatenate(lmuv), "lm": np.concatenate(lm), "npl": np.concatenate(npl), "prb": np.concatenate(prb).astype(np.float32)}
+         "lmuv": np.concatenate(lmuv), "lm": np.concatenate(lm), "npl": np.concatenate(npl), "prb": np.concatenate(prb).astype(np.float32), "shown": np.concatenate(shown)}
     lift = np.concatenate(lift)
     if lift.any():
         g["pos"] = g["pos"] + g["nrm"] * lift[:, None]
@@ -602,6 +708,17 @@ def make_mesh(name, g, origin=None):
             me.attributes.new("graywolf_no_primary", "INT", "POINT").data.foreach_set("value", g["npl"].astype(np.int32))
     if g["prb"].any():
         me.attributes.new("graywolf_probe", "FLOAT", "POINT").data.foreach_set("value", g["prb"])
+    if LOOK_PROBES and g["lgt"].any():
+        # the world's: a face names two probes at most, its corners', with their exposures; a corner says how much it is
+        # the second's, and how its light is shown (look_reflection_group)
+        who = look_probe_at(g["pos"] / SCALE)[g["tris"]]
+        one, two = who[:, 0], np.where(who[:, 1] != who[:, 0], who[:, 1], who[:, 2])
+        e = np.array([v.get("exposure", 1.0) for _, v in LOOK_PROBES] + [0.0], np.float32)
+        me.attributes.new("look_probe", "FLOAT_COLOR", "FACE").data.foreach_set(
+            "color", np.stack((one + 1, two + 1, e[one], e[two]), 1).astype(np.float32).ravel())
+        second = (who == two[:, None]) & (one != two)[:, None]
+        me.attributes.new("look_blend", "FLOAT_VECTOR", "CORNER").data.foreach_set("vector", np.stack(
+            (second.ravel(), g["shown"][idx], np.zeros(len(idx))), 1).astype(np.float32).ravel())
     me.uv_layers.active_index = 0
     c = g["col"]
     if (c != 255).any() or any(wants_vertex_alpha(SIDECAR.get(DOC["materials"][int(m)].get("name", ""))) for m in mats if m >= 0):
@@ -770,17 +887,37 @@ def cube_of(n):
     if LOCAL_EXPOSURE and e and len(e) == 4:
         s = float(exposure_scale([e[0]], [e[1:4]])[0])
         c = [x * s for x in c]
-    if len(BAKED_FACES) > 6:
+    if "baked_extra" in BAKED_FACES:
         c = list(c) + list(n["extras"].get("baked_extra") or [0.0] * 3)
+    if LOOK_PROBES:
+        c = list(c) + placed_probe(n, e)
     return c
+
+
+PLACED_PROBES = {}
+
+
+def placed_probe(n, e):
+    """look_probe_values of a placement, by where its light was taken (all of the map's worked out at once)"""
+    if not PLACED_PROBES:
+        at = [x for x in (m.get("extras", {}).get("baked_light_exposure") for m in nodes) if x and len(x) == 4]
+        P = np.array([x[1:4] for x in at] or [(0.0, 0.0, 0.0)], np.float32)
+        s = exposure_scale([x[0] for x in at] or [1.0], P) if LOCAL_EXPOSURE else np.ones(len(P), np.float32)
+        PLACED_PROBES.update(zip(map(tuple, P.tolist()), look_probe_values(P, s).tolist()))
+    key = tuple(np.array(e[1:4], np.float32).tolist()) if e and len(e) == 4 else None
+    return PLACED_PROBES.get(key, [0.0] * 3)
+
+
+def set_values(ob, c):
+    for k, f in enumerate(BAKED_FACES):
+        ob[f] = c[k * 3:k * 3 + 3]
 
 
 def set_cube(ob, n):
     """a placed model's baked light (an ambient cube: +X, -X, +Y, -Y, +Z, -Z) as its properties"""
     c = cube_of(n)
     if c:
-        for k, f in enumerate(BAKED_FACES):
-            ob[f] = c[k * 3:k * 3 + 3]
+        set_values(ob, c)
 
 
 # Black Ops II's distance fade (a light's extras "falloff" and "d_attenuation", game units), as the
@@ -1302,7 +1439,7 @@ if GN_POINTS and INSTANCES == "objects":
             ob = bpy.data.objects.new(me.name, me)   # linked duplicates: one mesh per model
             ob["placement"] = nm
             if any(cb):
-                set_cube(ob, {"extras": {"baked_light_cube": cb[:18], "baked_extra": cb[18:]}})
+                set_values(ob, cb)
             ob.matrix_world = m
             cc.objects.link(ob)
         counts["instances"] += len(cp)
@@ -2479,10 +2616,97 @@ def fog_color(tree, lin, col, view):
     return pick(mix.outputs, "Result_Color")
 
 
-def fog_sky(lin, col, start, half, hh, most=1.0):
+def sky_bands(bands):
+    """What the game's sky shader lays on its panorama by the view (extras.sky_bands, Black Ops 4: clouds, far hills), on
+    the world's background, under the fog: the formula is MapScene.h's SkyBand. Returns how many"""
+    nt = scene.world.node_tree if scene.world is not None and scene.world.use_nodes else None
+    bg = next((n for n in nt.nodes if n.type == "BACKGROUND" and n.inputs["Color"].is_linked), None) if nt else None
+    if bg is None:
+        return 0
+    axis = nt.nodes.new("ShaderNodeSeparateXYZ")
+    view = nt.nodes.new("ShaderNodeTexCoord").outputs["Generated"]
+    nt.links.new(view, axis.inputs[0])
+    under, done = bg.inputs["Color"].links[0].from_socket, 0
+    for b in bands:
+        files = [os.path.join(DIR, b[k]) if b.get(k) else "" for k in ("color", "alpha")]
+        if not all(f and os.path.exists(f) for f in files):
+            continue
+        turned = fmath(nt, "SUBTRACT", fmath(nt, "ARCTAN2", axis.outputs[1], axis.outputs[0]), math.radians(b["turn"]))
+        around = fmath(nt, "WRAP", turned, math.pi, -math.pi)
+        rise = fmath(nt, "MULTIPLY", fmath(nt, "ADD", axis.outputs[2], b["offset"]), b["scale"])
+        down = fmath(nt, "MULTIPLY_ADD", fmath(nt, "SUBTRACT", 1.0, rise), b["tile"], b["shift"][1])
+        at = nt.nodes.new("ShaderNodeCombineXYZ")
+        nt.links.new(fmath(nt, "MULTIPLY_ADD", around, -b["repeat"] / math.pi, b["shift"][0]), at.inputs[0])
+        nt.links.new(one_minus(nt, down, 0), at.inputs[1])
+        seen, sun = [], b.get("sun_lit")
+        spaces = ["sRGB" if b.get("srgb") else "Non-Color", "Non-Color"]
+        if sun:
+            files, spaces = files + [os.path.join(DIR, sun["color"])], spaces + spaces[:1]
+        for f, space in zip(files, spaces):
+            tex = nt.nodes.new("ShaderNodeTexImage")
+            tex.image = bpy.data.images.load(f, check_existing=True)
+            tex.image.colorspace_settings.name = space
+            tex.extension = "CLIP" if b.get("once") else "REPEAT"
+            nt.links.new(at.outputs[0], tex.inputs[0])
+            seen.append(tex.outputs["Color"])
+        split = nt.nodes.new("ShaderNodeSeparateColor")
+        nt.links.new(seen[1], split.inputs[0])
+        alpha = split.outputs[0]
+        color = seen[0]
+        if sun:
+            def lobe(toward, power):
+                d = nt.nodes.new("ShaderNodeVectorMath")
+                d.operation = "DOT_PRODUCT"
+                nt.links.new(view, d.inputs[0])
+                d.inputs[1].default_value = toward
+                return fmath(nt, "POWER", fmath(nt, "MULTIPLY", d.outputs["Value"], 1.0, clamp=True), power)
+            color = mix(nt, "RGBA", lobe(sun["sun"], sun["lobe"]), color, seen[2])
+        color = vmath(nt, "MULTIPLY", color, tuple(b["tint"]))
+        if sun:
+            grey = nt.nodes.new("ShaderNodeVectorMath")
+            grey.operation = "DOT_PRODUCT"
+            nt.links.new(color, grey.inputs[0])
+            grey.inputs[1].default_value = [k * sun["glow_gain"] for k in (0.3, 0.6, 0.1)]
+            color = mix(nt, "RGBA", lobe(sun["glow"], sun["glow_lobe"]), color, fmath(nt, "POWER", grey.outputs["Value"], sun["glow_curve"]))
+        color = vmath(nt, "SCALE", color, scale=b["unit"])
+        cover = fmath(nt, "MULTIPLY", fmath(nt, "POWER", alpha, b["power"]), b["opacity"])
+        if b.get("laid"):
+            color = vmath(nt, "ADD", color, vmath(nt, "SCALE", under, scale=one_minus(nt, alpha, 0)))
+            cover = fmath(nt, "MULTIPLY", cover, fmath(nt, "MULTIPLY", down, 10.0, clamp=True))   # gone straight up
+        cover = fmath(nt, "MULTIPLY", cover, fmath(nt, "MULTIPLY", fmath(nt, "GREATER_THAN", rise, 0.0), fmath(nt, "LESS_THAN", rise, 1.0)))
+        under, done = mix(nt, "RGBA", cover, under, color), done + 1
+    if done:
+        nt.links.new(under, bg.inputs["Color"])
+        print("GrayWolf: the sky: %d pictures laid on its panorama (clouds, far hills)" % done)
+    return done
+
+
+def fog_near(tree, lin, view):
+    """the share of the fog's sun colour in a view: sat((cos - sun_cos[1]) / (sun_cos[0] - sun_cos[1]))"""
+    c0, c1 = lin["sun_cos"]
+    cos = vmath(tree, "DOT_PRODUCT", view, tuple(lin["sun_dir"])).node.outputs["Value"]
+    return fmath(tree, "MULTIPLY_ADD", cos, 1.0 / (c0 - c1), -c1 / (c0 - c1), clamp=True)
+
+
+def fog_most(tree, f, lin, view):
+    """the fog's most opacity in a view: max_opacity, drawn to linear.sun_opacity near its sun"""
+    most, sun = float(f.get("max_opacity", 1.0)), lin.get("sun_opacity", f.get("max_opacity", 1.0))
+    if abs(sun - most) < 1e-6 or abs(lin["sun_cos"][0] - lin["sun_cos"][1]) < 1e-5:
+        return most
+    return fmath(tree, "MULTIPLY_ADD", fog_near(tree, lin, view), sun - most, most)
+
+
+def eye_height():
+    """the height (game units) a sky's shader takes the eye at, as it does not know it: the lamps' middle one"""
+    heights = sorted(o.matrix_world.translation.z for o in scene.objects if o.type == "LIGHT") or [0.0]
+    return heights[len(heights) // 2] / SCALE
+
+
+def fog_sky(lin, col, start, half, hh, most=1.0, caps=False, base=0.0, whole=None):
     """The sky (the world's background) through the fog, as the game draws it: an infinite ray's
     opacity 1 - 2^(start / half - hh / (half sin(elevation))), whole below the horizon (times MOST: the
-    sky's own max_opacity); the eye taken at base_height (the world's shader does not know its height)"""
+    sky's own max_opacity, or CAPS stopped at it); the eye taken at base_height (the world's shader does not know its height).
+    With linear.sky.rise (Black Ops III), the sky is a ray that long, the eye at the lamps' height (WHOLE: the fog)"""
     nt = scene.world.node_tree if scene.world is not None and scene.world.use_nodes else None
     bg = next((n for n in nt.nodes if n.type == "BACKGROUND" and n.inputs["Color"].is_linked), None) if nt else None
     if bg is None:
@@ -2503,10 +2727,20 @@ def fog_sky(lin, col, start, half, hh, most=1.0):
                 n.inputs[i].default_value = v
         return n.outputs[0]
 
-    depth = m("MAXIMUM", m("SUBTRACT", m("DIVIDE", hh / half, m("MAXIMUM", z.outputs[2], 1e-4)), start / half), 0.0)
+    far = (lin.get("sky") or {}).get("rise", 0.0) * SCALE
+    if far > 0:
+        k = math.log(2.0) / hh
+        x = m("MULTIPLY", z.outputs[2], far * k)
+        x = m("MAXIMUM", m("ADD", x, m("MULTIPLY", m("COMPARE", x, 0.0, 1e-3), 2e-3)), -60.0)
+        mean = m("DIVIDE", m("SUBTRACT", 1.0, m("EXPONENT", m("MULTIPLY", x, -1.0))), x)
+        dense = math.exp(max(-60.0, min(60.0, -k * (eye_height() * SCALE - base))))
+        depth = m("MAXIMUM", m("SUBTRACT", m("MULTIPLY", mean, far * math.log(2.0) / half * dense), start / half), 0.0)
+        most = fog_most(nt, whole, lin, view)
+    else:
+        depth = m("MAXIMUM", m("SUBTRACT", m("DIVIDE", hh / half, m("MAXIMUM", z.outputs[2], 1e-4)), start / half), 0.0)
     fac = m("SUBTRACT", 1.0, m("POWER", 2.0, m("MULTIPLY", depth, -1.0)))
-    if most < 1.0:
-        fac = m("MULTIPLY", fac, most)
+    if not isinstance(most, float) or most < 1.0:
+        fac = m("MINIMUM" if caps else "MULTIPLY", fac, most)
     if lin.get("unit") == "light":   # the panorama's texels are in the game's unit too, the background's strength theirs
         k = max(bg.inputs["Strength"].default_value, 1e-9)
         lin, col = dict(lin, sun_color=[c / k for c in lin["sun_color"]]), [c / k for c in col]
@@ -2560,17 +2794,23 @@ def ray_sky(ray, col):
     nt.links.new(mix(nt, "RGBA", fac, bg.inputs["Color"].links[0].from_socket, color), bg.inputs["Color"])
 
 
-def haze_light(tree, f, view):
+def haze_light(tree, f, view, far=None):
     """what the haze (extras.fog, model "atmosphere") sheds along a view (a direction socket), before the share of the ray
-    it takes: in_scatter (3 / (16 pi) (1 + cos^2) air + (1 - g^2) / (4 pi (1 + g cos)^2) haze)"""
+    it takes: in_scatter (3 / (16 pi) (1 + cos^2) air + (1 - g^2) / (4 pi (1 + g cos)^2) haze). Black Ops III (air_phase):
+    the air's cos no less than 0 toward the sun, or its light the same all around; the haze coming in with the distance FAR"""
     dot = tree.nodes.new("ShaderNodeVectorMath")
     dot.operation = "DOT_PRODUCT"
     tree.links.new(view, dot.inputs[0])
     dot.inputs[1].default_value = f["sun_dir"]
     c, g = dot.outputs["Value"], f["haze_g"]
-    air = fmath(tree, "MULTIPLY", fmath(tree, "MULTIPLY_ADD", c, c, 1.0), 3 / (16 * math.pi))
+    up = fmath(tree, "MAXIMUM", fmath(tree, "MULTIPLY", c, -1.0), 0.0) if f.get("air_phase") == "toward" else c
+    air = 1.0 if f.get("air_phase") == "even" else fmath(tree, "MULTIPLY", fmath(tree, "MULTIPLY_ADD", up, up, 1.0), 3 / (16 * math.pi))
     near = fmath(tree, "MULTIPLY_ADD", c, g, 1.0)
     haze = fmath(tree, "DIVIDE", (1 - g * g) / (4 * math.pi), fmath(tree, "MULTIPLY", near, near))
+    if far is not None and "haze_start" in f:
+        k = 1.0 / (f["haze_fade"] + 1e-4)
+        haze = fmath(tree, "MULTIPLY", haze, max(0.0, min(1.0, (far - f["haze_start"]) * k)) if isinstance(far, float) else
+                     fmath(tree, "MULTIPLY_ADD", far, k, -f["haze_start"] * k, clamp=True))
     side = [[a * s * FOG_SCALE for a, s in zip(f[k], f["in_scatter"])] for k in ("air", "haze")]
     return vmath(tree, "ADD", vmath(tree, "SCALE", side[0], scale=air), vmath(tree, "SCALE", side[1], scale=haze))
 
@@ -2606,18 +2846,20 @@ def haze_sky(f):
     view = nt.nodes.new("ShaderNodeTexCoord").outputs["Generated"]   # in a world: the ray's direction
     z = nt.nodes.new("ShaderNodeSeparateXYZ")
     nt.links.new(view, z.inputs[0])
-    far, half = f["sky_distance"], f.get("half_height", 0.0)
-    heights = sorted(o.matrix_world.translation.z for o in scene.objects if o.type == "LIGHT") or [0.0]
-    eye = heights[len(heights) // 2] / SCALE
-    dense = 2.0 ** (-max(0.0, eye - f["base_height"]) / half) if half > 0 else 1.0
-    depth = fmath(nt, "MULTIPLY", haze_height(nt, f, fmath(nt, "MULTIPLY", z.outputs[2], far)), far * dense)
+    own = f.get("sky") or {}   # Black Ops III: a ray that long, a half height of its own
+    far, half = f["sky_distance"], own.get("half_height", f.get("half_height", 0.0))
+    over = eye_height() - f["base_height"]
+    if not f.get("below_base"):
+        over = max(0.0, over)
+    dense = 2.0 ** max(-60.0, min(60.0, -over / half)) if half > 0 else 1.0
+    depth = fmath(nt, "MULTIPLY", haze_height(nt, dict(f, half_height=half), fmath(nt, "MULTIPLY", z.outputs[2], own.get("rise", far))), far * dense)
     t = haze_through(nt, f, depth)
     k, b = f["sky_fade"]
     if k > 0:
         up = fmath(nt, "ARCSINE", z.outputs[2]) if f.get("sky_fade_over") == "elevation" else z.outputs[2]
         t = mix(nt, "RGBA", fmath(nt, "MULTIPLY_ADD", up, k, b, clamp=True), t, (1.0, 1.0, 1.0, 1.0))
     # (the background's strength is the light's unit: the haze's light is in it already)
-    added = vmath(nt, "MULTIPLY", vmath(nt, "SUBTRACT", (1.0, 1.0, 1.0), t), haze_light(nt, f, view))
+    added = vmath(nt, "MULTIPLY", vmath(nt, "SUBTRACT", (1.0, 1.0, 1.0), t), haze_light(nt, f, view, own.get("rise")))
     added = vmath(nt, "SCALE", added, scale=1.0 / max(bg.inputs["Strength"].default_value, 1e-6))
     c = vmath(nt, "ADD", vmath(nt, "MULTIPLY", bg.inputs["Color"].links[0].from_socket, t), added)
     nt.links.new(c, bg.inputs["Color"])
@@ -2654,6 +2896,22 @@ def fade_multiply(nt, fog):
     nt.links.new(color_power(nt, mix(nt, "RGBA", gn.outputs[0], c, (1.0, 1.0, 1.0, 1.0)), 2.2), tint.inputs["Color"])
 
 
+def fogged_group(fog):
+    """the node group 'GrayWolf Fogged': a surface's shader behind the group FOG (Factor, Color), as much as its alpha shows"""
+    w = bpy.data.node_groups.new("GrayWolf Fogged", "ShaderNodeTree")
+    w.interface.new_socket("Shader", in_out="INPUT", socket_type="NodeSocketShader")
+    w.interface.new_socket("Alpha", in_out="INPUT", socket_type="NodeSocketFloat").default_value = 1.0
+    w.interface.new_socket("Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
+    gi, go, gn, em, over = (w.nodes.new(k) for k in ("NodeGroupInput", "NodeGroupOutput", "ShaderNodeGroup", "ShaderNodeEmission", "ShaderNodeMixShader"))
+    gn.node_tree = fog
+    w.links.new(gn.outputs[1], em.inputs["Color"])
+    w.links.new(fmath(w, "MULTIPLY", gn.outputs[0], gi.outputs["Alpha"]), over.inputs[0])
+    w.links.new(gi.outputs["Shader"], over.inputs[1])
+    w.links.new(em.outputs[0], over.inputs[2])
+    w.links.new(over.outputs[0], go.inputs[0])
+    return w
+
+
 def apply_fog(f):
     """The game's height fog (extras.fog, game units) on every material but the sky's: a Mix
     Shader toward an emission of the fog colour (sRGB made linear, times FOG_SCALE) by the opacity
@@ -2669,7 +2927,7 @@ def apply_fog(f):
     materials fogged."""
     global FOG_SCALE
     if (f.get("linear") or f.get("model") in ("ray", "atmosphere")) and LAMP_SCALE:
-        glow = isinstance(f.get("linear"), dict) and f["linear"].get("unit") == "light"   # (a ray's is its colour)
+        glow = isinstance(f.get("linear"), dict) and f["linear"].get("unit") == "light" or f.get("unit") == "light"   # (a ray's is its colour)
         FOG_SCALE *= GLOW_UNIT if glow and GLOW_UNIT is not None else LAMP_SCALE / math.pi   # a fog in the unit of the game's lights, as they are drawn here
     u = SCALE
     start, half, hh, base, end = (float(f.get(k, 0.0)) * u for k in ("start", "half_distance", "half_height", "base_height", "end"))
@@ -2684,6 +2942,7 @@ def apply_fog(f):
         return 0
     col = [((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92 for c in f.get("color", (0.5, 0.5, 0.5))]
     lin = None if ray else f.get("linear")
+    caps = str((lin or {}).get("opacity", "")).startswith("min")
     if shown:
         col = [c ** 2.2 for c in f["color"]]
     col = [c * FOG_SCALE for c in (ray["linear"] if ray else lin["color"] if lin else col)]
@@ -2722,14 +2981,15 @@ def apply_fog(f):
         depth = m("MAXIMUM", m("MULTIPLY_ADD", m("MULTIPLY", d, math.log(2.0) / half), dens, -start / half), 0.0)
     else:
         depth = m("MULTIPLY", m("DIVIDE", m("MAXIMUM", m("SUBTRACT", d, start), 0.0), half), dens)
-    fac = m("MULTIPLY", m("SUBTRACT", 1.0, m("POWER", 2.0, m("MULTIPLY", depth, -1.0))), float(f.get("max_opacity", 1.0)), clamp=True)
-    if shown and hh <= 0:
-        fac = (m("SUBTRACT", 1.0, m("POWER", 2.0, m("MULTIPLY", m("MAXIMUM", m("SUBTRACT", d, start), 0.0), -1.0 / half)), clamp=True) if end <= 0 else
-               m("MULTIPLY_ADD", d, 1.0 / (end - start), -start / (end - start), clamp=True))
     toward = N.new("ShaderNodeVectorMath")   # the view's direction: from the eye
     toward.operation = "SCALE"
     toward.inputs["Scale"].default_value = -1.0
     L.new(geo.outputs["Incoming"], toward.inputs[0])
+    most = fog_most(g, f, lin, toward.outputs[0]) if lin and "sun_opacity" in lin else float(f.get("max_opacity", 1.0))
+    fac = m("MINIMUM" if caps else "MULTIPLY", m("SUBTRACT", 1.0, m("POWER", 2.0, m("MULTIPLY", depth, -1.0))), most, clamp=True)
+    if shown and hh <= 0:
+        fac = (m("SUBTRACT", 1.0, m("POWER", 2.0, m("MULTIPLY", m("MAXIMUM", m("SUBTRACT", d, start), 0.0), -1.0 / half)), clamp=True) if end <= 0 else
+               m("MULTIPLY_ADD", d, 1.0 / (end - start), -start / (end - start), clamp=True))
     near = None
     if ray:   # the Infinity Ward games': even at every height, clamped at its opacity, another density and colour near the sun
         def through(h):
@@ -2745,7 +3005,9 @@ def apply_fog(f):
         rise = m("DIVIDE", m("MULTIPLY", z_of(toward.outputs[0]), d), u)
         dense = haze_height(g, air, rise)
         if air.get("half_height", 0.0) > 0:
-            above = m("MAXIMUM", m("SUBTRACT", m("DIVIDE", hc, u), air["base_height"]), 0.0)
+            above = m("SUBTRACT", m("DIVIDE", hc, u), air["base_height"])
+            if not air.get("below_base"):
+                above = m("MAXIMUM", above, 0.0)
             dense = m("MULTIPLY", dense, m("POWER", 2.0, m("DIVIDE", above, -air["half_height"])))
         away = m("MULTIPLY_ADD", d, air["distance_scale"] / u, -air["start"])
         if air.get("max_distance", 0.0) > 0:
@@ -2757,7 +3019,7 @@ def apply_fog(f):
         L.new(taken, grey.inputs[0])
         grey.inputs[1].default_value = (0.2126, 0.7152, 0.0722)
         fac = grey.outputs["Value"]
-        added = vmath(g, "SCALE", vmath(g, "MULTIPLY", taken, haze_light(g, air, toward.outputs[0])), scale=m("DIVIDE", 1.0, m("MAXIMUM", fac, 1e-5)))
+        added = vmath(g, "SCALE", vmath(g, "MULTIPLY", taken, haze_light(g, air, toward.outputs[0], m("DIVIDE", d, u))), scale=m("DIVIDE", 1.0, m("MAXIMUM", fac, 1e-5)))
         haze_sky(air)
     go = N.new("NodeGroupOutput")
     L.new(fac, go.inputs[0])
@@ -2765,10 +3027,11 @@ def apply_fog(f):
     L.new(added if air else ray_color(g, ray, col, near) if ray else fog_color(g, lin, col, toward.outputs[0]), go.inputs[1])
     if lin:
         own = lin.get("sky") or {}
-        fog_sky(lin, col, start, half, own.get("half_height", hh / u) * u, own.get("max_opacity", 1.0))
+        fog_sky(lin, col, start, half, own.get("half_height", hh / u) * u, own.get("max_opacity", 1.0), caps, base, f)
     sky = {s.material for o in SKY_OBJECTS for s in o.material_slots if s.material is not None}
     done = 0
     lit = {row[0] for row in LIT}
+    whole = None if shown else fogged_group(g)
     for mat in bpy.data.materials:
         # (a multiply decal: what it darkens is fogged already)
         if not mat.use_nodes or mat in sky or mat.get("greyhoundx_sky") or mat.get("graywolf_multiply"):
@@ -2780,6 +3043,20 @@ def apply_fog(f):
         if not outs:
             continue
         out = outs[0]
+        if whole is not None:   # (one node and two links a surface: a link made is what an import's time goes to)
+            a = next((n.inputs["Alpha"] for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            for out in outs:
+                fogged = nt.nodes.new("ShaderNodeGroup")
+                fogged.node_tree = whole
+                fogged.location = (out.location.x - 200, out.location.y)
+                nt.links.new(out.inputs["Surface"].links[0].from_socket, fogged.inputs["Shader"])
+                if a is not None and a.is_linked:
+                    nt.links.new(a.links[0].from_socket, fogged.inputs["Alpha"])
+                elif a is not None and a.default_value < 1.0:
+                    fogged.inputs["Alpha"].default_value = a.default_value
+                nt.links.new(fogged.outputs[0], out.inputs["Surface"])
+            done += 1
+            continue
         gn = nt.nodes.new("ShaderNodeGroup")
         gn.node_tree = g
         gn.location = (out.location.x - 400, out.location.y - 300)
@@ -3265,6 +3542,241 @@ def probe_levels():
     return out
 
 
+GUTTER = 1   # texels each side of a panorama of the atlas, the other side's: it reads across its seam
+
+
+def look_atlas():
+    """Every panorama of LOOK_PROBES in one image (a material has few to spare), each whole and averaged over 64 x 32 and
+    16 x 8 texels a probe, side by side; as many columns of probes as 16384 rows need. (image, columns, rows of probes,
+    the three widths, the probes' walls: a row a probe, the point it was taken from (alpha 1; 0 for the level's own, which
+    has no walls) then six (normal, distance from that point))"""
+    w = 256
+    rows = min(len(LOOK_PROBES), 16384 // (w // 2))
+    cols = -(-len(LOOK_PROBES) // rows)
+    widths = (w, w // 4, w // 16)
+    across = sum(widths) + 2 * GUTTER * len(widths)
+    out = np.ones((rows * w // 2, cols * across, 4), np.float32)
+    pages = {}
+    walls = np.zeros((len(LOOK_PROBES), 7, 4), np.float32)
+    walls[:, 1:, 3] = -65504.0
+    el, az = (np.arange(w // 2) + 0.5) / (w // 2) * np.pi, (0.5 - (np.arange(w) + 0.5) / w) * 2 * np.pi
+    ways = np.stack((np.sin(el)[:, None] * np.cos(az), np.sin(el)[:, None] * np.sin(az), np.repeat(np.cos(el)[:, None], w, 1)), 2)
+    for i, (p, v) in enumerate(LOOK_PROBES):
+        pages.setdefault((p["image"], p["slices"]), []).append((p["slice"], i))
+        if v.get("global") or "box" not in p:
+            continue
+        axis, half, at = (np.asarray(p["box"][k], np.float64) for k in ("axis", "half", "center"))
+        cuts = v.get("walls") or [(*(s * a), s * (a @ at) - h) for a, h in zip(axis.reshape(3, 3), half) for s in (1.0, -1.0)]
+        walls[i, 0] = (*p["origin"], 1.0)
+        for k, (*n, d) in enumerate(cuts):
+            walls[i, k + 1] = (*n, d - np.dot(n, p["origin"]))
+    for (name, slices), mine in pages.items():
+        src = bpy.data.images.load(os.path.join(DIR, name), check_existing=False)
+        sw, sh = src.size
+        px = np.empty(sw * sh * 4, np.float32)
+        src.pixels.foreach_get(px)
+        bpy.data.images.remove(src)
+        px = px.reshape(sh, sw, 4)[::-1, :, :3]   # from the top
+        for k, i in mine:
+            one = px[k * sh // slices:(k + 1) * sh // slices]
+            if sw != w:   # another game's size: the nearest texels
+                one = one[np.arange(w // 2) * one.shape[0] // (w // 2)][:, np.arange(w) * sw // w]
+            axis = np.asarray(p.get("box", {}).get("axis") or np.eye(3), np.float32).reshape(3, 3)
+            if "exposure" in p["values"] and np.abs(axis - np.eye(3)).max() > 1e-3:   # taken along the probe's own axes: turned to the world's
+                d = ways @ axis.T
+                a, b = (0.5 - np.arctan2(d[..., 1], d[..., 0]) / (2 * np.pi)) * w - 0.5, np.arccos(np.clip(d[..., 2], -1.0, 1.0)) / np.pi * (w // 2) - 0.5
+                l, t = np.floor(a).astype(int), np.floor(b).astype(int)
+                fa, fb = (a - l)[..., None], (b - t)[..., None]
+                t, u = np.clip(t, 0, w // 2 - 1), np.clip(t + 1, 0, w // 2 - 1)
+                one = (one[t, l % w] * (1 - fa) + one[t, (l + 1) % w] * fa) * (1 - fb) + (one[u, l % w] * (1 - fa) + one[u, (l + 1) % w] * fa) * fb
+            x = i // rows * across
+            for j, wide in enumerate(widths):
+                s = w // wide
+                a = one.reshape(wide // 2, s, wide, s, 3).mean((1, 3)) if s > 1 else one
+                y = i % rows * (wide // 2)
+                out[y:y + wide // 2, x:x + wide + 2 * GUTTER, :3] = np.concatenate((a[:, -GUTTER:], a, a[:, :GUTTER]), 1)
+                x += wide + 2 * GUTTER
+    im = bpy.data.images.new("GrayWolf reflection probes", out.shape[1], out.shape[0], float_buffer=True)
+    im.colorspace_settings.name = "Non-Color"
+    im.pixels.foreach_set(out[::-1].ravel())
+    im.pack()
+    rooms = bpy.data.images.new("GrayWolf reflection probes' walls", 7, len(LOOK_PROBES), float_buffer=True)
+    rooms.colorspace_settings.name = "Non-Color"
+    rooms.use_half_precision, rooms.alpha_mode = False, "CHANNEL_PACKED"   # numbers, not a see-through colour
+    rooms.pixels.foreach_set(walls.ravel())
+    rooms.pack()
+    return im, cols, rows, widths, rooms
+
+
+def two_channels(path):
+    """an image of two channels of 8 bits: Blender opens no such DDS, its first level is read here"""
+    if not path.lower().endswith(".dds"):
+        return file_image("../images/" + os.path.basename(path), False)
+    with open(path, "rb") as at:
+        b = at.read()
+    h, w = np.frombuffer(b, "<u4", 2, 12)
+    start = 148 if b[84:88] == b"DX10" else 128
+    if len(b) < start + w * h * 2:
+        return None
+    a = np.ones((h, w, 4), np.float32)
+    a[..., 2] = 0.0
+    a[..., :2] = np.frombuffer(b, np.uint8, w * h * 2, start).reshape(h, w, 2)[::-1] / 255.0
+    im = bpy.data.images.new(os.path.splitext(os.path.basename(path))[0], int(w), int(h), float_buffer=True)
+    im.colorspace_settings.name = "Non-Color"
+    im.pixels.foreach_set(a.ravel())
+    im.pack()
+    return im
+
+
+def look_reflection_group(atlas):
+    """the node group 'GrayWolf probe reflection': what a surface reflects of its probe, as Black Ops III's light shaders
+    add it (g the gloss, s = 1 - g, r^4 = 2 / (2^(17 g) + 2)): c x sat(ao + (n.v + ao)^(r^2) - 1) x (F0 a + (1 - F0) b), a and
+    b the game's own table over (n.v, g) ($env_brdf_generic: green and red; not exported: its fit as Black Ops II's shaders
+    have it, inferred). c, of the light D there (its luminance):
+    - a probe's: S = its cube x exposure, toward where the mirrored view meets its walls (t away, q from where the cube was
+      taken) at level 5 s + sqrt(2 t / |q|) - 0.8448, and c = S k D / (k D + lum S), k = max(9.13681 n.v 2^(6.85741 - 10 s),
+      9.70809 n.v 2^(7.085 - 5 s - 10.079525 s^2), 1.26816)
+    - the level's own, where no other is: its cube toward the mirrored view, level 5 s, x lerp(D, exposure, g).
+    It takes the surface's shader and gives it with its reflection"""
+    im, cols, rows, widths, rooms = atlas
+    found = glob(os.path.join(DIR, "..", "images", "*env_brdf_generic.*"))
+    table = two_channels(found[0]) if found else None
+    ng = bpy.data.node_groups.new("GrayWolf probe reflection", "ShaderNodeTree")
+    for name, sort, v in (("Shader", "Shader", None), ("Normal", "Vector", None), ("Roughness", "Float", 0.5), ("Level", "Float", 0.5),
+                          ("Metallic", "Float", 0.0), ("Base", "Color", (0.0, 0.0, 0.0, 1.0)), ("Light", "Color", (0.0, 0.0, 0.0, 1.0)),
+                          ("Placed", "Color", (0.0, 0.0, 0.0, 1.0)), ("Occlusion", "Float", 1.0), ("Alpha", "Float", 1.0)):
+        s = ng.interface.new_socket(name, in_out="INPUT", socket_type="NodeSocket" + sort)
+        if v is not None:
+            s.default_value = v
+    ng.interface.new_socket("Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
+    gi, go = ng.nodes.new("NodeGroupInput"), ng.nodes.new("NodeGroupOutput")
+    N = gi.outputs["Normal"]
+    f0 = mix(ng, "RGBA", gi.outputs["Metallic"], vmath(ng, "SCALE", (0.08, 0.08, 0.08), scale=gi.outputs["Level"]), gi.outputs["Base"])
+    square = fmath(ng, "POWER", fmath(ng, "MAXIMUM", gi.outputs["Roughness"], 0.05), 2.0)
+    p = fmath(ng, "MAXIMUM", fmath(ng, "SUBTRACT", fmath(ng, "DIVIDE", 2.0, fmath(ng, "MULTIPLY", square, square)), 2.0), 1.0)
+    g = fmath(ng, "DIVIDE", fmath(ng, "LOGARITHM", p, 2.0), 17.0, clamp=True)
+    eye = ng.nodes.new("ShaderNodeNewGeometry").outputs["Incoming"]
+    toward = vmath(ng, "REFLECT", vmath(ng, "MULTIPLY", eye, (-1.0, -1.0, -1.0)), N)
+
+    def carried(sort, name):
+        at, xyz = ng.nodes.new("ShaderNodeAttribute"), ng.nodes.new("ShaderNodeSeparateXYZ")
+        at.attribute_type, at.attribute_name = sort, name
+        ng.links.new(at.outputs["Vector"], xyz.inputs[0])
+        return [*xyz.outputs, at.outputs["Alpha"]]
+    face, corner, placed = carried("GEOMETRY", "look_probe"), carried("GEOMETRY", "look_blend"), carried("INSTANCER", "baked_probe")
+    # where a face goes from a probe to another, each sample of a pixel takes one of the two, as many as its share
+    dice = ng.nodes.new("ShaderNodeTexWhiteNoise")
+    ng.links.new(vmath(ng, "SCALE", ng.nodes.new("ShaderNodeNewGeometry").outputs["Position"], scale=977.0), dice.inputs["Vector"])
+    second = fmath(ng, "LESS_THAN", dice.outputs["Value"], fmath(ng, "MULTIPLY_ADD", corner[0], 1.002, -0.001))
+    number = fmath(ng, "ADD", mix(ng, "FLOAT", second, face[0], face[1]), placed[0])
+    exposed = fmath(ng, "MULTIPLY_ADD", mix(ng, "FLOAT", second, face[2], face[3]), corner[1], placed[1])
+    number = fmath(ng, "SUBTRACT", fmath(ng, "ROUND", number), 1.0)
+    there = fmath(ng, "GREATER_THAN", number, -0.5)
+    column = fmath(ng, "FLOOR", fmath(ng, "DIVIDE", fmath(ng, "ADD", number, 0.5), float(rows)))
+    row = fmath(ng, "MULTIPLY_ADD", column, -float(rows), number)
+
+    def wall(k):
+        comb, tex = ng.nodes.new("ShaderNodeCombineXYZ"), ng.nodes.new("ShaderNodeTexImage")
+        comb.inputs[0].default_value = (k + 0.5) / 7
+        ng.links.new(fmath(ng, "DIVIDE", fmath(ng, "ADD", number, 0.5), float(len(LOOK_PROBES))), comb.inputs[1])
+        tex.image, tex.interpolation, tex.extension = rooms, "Closest", "EXTEND"
+        ng.links.new(comb.outputs[0], tex.inputs["Vector"])
+        return tex.outputs["Color"], tex.outputs["Alpha"]
+    s = fmath(ng, "SUBTRACT", 1.0, g)
+    toward = vmath(ng, "NORMALIZE", toward)
+    taken, own = wall(0)
+    at = vmath(ng, "SUBTRACT", vmath(ng, "SCALE", ng.nodes.new("ShaderNodeNewGeometry").outputs["Position"], scale=1.0 / SCALE), taken)
+    least, t = fmath(ng, "MAXIMUM", fmath(ng, "MULTIPLY_ADD", s, 200.0, -100.0), 1e-3), 131072.0
+    for k in range(1, 7):
+        n, d = wall(k)
+        away = fmath(ng, "MAXIMUM", fmath(ng, "ABSOLUTE", fmath(ng, "SUBTRACT", vmath(ng, "DOT_PRODUCT", at, n).node.outputs["Value"], d)), least)
+        into = fmath(ng, "MAXIMUM", fmath(ng, "MULTIPLY", vmath(ng, "DOT_PRODUCT", toward, n).node.outputs["Value"], -1.0), 1e-9)
+        t = fmath(ng, "MINIMUM", t, fmath(ng, "DIVIDE", away, into))
+    q = vmath(ng, "ADD", at, vmath(ng, "SCALE", toward, scale=t))
+    far = vmath(ng, "LENGTH", q).node.outputs["Value"]
+    further = fmath(ng, "MULTIPLY", fmath(ng, "ADD", fmath(ng, "SQRT", fmath(ng, "DIVIDE", fmath(ng, "MULTIPLY", t, 2.0), far)), -0.8448), own)
+    toward = mix(ng, "VECTOR", own, toward, q)
+    way = ng.nodes.new("ShaderNodeSeparateXYZ")
+    ng.links.new(vmath(ng, "NORMALIZE", toward), way.inputs[0])
+    u = fmath(ng, "MULTIPLY_ADD", fmath(ng, "ARCTAN2", way.outputs[1], way.outputs[0]), -0.5 / math.pi, 0.5)
+    down = fmath(ng, "MULTIPLY", fmath(ng, "ARCCOSINE", fmath(ng, "MINIMUM", fmath(ng, "MAXIMUM", way.outputs[2], -1.0), 1.0)), 1.0 / math.pi)
+    seen, x = [], 0
+    across = sum(widths) + 2 * GUTTER * len(widths)
+    for wide in widths:
+        high = wide // 2
+        v = fmath(ng, "MINIMUM", fmath(ng, "MAXIMUM", down, 0.5 / high), 1.0 - 0.5 / high)
+        px = fmath(ng, "ADD", fmath(ng, "MULTIPLY_ADD", u, float(wide), float(x + GUTTER)), fmath(ng, "MULTIPLY", column, float(across)))
+        comb = ng.nodes.new("ShaderNodeCombineXYZ")
+        ng.links.new(fmath(ng, "DIVIDE", px, float(cols * across)), comb.inputs[0])
+        ng.links.new(fmath(ng, "MULTIPLY_ADD", fmath(ng, "ADD", row, v), -high / im.size[1], 1.0), comb.inputs[1])
+        tex = ng.nodes.new("ShaderNodeTexImage")
+        tex.image = im
+        ng.links.new(comb.outputs[0], tex.inputs["Vector"])
+        seen.append(tex.outputs["Color"])
+        x += wide + 2 * GUTTER
+    # the images start at the cubes' level of 64 texels a face, 2 of the game's 256-texel ones, then 4 and 6
+    level = fmath(ng, "MULTIPLY_ADD", further, 0.5, fmath(ng, "MULTIPLY_ADD", g, -2.5, 1.5))
+    c = mix(ng, "RGBA", fmath(ng, "ADD", level, 0.0, clamp=True), seen[0], seen[1])
+    c = mix(ng, "RGBA", fmath(ng, "SUBTRACT", level, 1.0, clamp=True), c, seen[2])
+    bw = ng.nodes.new("ShaderNodeVectorMath")
+    bw.operation = "DOT_PRODUCT"
+    ng.links.new(vmath(ng, "ADD", gi.outputs["Light"], gi.outputs["Placed"]), bw.inputs[0])
+    bw.inputs[1].default_value = (0.2126, 0.7152, 0.0722)
+    there_lit = bw.outputs["Value"]
+    nv = fmath(ng, "MAXIMUM", vmath(ng, "DOT_PRODUCT", eye, N).node.outputs["Value"], 0.0)
+    k1 = fmath(ng, "MULTIPLY", fmath(ng, "POWER", 2.0, fmath(ng, "MULTIPLY_ADD", s, -10.0, 6.85741)), 9.13681)
+    k2 = fmath(ng, "MULTIPLY", fmath(ng, "POWER", 2.0, fmath(ng, "MULTIPLY_ADD", fmath(ng, "MULTIPLY_ADD", s, -10.079525, -5.0), s, 7.085)), 9.70809)
+    most = fmath(ng, "MULTIPLY", fmath(ng, "MAXIMUM", fmath(ng, "MULTIPLY", fmath(ng, "MAXIMUM", k1, k2), nv), 1.26816), there_lit)
+    seen_lum = ng.nodes.new("ShaderNodeVectorMath")
+    seen_lum.operation = "DOT_PRODUCT"
+    ng.links.new(c, seen_lum.inputs[0])
+    seen_lum.inputs[1].default_value = (0.2126, 0.7152, 0.0722)
+    held = fmath(ng, "DIVIDE", most, fmath(ng, "MAXIMUM", fmath(ng, "MULTIPLY_ADD", seen_lum.outputs["Value"], exposed, most), 1e-9))
+    lit = mix(ng, "FLOAT", own, fmath(ng, "MULTIPLY_ADD", fmath(ng, "SUBTRACT", exposed, there_lit), g, there_lit), fmath(ng, "MULTIPLY", exposed, held))
+    ao = gi.outputs["Occlusion"]
+    clear = fmath(ng, "ADD", fmath(ng, "POWER", fmath(ng, "ADD", nv, ao), square), fmath(ng, "SUBTRACT", ao, 1.0), clamp=True)
+    if table is not None:
+        at, tex, two = ng.nodes.new("ShaderNodeCombineXYZ"), ng.nodes.new("ShaderNodeTexImage"), ng.nodes.new("ShaderNodeSeparateColor")
+        ng.links.new(fmath(ng, "MULTIPLY_ADD", nv, 0.984375, 0.0078125), at.inputs[0])
+        ng.links.new(fmath(ng, "MULTIPLY_ADD", g, -0.984375, 0.9921875), at.inputs[1])
+        tex.image, tex.extension = table, "EXTEND"
+        ng.links.new(at.outputs[0], tex.inputs["Vector"])
+        ng.links.new(tex.outputs["Color"], two.inputs[0])
+        more = two.outputs[0]
+        scale = fmath(ng, "SUBTRACT", two.outputs[1], more)
+    else:
+        edge = fmath(ng, "MINIMUM", fmath(ng, "POWER", 2.0, fmath(ng, "MULTIPLY", nv, -9.28)), fmath(ng, "MULTIPLY", g, 0.475))
+        more = fmath(ng, "MULTIPLY_ADD", fmath(ng, "MULTIPLY", g, 1.041667), edge, fmath(ng, "MULTIPLY_ADD", g, 0.018229, -0.015625))
+        scale = fmath(ng, "SUBTRACT", fmath(ng, "MULTIPLY_ADD", g, 0.25, 0.75), more)
+    f = vmath(ng, "ADD", vmath(ng, "SCALE", f0, scale=scale), vmath(ng, "SCALE", (1.0, 1.0, 1.0), scale=more))
+    f = vmath(ng, "MINIMUM", vmath(ng, "MAXIMUM", f, (0.0, 0.0, 0.0)), (1.0, 1.0, 1.0))
+    ng.links.new(vmath(ng, "SCALE", vmath(ng, "MULTIPLY", c, f), scale=fmath(ng, "MULTIPLY", fmath(ng, "MULTIPLY", lit, clear), there)), (em := ng.nodes.new("ShaderNodeEmission")).inputs["Color"])
+    ng.links.new(gi.outputs["Alpha"], em.inputs["Strength"])
+    add = ng.nodes.new("ShaderNodeAddShader")
+    ng.links.new(gi.outputs["Shader"], add.inputs[0])
+    ng.links.new(em.outputs[0], add.inputs[1])
+    ng.links.new(add.outputs[0], go.inputs[0])
+    return ng
+
+
+def look_reflections():
+    """LOOK_PROBES on every material the baked light shows on, the bare metals too (sky_reflections). Returns them counted"""
+    light, sky = baked_light_node(), {s.material for o in SKY_OBJECTS for s in o.material_slots}
+    for mat in bpy.data.materials:
+        if not mat.use_nodes or mat.node_tree is None or mat in sky or mat.get("greyhoundx_sky") or mat.get("graywolf_unlit"):
+            continue
+        nt = mat.node_tree
+        gn = next((n for n in nt.nodes if n.type == "GROUP" and n.node_tree == light), None)
+        if gn is None:
+            bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            if bsdf is None or bsdf.inputs["Metallic"].is_linked or bsdf.inputs["Metallic"].default_value < 1.0:
+                continue
+            gn = nt.nodes.new("ShaderNodeGroup")
+            gn.node_tree = light
+        LIT.append((mat, gn.outputs[0], None))
+    return sky_reflections()
+
+
 def probe_reflection_group(levels):
     """the node group 'GrayWolf probe reflection': what a lit surface reflects of the probe it names, as its game's
     pixel shaders add it (g the gloss back from the roughness, r^4 = 2 / (p + bias)):
@@ -3349,16 +3861,30 @@ def probe_reflection_group(levels):
     return ng
 
 
+def reflecting_output(nt, out, surface, adding):
+    """an output of EEVEE's own beside OUT, for its SURFACE through ADDING"""
+    own = nt.nodes.new("ShaderNodeOutputMaterial")
+    own.target = "EEVEE"
+    own["graywolf_reflection"] = True
+    own.location = (out.location.x, out.location.y - 250)
+    nt.links.new(surface, adding.inputs[0])
+    nt.links.new(adding.outputs[0], own.inputs["Surface"])
+    if out.inputs["Displacement"].is_linked:
+        nt.links.new(out.inputs["Displacement"].links[0].from_socket, own.inputs["Displacement"])
+
+
 def sky_reflections():
     """EEVEE lights and mirrors with one capture of the world: dark, so as not to light what the
     lightmaps and the light grid light, it left glass, chrome and paint without a reflection. The
     sky's is added to each material showing baked light, on an output of EEVEE's own (Cycles'
     reflections see the world: world_light). Returns the materials done"""
-    probes = probe_levels() if LIT else None
-    levels = sky_levels() if LIT and probes is None else None
-    if levels is None and probes is None:
+    probes = probe_levels() if LIT and not LOOK_PROBES else None
+    levels = sky_levels() if LIT and probes is None and not LOOK_PROBES else None
+    if levels is None and probes is None and not (LIT and LOOK_PROBES):
         return 0
-    group, done = sky_reflection_group(*levels) if probes is None else probe_reflection_group(probes), 0
+    group = look_reflection_group(look_atlas()) if LOOK_PROBES else None
+    group = group or (sky_reflection_group(*levels) if probes is None else probe_reflection_group(probes))
+    done = 0
     for mat, light, placed in LIT:
         nt = mat.node_tree
         bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
@@ -3373,16 +3899,31 @@ def sky_reflections():
         if isinstance(level, float) and level == 0.0:   # a water's: its own panorama is its whole reflection
             continue
         metal, alpha = value("Metallic"), value("Alpha")
+        base = None
+        if not isinstance(metal, float) or metal > 0:
+            emit = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
+            base = emit.links[0].from_node.inputs[0] if emit.is_linked and emit.links[0].from_node.type == "VECT_MATH" else bsdf.inputs["Base Color"]   # base x light
+            base = bsdf.inputs["Base Color"] if mat.get("graywolf_paint") and bsdf.inputs["Base Color"].is_linked else base
+            base = base.links[0].from_socket if base.is_linked else rgba(base.default_value)
+        g = nt.nodes.new("ShaderNodeGroup")
+        g.node_tree = group
+        occluded = mat.get("graywolf_occlusion")
+        occluded = nt.nodes[occluded["node"]].outputs[int(occluded["output"])] if occluded else 1.0
+        if LOOK_PROBES:   # one node, whatever is even left as its value: a link made is what an import's time goes to
+            for name, v in (("Normal", mapped_normal(nt, bsdf)[0]), ("Roughness", value("Roughness")), ("Level", level), ("Metallic", metal), ("Base", base),
+                            ("Light", light), ("Placed", placed), ("Occlusion", occluded), ("Alpha", alpha)):
+                if v is not None:
+                    feed(nt, g.inputs[name], v)
+            if mat.get("graywolf_film"):
+                bsdf.inputs["Specular IOR Level"].default_value = 0.0
+            reflecting_output(nt, out, out.inputs["Surface"].links[0].from_socket, g)
+            done += 1
+            continue
         f0 = vmath(nt, "SCALE", (0.08, 0.08, 0.08), scale=level)
         if placed is not None:
             light = vmath(nt, "ADD", light, placed)
-        if not isinstance(metal, float) or metal > 0:
-            emit = (bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")).links[0].from_node   # base x light
-            base = emit.inputs[0]
-            base = bsdf.inputs["Base Color"] if mat.get("graywolf_paint") and bsdf.inputs["Base Color"].is_linked else base
-            f0 = mix(nt, "RGBA", metal, f0, base.links[0].from_socket if base.is_linked else rgba(base.default_value))
-        g = nt.nodes.new("ShaderNodeGroup")
-        g.node_tree = group
+        if base is not None:
+            f0 = mix(nt, "RGBA", metal, f0, base)
         nt.links.new(mapped_normal(nt, bsdf)[0], g.inputs["Normal"])
         for name, v in (("Roughness", value("Roughness")), ("F0", f0), ("Light", light)):
             feed(nt, g.inputs[name], v)
@@ -3390,26 +3931,182 @@ def sky_reflections():
             emit = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
             feed(nt, g.inputs["Shown"], emit.links[0].from_socket if emit.is_linked else (0.0, 0.0, 0.0, 1.0))
             g.inputs["Angle"].default_value = tuple(mat.get("graywolf_reflect") or ((0.8, 3.2, -4.25) if REFLECTIONS["formula"] == "waw" else (1.0, 0.0, 0.0)))
-            o = mat.get("graywolf_occlusion")
-            feed(nt, g.inputs["Occlusion"], nt.nodes[o["node"]].outputs[int(o["output"])] if o else 1.0)
+            feed(nt, g.inputs["Occlusion"], occluded)
         if mat.get("graywolf_film"):
             bsdf.inputs["Specular IOR Level"].default_value = 0.0
         em = nt.nodes.new("ShaderNodeEmission")
         nt.links.new(g.outputs[0], em.inputs["Color"])
         feed(nt, em.inputs["Strength"], alpha)
         add = nt.nodes.new("ShaderNodeAddShader")
-        nt.links.new(out.inputs["Surface"].links[0].from_socket, add.inputs[0])
         nt.links.new(em.outputs[0], add.inputs[1])
-        own = nt.nodes.new("ShaderNodeOutputMaterial")
-        own.target = "EEVEE"
-        own["graywolf_reflection"] = True
-        own.location = (out.location.x, out.location.y - 250)
-        nt.links.new(add.outputs[0], own.inputs["Surface"])
-        for s in ("Displacement",):
-            if out.inputs[s].is_linked:
-                nt.links.new(out.inputs[s].links[0].from_socket, own.inputs[s])
+        reflecting_output(nt, out, out.inputs["Surface"].links[0].from_socket, add)
         done += 1
     return done
+
+
+def map_look():
+    """<map>_look.json, the light and the post as the game stores them (doc/maps.md), {} without it"""
+    try:
+        with open(os.path.join(DIR, os.path.splitext(GLB)[0] + "_look.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def color_table(grading):
+    """The map's colour table (color_grading.file, a .cube) as an image for table_nodes: its side N, and N x N wide, N
+    high, a square a blue, red across and green up; None without one"""
+    try:
+        with open(os.path.join(DIR, grading["file"]), encoding="utf-8") as f:
+            rows = [r.split() for r in f if r.strip() and r.lstrip()[0] in "-.0123456789"]
+        t = np.asarray(rows, np.float32)
+        n = round(len(t) ** (1 / 3))
+        t = t.reshape(n, n, n, 3)   # blue, green, red
+    except (KeyError, OSError, ValueError):
+        return None
+    img = bpy.data.images.new("GrayWolf colour table", n * n, n, alpha=False, float_buffer=True)
+    img.colorspace_settings.name = "Non-Color"
+    px = np.ones((n, n * n, 4), np.float32)
+    px[:, :, :3] = t.transpose(1, 0, 2, 3).reshape(n, n * n, 3)
+    img.pixels.foreach_set(px.ravel())
+    img.update()
+    img.pack()   # kept in the .blend
+    return n, img
+
+
+def table_nodes(t, table, rgb):
+    """the three channels RGB (0 to 1) through a colour table, as a GPU reads a volume: the eight nearest entries mixed
+    (Map UV's bilinear read of the two nearest blues' squares, then between the two)"""
+    n, img = table
+    at = [fmath(t, "MULTIPLY", fmath(t, "MULTIPLY", c, 1.0, clamp=True), n - 1.0) for c in rgb]
+    low = fmath(t, "MINIMUM", fmath(t, "FLOOR", at[2]), n - 2.0)
+    src = t.nodes.new("CompositorNodeImage")
+    src.image = img
+    v = fmath(t, "MULTIPLY_ADD", at[1], 1.0 / n, 0.5 / n)
+    read = []
+    for k in range(2):
+        u = fmath(t, "MULTIPLY_ADD", fmath(t, "ADD", low, float(k)), 1.0 / n, fmath(t, "MULTIPLY_ADD", at[0], 1.0 / (n * n), 0.5 / (n * n)))
+        uv, mapped = t.nodes.new("CompositorNodeCombineColor"), t.nodes.new("CompositorNodeMapUV")
+        t.links.new(u, uv.inputs[0])
+        t.links.new(v, uv.inputs[1])
+        uv.inputs[2].default_value = 1.0
+        mapped.inputs["Interpolation"].default_value = "Bilinear"
+        t.links.new(src.outputs["Image"], mapped.inputs["Image"])
+        t.links.new(uv.outputs["Image"], mapped.inputs["UV"])
+        split = t.nodes.new("CompositorNodeSeparateColor")
+        t.links.new(mapped.outputs["Image"], split.inputs["Image"])
+        read.append([split.outputs[c] for c in range(3)])
+    part = fmath(t, "SUBTRACT", at[2], low)
+    return [fmath(t, "MULTIPLY_ADD", fmath(t, "SUBTRACT", b, a), part, a) for a, b in zip(*read)]
+
+
+# a colour's linear values to a signal and back: (slope, offset, power, linear part's slope, where it ends)
+SIGNALS = {"srgb": (1.055, 0.055, 2.4, 12.92, 0.0031308), "bt709": (1.099, 0.099, 1 / 0.45, 4.5, 0.018)}
+
+
+def signal_nodes(t, c, kind, back=False):
+    """a channel's linear light as the signal of KIND (SIGNALS), or BACK; another kind: unchanged"""
+    if kind not in SIGNALS:
+        return c
+    a, b, p, slope, end = SIGNALS[kind]
+    if back:
+        curve = fmath(t, "POWER", fmath(t, "MAXIMUM", fmath(t, "MULTIPLY_ADD", c, 1 / a, b / a), 0.0), p)
+        line, over = fmath(t, "MULTIPLY", c, 1 / slope), fmath(t, "GREATER_THAN", c, end * slope)
+    else:
+        curve = fmath(t, "MULTIPLY_ADD", fmath(t, "POWER", fmath(t, "MAXIMUM", c, 0.0), 1 / p), a, -b)
+        line, over = fmath(t, "MULTIPLY", c, slope), fmath(t, "GREATER_THAN", c, end)
+    return fmath(t, "MULTIPLY_ADD", fmath(t, "SUBTRACT", curve, line), over, line)
+
+
+TO_2020 = ((0.627404, 0.329283, 0.043313), (0.069097, 0.919540, 0.011362), (0.016391, 0.088013, 0.895595))
+FROM_2020 = ((1.660491, -0.587641, -0.072850), (-0.124550, 1.132900, -0.008349), (-0.018151, -0.100579, 1.118730))
+
+
+def look_post(look, ev=None):
+    """The game's own display of the frame, off <map>_look.json, in the compositor (Blender 5.0+) for the Standard view at
+    0 EV: its metering of the frame (exposure.metering, on a scene under its probes' exposure: ONE_EXPOSURE), or EV; its
+    film curve (color_grading.values.film_log, film_poly); its colour table. A table alone (no film values) reads what the
+    view shows. Returns a summary, None when nothing was made"""
+    if not hasattr(scene, "compositing_node_group"):
+        return None
+    grading = look.get("color_grading") or {}
+    e, film = (look.get("exposure") or {}).get("values") or {}, grading.get("values") or {}
+    has_film = ONE_EXPOSURE and "film_log" in film and "film_poly" in film
+    table = color_table(grading)
+    if not has_film and table is None:
+        return None
+    t, done = scene.compositing_node_group, []
+    after = t is not None   # the game's own post drew the display values: the table goes after it
+    if after:
+        out = next(n for n in t.nodes if n.type == "GROUP_OUTPUT")
+        image = out.inputs[0].links[0].from_socket
+    else:
+        t = bpy.data.node_groups.new("GrayWolf look", "CompositorNodeTree")
+        t.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+        out, image = t.nodes.new("NodeGroupOutput"), t.nodes.new("CompositorNodeRLayers").outputs["Image"]
+
+    def split(img):
+        s = t.nodes.new("CompositorNodeSeparateColor")
+        t.links.new(img, s.inputs["Image"])
+        return [s.outputs[k] for k in range(3)]
+
+    def join(rgb):
+        c = t.nodes.new("CompositorNodeCombineColor")
+        for k in range(3):
+            t.links.new(rgb[k], c.inputs[k])
+        return c.outputs["Image"]
+
+    def rows(m, c):
+        return [fmath(t, "MULTIPLY_ADD", c[2], r[2], fmath(t, "MULTIPLY_ADD", c[1], r[1], fmath(t, "MULTIPLY", c[0], r[0]))) for r in m]
+
+    c = split(image)
+    gain = None
+    if ev is not None or after:   # (after: the view's exposure, which that post undid)
+        gain = 2.0 ** (ev if ev is not None else scene.view_settings.exposure)
+    elif has_film and e.get("metering") == "treyarch_log_average":
+        # the light the probe at the camera says, taken as the level's own (the camera is not known here): the frame is
+        # already times 0.18 / A; the mean light seen moves that by metering_range EV at most, inside the map's limits
+        base = 3.0 - math.log2(open_exposure())
+        reach = float(e.get("metering_range", 1.0))
+        lum = fmath(t, "MULTIPLY_ADD", c[2], 0.0722, fmath(t, "MULTIPLY_ADD", c[1], 0.7152, fmath(t, "MULTIPLY", c[0], 0.2126)))
+        levels = t.nodes.new("CompositorNodeLevels")
+        t.links.new(join([fmath(t, "LOGARITHM", fmath(t, "MAXIMUM", lum, 1e-3), 2.0)] * 3), levels.inputs["Image"])
+        over = fmath(t, "ADD", levels.outputs["Mean"], e.get("evcmp", 0.0) - math.log2(0.18))
+        over = fmath(t, "MINIMUM", fmath(t, "MAXIMUM", over, max(-reach, e["evmin"] - base)), min(reach, e["evmax"] - base))
+        gain = fmath(t, "POWER", 2.0, fmath(t, "MULTIPLY", over, -1.0))
+        done.append("metered within %+.2f and %+.2f EV" % (-min(reach, e["evmax"] - base), -max(-reach, e["evmin"] - base)))
+    if gain is not None:
+        c = [fmath(t, "MULTIPLY", v, gain) for v in c]
+    if has_film:
+        wide = film.get("film_primaries") == "rec2020"
+        (add, slope, off), poly = film["film_log"], film["film_poly"]
+        for k, v in enumerate(rows(TO_2020, c) if wide else c):
+            x = fmath(t, "MULTIPLY_ADD", fmath(t, "LOGARITHM", fmath(t, "ADD", fmath(t, "MAXIMUM", v, 0.0), add), 2.0), slope, off, clamp=True)
+            y = poly[0]
+            for i, p in enumerate(poly[1:]):
+                y = fmath(t, "MULTIPLY_ADD", y, x, p, clamp=i == len(poly) - 2)
+            c[k] = signal_nodes(t, y, "bt709", back=True)
+        if wide:
+            c = rows(FROM_2020, c)
+        done.append("the game's film curve")
+    c = [fmath(t, "MULTIPLY", v, 1.0, clamp=True) for v in c]
+    shown = "bt709" if has_film else "srgb"
+    if table is not None:
+        c = [signal_nodes(t, v, grading.get("input") if grading.get("input") in ("bt709", "srgb", "linear") else shown) for v in c]
+        c = table_nodes(t, table, c)
+        if grading.get("output") == "linear":
+            c = [signal_nodes(t, v, "srgb") for v in c]
+        done.append("its colour table %s" % grading.get("name", ""))
+    else:
+        c = [signal_nodes(t, v, shown) for v in c]
+    c = [signal_nodes(t, v, "srgb", back=True) for v in c]   # the display value as the Standard view's linear
+    if after:
+        c = [fmath(t, "MULTIPLY", v, 1.0 / gain) for v in c]
+    t.links.new(join(c), out.inputs[0])
+    if not after:
+        scene.compositing_node_group = t
+    scene.render.use_compositing = True
+    return ", ".join(done)
 
 
 def render_look():
@@ -3420,6 +4117,10 @@ def render_look():
         k_e = 0.0
         if WORLD_LIGHT is None and (REFLECTIONS or game_sun() and not game_sun().get("live")):   # Black Ops II's formula and scale when no probe is there
             print("GrayWolf: %s reflected by %d materials (EEVEE)" % ("their probes" if REFLECTIONS else "the sky", sky_reflections()))
+    if LOOK_PROBES and BAKED_LIGHT:
+        began = time.time()
+        done = look_reflections()
+        print("GrayWolf: %d reflection probes on %d materials (EEVEE), %.1f s" % (len(LOOK_PROBES), done, time.time() - began))
     if LAMPS_LIVE and BAKED_LIGHT and LIGHT_SOURCE != "none":   # its surfaces keep their diffuse colour for the lamps: the sky is in the lightmap
         k_e = k_c = 0.0
     if LIGHT_SOURCE != "none" and WORLD_LIGHT is not None:
@@ -3446,6 +4147,8 @@ def render_look():
     shadowed = sum(1 for o in scene.objects if o.type == "LIGHT" and o.data.use_shadow)
     if hasattr(e, "shadow_resolution_scale"):   # many shadowed lights: coarser shadow maps fit the pool
         e.shadow_resolution_scale = 1.0 if shadowed <= 64 else 0.5 if shadowed <= 256 else 0.25
+    if SCENE_EXTRAS.get("sky_bands"):
+        sky_bands(SCENE_EXTRAS["sky_bands"])
     fogged = apply_fog(SCENE_EXTRAS["fog"]) if FOG and SCENE_EXTRAS.get("fog") else 0
     vis = SCENE_EXTRAS.get("vision", {}).get("post") if VISION and SCENE_EXTRAS.get("vision") else None
     own_ev = metered_ev(vis) if vis and METERING else LIGHT_UNITS["exposure"] if GAME_UNITS and "exposure" in LIGHT_UNITS else 0.0
@@ -3480,6 +4183,15 @@ def render_look():
         if map_exposure_post(ev):
             ev = 0.0
     scene.view_settings.exposure = ev
+    shown = None
+    if VISION:
+        had = scene.compositing_node_group is not None if hasattr(scene, "compositing_node_group") else False
+        shown = look_post(map_look(), None if had else float(EXPOSURE_EV) if EXPOSURE_EV is not None else None if ONE_EXPOSURE else ev)
+        if shown:
+            print("GrayWolf: the game's display: %s" % shown)
+            if not had:
+                scene.view_settings.view_transform, look = "Standard", "None"
+                scene.view_settings.exposure = ev = 0.0
     look = VIEW_LOOK if VIEW_LOOK is not None else look
     try:   # a look of the scene's view transform (AgX, Blender 4.0+); None, or one it lacks: left as it is
         if look is not None:

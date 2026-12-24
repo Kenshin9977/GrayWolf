@@ -8,6 +8,7 @@
 #include "HalfFloats.h"
 #include "Image.h"
 #include "MapLive.h"
+#include "MapSky.h"
 
 #include <nlohmann/json.hpp>
 
@@ -49,7 +50,9 @@ namespace
         bool First = false, Off = false;    // it goes before the others; it is disabled
         uint32_t FirstAttenuation = 0, Attenuations = 0;
         float Origin[3] = {}, Axis[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, Half[3] = { 1, 1, 1 };
+        float Captured[3] = {};             // where its cube was taken
         uint32_t Texels[3] = {};
+        std::vector<std::array<float, 4>> Cuts;   // the walls its reflections meet, in the world (n . p >= distance inside); none: its box's
     };
     // An attenuation volume (604 bytes): a box around its origin (the probe's capture point, seldom its middle: it reaches
     // Low on the axes' negative side, High on the other) whose weight falls from 1 at its sides to 0 over its fades (the
@@ -287,6 +290,7 @@ namespace
         }
 
         size_t WriteRaw(const std::string& Dir, std::map<std::string, size_t>& Out, const std::string& ExposureJson) const;
+        void Reflections(std::vector<Maps::Look::ReflectionProbe>& Out, bool Images) const;
 
         // the states with data, as JSON ([0, 1])
         std::string StatesJson() const
@@ -319,6 +323,26 @@ namespace
 
         // the object's bytes: X, Y and Z volumes one after the other (one name, three times the image's size)
         uint64_t VolumeBytes() const { return (uint64_t)Blocks(Volume.Width) * Blocks(Volume.Height) * 16 * Volume.Depth; }
+        // cube C of the level's cube array as a DDS of its own; Cube: the whole object (Extract)
+        std::vector<uint8_t> CubeDds(const uint8_t* Cube, uint32_t C) const
+        {
+            uint32_t HeaderSize = 0;
+            std::vector<int8_t> Header(Image::GetMaximumDDSHeaderSize());
+            Image::WriteDDSHeaderToStream(Header.data(), Cubes.Width, Cubes.Height, CubeLevels(), ImageFormat::DDS_BC6_UF16, HeaderSize, true);
+            std::vector<uint8_t> Out;
+            for (uint32_t K = 0; K < HeaderSize; K++) Out.push_back((uint8_t)Header[K]);
+            // the packages hold the array level by level; a DDS face by face (each face its levels)
+            for (uint32_t F = C * 6; F < C * 6 + 6; F++)
+            {
+                uint64_t From = 0;
+                for (uint32_t Lv = 0; Lv < CubeLevels(); From += LevelBytes(Lv++))
+                {
+                    const size_t One = (size_t)(LevelBytes(Lv) / (Cubes.Depth * 6));
+                    Out.insert(Out.end(), Cube + From + F * One, Cube + From + (F + 1) * One);
+                }
+            }
+            return Out;
+        }
         // the cube array's, level by level (each part one level of every face)
         uint64_t LevelBytes(uint32_t Level) const
         {
@@ -682,6 +706,10 @@ namespace
         }
 
         size_t WriteRaw(const std::string& Dir, std::map<std::string, size_t>& Out) const override { return First().WriteRaw(Dir, Out, ExposureJson()); }
+        void Reflections(std::vector<Maps::Look::ReflectionProbe>& Out, bool Images) const override
+        {
+            for (const auto& R : Rooms) R->Reflections(Out, Images);
+        }
 
         // the selected state's exposure data and the map's exposure volumes, as JSON: what the
         // game's camera exposure starts from (graywolf-tools docs/games/T7/baked-lighting.md)
@@ -839,6 +867,62 @@ namespace
         return Written;
     }
 
+    // Each probe's record for the map's look, its cube as a panorama when Images (Black Ops III: the level's cube array)
+    void Room::Reflections(std::vector<Maps::Look::ReflectionProbe>& Out, bool Images) const
+    {
+        constexpr uint32_t Width = 256;   // of a panorama: the level whose faces are a quarter of it
+        std::unique_ptr<uint8_t[]> Cube;
+        std::string Why;
+        if (Images && L->Kind == Layout::Images::Named && Cubes.Format == Bc6Unsigned && Cubes.Width == Cubes.Height)
+        {
+            uint64_t Bytes = 0;
+            for (uint32_t Lv = 0; Lv < CubeLevels(); Lv++) Bytes += LevelBytes(Lv);
+            if (!Extract(Cubes, Bytes, Cube, Why)) Cube.reset();
+        }
+        uint32_t Level = 0;
+        while (Level + 1 < CubeLevels() && (Cubes.Width >> Level) > Width / 4) Level++;
+        const size_t From = Out.size();
+        Out.resize(From + Probes.size());
+        std::vector<uint32_t> Each(Probes.size());
+        std::iota(Each.begin(), Each.end(), 0u);
+        std::for_each(std::execution::par, Each.begin(), Each.end(), [&](uint32_t I) {
+            const Probe& P = Probes[I];
+            Maps::Look::ReflectionProbe& To = Out[From + I];
+            To.Name = std::to_string(I);
+            if (VolumeIndex) To.Name = "volume " + std::to_string(VolumeIndex) + ", " + To.Name;
+            To.HasBox = true;
+            std::copy_n(P.Captured, 3, To.Origin);
+            std::copy_n(P.Origin, 3, To.Center);
+            std::copy_n(P.Half, 3, To.Half);
+            std::copy_n(P.Axis, 9, To.Axis);
+            Maps::Look::Section& S = To.About;
+            S.Set("exposure", P.Exposure, "the image's texels are over it: their light is texel x exposure");
+            S.Flag("global", I == 0).Flag("override", P.First);
+            if (P.Off) S.Flag("disabled", true);
+            const auto Row = [](const float* V, size_t N) {
+                Maps::Look::Section One;
+                One.Set("v", V, N);
+                return One.Values["v"];
+            };
+            Maps::Look::Json Boxes = Maps::Look::Json::array();
+            for (size_t A = P.FirstAttenuation; A < (size_t)P.FirstAttenuation + P.Attenuations && A < Attenuations.size(); A++)
+            {
+                const Attenuation& At0 = Attenuations[A];
+                Maps::Look::Json One = { { "origin", Row(At0.Origin, 3) }, { "axis", Row(At0.Axis, 9) }, { "low", Row(At0.Low, 3) },
+                                         { "high", Row(At0.High, 3) }, { "fade", Row(At0.Fade, 6) } };
+                for (const auto& Pl : At0.Planes) One["planes"].push_back(Row(Pl.data(), 5));
+                if (At0.Taken) One["taken"] = true;
+                Boxes.push_back(std::move(One));
+            }
+            for (const auto& Cut : P.Cuts) S.Values["walls"].push_back(Row(Cut.data(), 4));
+            if (!P.Cuts.empty()) S.Units["walls"] = "normal, distance (game units): what the reflections meet, inside where n . p >= distance; none: the box";
+            if (!Boxes.empty()) S.Values["attenuation"] = std::move(Boxes), S.Units["attenuation"] = "game units; fade: past low (3), past high (3)";
+            if (!Cube || I >= Cubes.Depth) return;
+            const std::vector<uint8_t> Dds = CubeDds(Cube.get(), I);
+            if (Maps::CubePanorama(Dds.data(), Dds.size(), Maps::SkyTexels::Stored, Level, Width, To.Rgb)) To.Width = Width;
+        });
+    }
+
     void Floats(ByteView Img, int64_t At0, float* Out, int N)
     {
         for (int K = 0; K < N; K++) Out[K] = At<float>(Img, At0 + K * 4);
@@ -857,7 +941,7 @@ const Layout BlackOps3 = [] {
     L.Probes = 0x6b0, L.ProbesStride = 0x28, L.Records = 0x10, L.Boxes = 0x18, L.ProbeCount = 0x20, L.BoxCount = 0x24;
     L.Grids = 0x830, L.GridsStride = 0x10;
     L.ProbeSize = 328, L.Scale = 0x10, L.Offset = 0x1c, L.ProbeBoxes = 0x28, L.Origin = 0x2c, L.Texels = 0x8c;
-    L.Override = 0x122, L.Shapes = true;
+    L.Override = 0x122, L.Shapes = true, L.Cuts = 0xb8;
     L.Kind = Layout::Images::Named, L.VolumeImages = 0x750, L.VolumeImagesStride = 0x20;
     return L;
 }();
@@ -1004,6 +1088,7 @@ namespace
             Pr.FirstAttenuation = A & 0xffff, Pr.Attenuations = A >> 16;
             // from the capture point: the axes, its reach to the low sides and to the high ones, the box's middle
             float Low[3], High[3];
+            Floats(Img, R + L.Origin, Pr.Captured, 3);
             Floats(Img, R + L.Origin + 0xc, Pr.Axis, 9);
             Floats(Img, R + L.Origin + 0x30, Low, 3);
             Floats(Img, R + L.Origin + 0x3c, High, 3);
@@ -1012,6 +1097,8 @@ namespace
             for (int K = 0; K < 3; K++) Pr.Texels[K] = At<uint32_t>(Img, R + L.Texels + K * 4);
             if (L.Override >= 0) Pr.First = At<uint8_t>(Img, R + L.Override) != 0;
             if (L.Disabled >= 0) Pr.Off = P > 0 && At<uint8_t>(Img, R + L.Disabled) != 0;
+            for (uint32_t K = 0, N = L.Cuts >= 0 ? At<uint32_t>(Img, R + L.Cuts) : 0; N <= 6 && K < N; K++)
+                Floats(Img, R + L.Cuts + 4 + K * 16, Pr.Cuts.emplace_back().data(), 4);
             St.Probes.push_back(Pr);
         }
         for (uint32_t K = 0; Atts >= 0 && K < AttCount && K < 65536; K++)

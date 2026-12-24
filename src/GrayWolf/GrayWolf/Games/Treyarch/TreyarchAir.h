@@ -15,14 +15,15 @@ namespace Treyarch
     // Places in a lighting state. SunYaw: the sun's, degrees. Skies: four entries of 0x28 bytes, an XModel*, at +8
     // where the sun is in its panorama (degrees): the sky is turned by the sun's yaw less it (inferred, by the
     // brightest texels: mp_frenetic's at 14.4, 35 degrees up as its sun, its entry 13.5).
-    // Fog: ten floats {start, base height, half distance, half height, the sky's most opacity, the sky's half
-    // height, -, colour in the unit of the sun's light} and the most opacity. The names are those of the mod
-    // tools' fog asset (basedist, baseheight, halfdist, halfheight); their order is inferred from the values:
-    // every map's, and the dummy states' (0, -1.28e6, 100, 4, 0, 4). Sea: what the water scatters, per inch
-    // (rgb), its height, what it absorbs (rgb).
+    // Fog: eleven floats {start, base height, half distance, half height, A, the sky's half height, B, colour in the
+    // unit of the sun's light, C}. With FogLeast (Black Ops 4, read in its exe and shaders: 0x34a1d51, 0x34a4739, every
+    // forward pixel shader) A and B are the least the fog lets through, of the world and of the sky, C is not the fog's.
+    // Without (Cold War, inferred from the values): A the sky's most opacity, B unread, C the world's.
+    // Sea: what the water scatters, per inch (rgb), its height, what it absorbs (rgb).
     struct AirFields
     {
         int64_t SunYaw, Skies, Fog, Sea;
+        bool FogLeast = false;
     };
     // the sky's turn (Scene.Sky.Look.Turn: the entry of the model named), the fog and the sea
     void AirOf(ByteView Image, int64_t State, const AirFields& F, int SkyEntry, Maps::MapScene& Scene);

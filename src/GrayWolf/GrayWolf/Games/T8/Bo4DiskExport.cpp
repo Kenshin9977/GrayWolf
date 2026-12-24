@@ -243,6 +243,7 @@ void DescribeZone(ByteView Zone, const ZoneTables::ZoneResult& R, ZoneAssets& Ou
         for (uint32_t K = I.FirstRead + 1; MipCount && K < I.EndRead; K++)
             if (R.Owners[K] == I.Owner && R.Reads[K] == (int64_t)MipCount * 0x28) MipPos = R.ReadPos[K];
         // as GameBlackOps4::LoadXImage: the widest mip, its size the delta of the running sizes
+        Img.MipRecords = MipPos;
         uint32_t Prev = 0;
         for (uint8_t M = 0; MipPos >= 0 && M < MipCount; M++)
         {
@@ -579,6 +580,25 @@ namespace
         return BuildDds(LiveZoneBytes, *It->second, CoDAssets::GamePackageCache.get(), FromPackages);
     }
 
+}
+
+std::unique_ptr<XImageDDS> StreamedMip(ByteView Zone, const ImageInfo& Img, uint32_t Width, CoDPackageCache* Packages)
+{
+    if (Packages == nullptr || Img.MipRecords < 0) return nullptr;
+    uint32_t Before = 0;   // (the running sizes' delta, as DescribeZone's)
+    for (size_t M = 0; M < Img.MipKeys.size(); M++)
+    {
+        const int64_t P = Img.MipRecords + (int64_t)M * 0x28;
+        const uint32_t Upto = At<uint32_t>(Zone, P + 0x20) >> 4;
+        if (At<uint16_t>(Zone, P + 0x24) == Width && Upto > Before)
+        {
+            uint32_t Size = 0;
+            auto Data = Packages->ExtractPackageObject(Img.MipKeys[M], (int32_t)(Upto - Before), Size);
+            return TranslateDds(Img, Data, Size, Width, At<uint16_t>(Zone, P + 0x26), 1, Img.MapType == 4 || Img.MapType == 5);
+        }
+        Before = Upto;
+    }
+    return nullptr;
 }
 
 VirtualGameSession::Handlers LiveHandlers()

@@ -13,7 +13,8 @@ the line under it, **Writes:**, lists the files the current settings write. From
 line, `--target blender|radiant|bo3-modtools|bo3-usermap` sets the same, or the options below.
 Every destination also writes the `.glb`, its `<map>_import.py`, `<map>.materials.json` (not with
 `--map-textures none`), the map's entities, `<map>.map_ents`, and its lights, `<map>_lights.json`
-(see [Lights](#lights)). After an export, the Load Game panel says what each map wrote
+(see [Lights](#lights)); for some games also the light and the post as the game stores them, `<map>_look.json`
+(see [The light as the game stores it](#the-light-as-the-game-stores-it)). After an export, the Load Game panel says what each map wrote
 and what else is available (Radiant `.map`, Cast scene, collision, navmesh) with the setting
 that writes it. The search box at the top of the panel's settings finds a setting by its name,
 its values, the files it writes or another word for it (`.map`, `d3dbsp`, `entities`, `navmesh`).
@@ -287,10 +288,10 @@ space (`"direction_space"`: `"tangent_unit"` for Modern Warfare 2019 and Vanguar
 lightmaps hold the sky and what bounces off the walls, not the sun nor the lamps' own light: the game
 draws those over them, and so does the import script, in the game's own unit (`"lamps": "live"`,
 `extras.lightmaps.sun.live`). The exposure is the game's own rule, metered on each frame, with the
-values of the map's vision file (Modern Warfare 2019, Vanguard, Modern Warfare II and III); Black
-Ops 6, 7 and Modern Warfare 4 are exposed to each frame's mean light (counted
-`map_exposure_stand_in`). A model the game gives no box takes the nearest lit one. The reflection
-probes of these games are not read.
+values of the map's vision file (Modern Warfare 2019, Vanguard, Modern Warfare II and III, Black Ops 7); Black
+Ops 6, Modern Warfare 4 and a Black Ops 7 map without a vision file are exposed to each frame's mean light (counted
+`map_exposure_stand_in`). A model the game gives no box takes the nearest lit one. Of these games' reflection
+probes, only Black Ops 7's are read ([`<map>_look.json`](#the-light-as-the-game-stores-it)).
 
 **Black Ops' light grid.** A point every 32 inches across and 64 up, each with 56 packed light
 samples (the lightmaps' colour encoding), one a direction. The export fits the light of a prop's six sides to
@@ -696,6 +697,8 @@ tweak; the Render, World and Color Management panels change them after. Its summ
 - **Glass** (Black Ops III, 4, Cold War) is see-through, tinted, and reflects more at a grazing angle (`"glass"`); a thick pane
   darkens what is behind it by its thickness. It does not bend the view.
 - **Leaves** (Black Ops III, 4, Cold War) let the light behind them through (`"transmission"`).
+- **Fog** (Black Ops III): the fog volume most of the map stands in, in the unit of its sun
+  ([The light as the game stores it](#the-light-as-the-game-stores-it)); `--fog off` leaves it out.
 - **Fog** (Black Ops 4, Cold War): the map's ground fog, in the unit of its sun.
 - **Terrain** (Cold War) shows its ground layers (grass, mud, snow, rock), each on its own tiling, mixed at the vertices.
 - **Broken states** (Call of Duty 1 and 2): what the game's scripts hide until an explosion (rubble,
@@ -868,6 +871,93 @@ Black Ops and Black Ops II's inner cone is the engine's own (1 − cos inner = 0
 outer) on every light), not the `fov_inner` their scripted lights' entities name. Kino der Toten
 (`zombie_theater`) has 89 lights: its sun, 76 spots and 12 omni lights (slot 0 of the game's 90 is
 empty).
+
+## The light as the game stores it
+
+`<map>_look.json` (format `graywolf-look`, version 1), beside the `.glb`, holds a map's light and post as the game's
+files give them, for a port to another engine or for tuning by hand. Every value is the game's own, in its unit and under
+its own name where one is known; nothing is converted to Blender's. A section is there only when the map has it, and a
+map with none of them has no file.
+
+- `sun`: the sun's colour, intensity and direction or angles.
+- `exposure`: the exposure the map asks for (EVs, adjustments, limits).
+- `fog`: a list, each with its `kind`.
+- `color_grading`: the colour table the game's post reads: its `name`, its `size` (a side), `file`, the table as a
+  `.cube` (red changing first), `input` and `output`, the space it is read with and gives, where known, and the film or
+  tone values that go with it.
+- `reflection_probes`: a list; each has its `origin`, the `box` it stands for (`center`, `half` sizes, `axis`: three
+  unit rows), and its `image`. With `layout` `panorama` the image holds equirectangular views (Z up, linear), `slices` of
+  them one under the other, this probe's the `slice`-th from the top (0 first); with `cube` a cube map.
+- `volumetrics`, `weather`: lists, as `fog`.
+- `raw`: the game's own text (`text`) or names and values (`values`), untouched, and the file or asset they come from.
+
+A section's numbers are under `values`, their units under `units`, where they were read under `from`. `inferred` lists the
+values whose meaning was worked out rather than read in the game's code; the numbers themselves are always the
+game's. Positions and sizes are in game units (inches, Z up). Image paths start from the file's folder;
+`--map-textures none` writes the colour table alone.
+
+### Black Ops 7
+
+- `exposure`: the vision file's `tonemap...` values, under the game's names. What the file does not say is the game's own
+  default, listed in `defaults`: the game fills them the same way when it loads a map. A map without a vision file of
+  its own (Liminal, Onsen) gets them all: a fixed exposure of 10 EV. The level's scripts, which may change the vision
+  during the game, are not read. The Blender script uses the exposure of a map that has a vision file; without one
+  it keeps its own metering, as before.
+- `sun`: the lightstate's. `illuminance` 0: the map has no sun (Liminal, an indoor map).
+- `fog`, `volumetrics`, `weather`: the vision's `fog...`, `volumetric...` and `cloudshadow...` values; the fog volumes
+  (`height_map`), cloud layers (`cloud`) and wind (`wind`) the map holds of its own. Fields named `field_<n>` are the
+  asset's floats at that byte: what they do is not known.
+- `color_grading`: the table the vision names (32 a side), when the zones read hold it, and its white balance. Few maps
+  name one. The space it is read in is not written: near the identity, it looks like the display's.
+- `reflection_probes`: every probe of the map. `image` holds the light as the baked light does (linear, 1 = 1 000 cd/m²),
+  seen along the world's axes. A probe with more than one box has the others in `more_boxes`; `global` is the
+  whole map's. A few have no box and no image: none was found for them in the installed files.
+- `raw`: the vision file's text. Its keys are hashes: the names used above are those that were found.
+
+### Black Ops III
+
+- `sun`, `exposure`: the lighting state exported (`--map-lighting-state`), its sun, sky model and EV limits, with the
+  Mod Tools' names, and the map's `volume_exposure` entities.
+- `fog`: every fog volume of the map and each of its banks (a script changes bank during a game: a dogs round, a
+  scorestreak), its box, the lighting states it is for, its settings under the Mod Tools' names, and last the fog outside
+  every volume. `kind` says which of the game's two fogs its settings draw, `atmosphere` or `height`; `drawn` false: none.
+  Blender has one fog, not one a volume: the one marked `drawn_in_blender`, bank 1 of the volume that holds the most
+  placed models (a choice). It is drawn by the game's own formulas, on the sky too. A map whose volumes differ (a tunnel,
+  under water) shows that one everywhere.
+- `color_grading`: the map's image holds 32 tables and its scripts choose; `file` is the first (inferred: what a map shows
+  when no script asks for another), and `tables_that_change_colours` numbers those that do something. `input` is the
+  game's film curve, which the table is read after.
+- `reflection_probes`: the cubes the game's surfaces reflect, as panoramas, with their `exposure` (light = image x
+  exposure) and the `attenuation` boxes that weigh them. The import script draws them in EEVEE (`--probes off`, or `PROBES =
+  False`, leaves them out): each placed model and each corner of the world's faces reflects its heaviest probe, a face
+  going from one to the other between its corners (as a grain at few samples), where the game weighs them at every
+  pixel. The images are in the probe's own axes (`box.axis`). As in the game, a reflection meets the probe's `walls`
+  (planes: normal, distance; its box when it has none) and is held to the light of the place on rough surfaces. Cycles
+  does not take them: it traces the map. Several maps were baked under another sun and sky than the ones they show
+  (`ssi_baked` beside `ssi`): the sky in their reflections is then brighter than the one behind.
+- `volumetrics`: the lit fog volumes (the light shafts), written, not drawn. `weather`: the weather grime volumes.
+- `raw`: the `worldspawn` and `volume_sun` entities.
+
+The vision sets and bloom that `worldspawn` names (`vcolor`, `vbloom`, `vsky`) are not read: only their names are in `raw`.
+
+### Black Ops 4
+
+- The import script shows the map as the game's last passes do (Blender 5.0 or later, in the compositor): the frame metered as the
+  game does (`exposure`: at most `metering_range` EV from the level's own exposure, inside `evmin` and `evmax`), its film curve
+  (`film_log`, `film_poly`, on Rec. 2020 colours), then the map's colour table. The view is then Standard. `--vision off` leaves the
+  three out, and `EXPOSURE_EV` in the script sets the exposure by hand. The game meters around the exposure of the probe where the
+  camera stands; Blender's camera is taken as standing in the open. Bloom is not drawn.
+- `fog`: `height` for the world, `height_sky` for the sky (its own `half_height`), `water` for the sea. `min_transmittance` is the least the
+  fog lets through: it stops there.
+- `volumetrics`: the game's volumetric fog (`froxels`), values only. `weather`: the moss, snow or dust the level is covered with, its
+  images among the exported ones; not drawn.
+- `reflection_probes`: each cube at 64 texels a face, in the probe's own axes (`box.axis`); its light is the image times `exposure`. `global`
+  marks the level's own, for what no other covers. The import script draws them with `--probes on` only: they change little here and ask
+  for much memory.
+- A map with several lighting volumes (Blood of the Dead) has the others' fogs and probes in the same lists (`from` says whose) and
+  their sun and exposure under `raw`.
+- The band of clouds and the far hills some skies have over their panorama are drawn on the background, still; the cloud layers on planes over
+  the map are not (`map_sky_clouds_unread` in the report).
 
 ## Black Ops games: water, snow and surfaces never drawn
 

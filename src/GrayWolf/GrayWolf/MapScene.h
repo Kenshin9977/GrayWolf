@@ -6,11 +6,13 @@
 // by name and the images they use, the sky, the ambient colour and the entity string. Positions
 // stay in the game's space (Z up, inches); triangles keep the game's winding.
 
+#include "MapLook.h"
 #include "MapSky.h"
 
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -297,8 +299,25 @@ namespace Maps
         bool Empty() const { return Png.empty() && File.empty() && Gltf.empty(); }
     };
 
+    // A picture laid on the sky image by the view alone, as Black Ops 4's sky shader lays its clouds and its far hills
+    // (drawn in order): toward (azimuth, z), e = z + Offset; it is drawn where 0 <= e Scale <= 1, at u = Shift[0] -
+    // azimuth Repeat / pi, v = Shift[1] + (1 - e Scale) Tile (down); its colour (times Tint) covers the sky by
+    // a = Opacity alpha ^ Power. Laid: the sky under it is dimmed by its alpha first and the colour added.
+    // SunLit: its colour is lerp(Color, Lit, sat(D . Sun)^Lobe) Tint, drawn by sat(D . Glow)^GlowLobe towards the grey
+    // (luma (.3, .6, .1) of it times GlowGain)^GlowCurve. Unit: what the colour is times at the end, as the sky image is
+    struct SkyBand
+    {
+        std::string Color, Alpha;   // keys of Images; Alpha's first channel
+        bool Srgb = false, Laid = false, Once = false;   // Once: not repeated around
+        float Offset = 0, Scale = 1, Repeat = 0.5f, Tile = 1, Shift[2] = { 0, 0 }, Tint[3] = { 1, 1, 1 }, Power = 1, Opacity = 1, Unit = 1;
+        bool SunLit = false;
+        std::string Lit;
+        float Sun[3] = { 0, 0, 1 }, Glow[3] = { 0, 0, 1 }, Lobe = 1, GlowLobe = 1, GlowGain = 0, GlowCurve = 1;
+    };
+
     struct Sky
     {
+        std::vector<SkyBand> Bands;
         std::string Model;   // a sky drawn as a model (a key of Models), placed at the origin
         std::string Image;   // a sky drawn as a texture (a key of Images): written beside the .glb
         float Sun[3] = { 0, 0, 0 };   // unit vector toward the sun, game space (zero: unknown)
@@ -415,6 +434,8 @@ namespace Maps
         virtual std::string Describe() const = 0;
         // the raw data as files under Dir (map_lighting raw); how many were written
         virtual size_t WriteRaw(const std::string& Dir, std::map<std::string, size_t>& Counters) const = 0;
+        // the selected state's reflection probes for the map's look (Images: their panoramas too); before or after Load
+        virtual void Reflections(std::vector<Look::ReflectionProbe>& Out, bool Images) const { (void)Out, (void)Images; }
         // counters of what was read
         std::map<std::string, size_t> Counters;
     };
@@ -510,6 +531,7 @@ namespace Maps
         // 4, Cold War). The sky has its own half height and most opacity there (SkyOpacity < 0: this fog's)
         bool LightUnit = false;
         float SkyHalfHeight = 0, SkyOpacity = -1;
+        bool OpacityCaps = false;   // the two opacities are where the fog stops (Black Ops 4), not what it is times
         // a fog drawn on display values (Display): even at every height without a HalfHeight (Call of Duty
         // 1 and 2), e^(-ln 2 (distance - Start) / HalfDistance) let through, or, with End, whole at End and
         // none at Start, the rest straight between; with one (World at War), the light let through is
@@ -535,6 +557,12 @@ namespace Maps
         // is over the elevation in radians, not its sine
         float MaxDistance = 0;
         bool SkyFadeByAngle = false;
+        // Black Ops III, on Linear and Atmosphere (Boxed: the fog of the volume that holds the most of the map): the
+        // density goes on growing under BaseHeight; the sky is a ray SkyRise units long with a half height of its own
+        // (SkyHalfHeight). Linear: SunOpacity its most opacity at the sun. Atmosphere (LightUnit: as above): the air's
+        // phase by sat(cos) toward the sun, or 1 without a sun (AirEven); the haze by sat((distance - HazeStart) / HazeFade)
+        bool Boxed = false, AirEven = false;
+        float SunOpacity = 1, SkyRise = 0, HazeStart = 0, HazeFade = 0;
     };
 
     // The level's vision set (the game's post: film tints, saturation, tone curve): its name and
@@ -670,6 +698,10 @@ namespace Maps
         SeaWater Sea;                               // its sea's water, when the game's reader finds it
         std::vector<DecalBox> Decals;               // the decals it projects (ProjectDecals makes them Objects)
         Maps::Vision Vision;                        // the level's vision set, when the game's reader finds it
+        Maps::Look Look;                            // its light and post as the game stores them (<map>_look.json)
+        // fills Look, Fog and the sun for a lighting state (Images: the look's pictures too), when they hang on it; called
+        // with the state exported, so nothing of it is read before (null: the reader filled them)
+        std::function<void(MapScene& Scene, int State, bool Images)> LookOf;
         std::string ViewTransform;                  // Blender's view transform, 0 EV and no look; empty: the import script's choice
 
         // whether group G (Instance::Group) or one it sits under is hidden

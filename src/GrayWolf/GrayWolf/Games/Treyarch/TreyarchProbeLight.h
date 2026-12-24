@@ -39,6 +39,7 @@ namespace Treyarch::ProbeLight
         int64_t Override = -1, Disabled = -1;   // u8: it goes before the others; it is off (-1: not read)
         // a box's own planes (their count at 0x60) and whether it is taken away (0x258) are followed
         bool Shapes = false;
+        int64_t Cuts = -1;   // in a probe's record: the count of the planes its reflections meet, then at most 6 (normal, distance)
         // its images: one named object for the level (Black Ops III: a cube array and the X, Y, Z volumes), one keyed
         // object and a cube image a probe (Black Ops 4), three images a probe (Cold War: X, Y and Z side by side)
         enum class Images { Named, Keyed, PerProbe } Kind = Images::Named;

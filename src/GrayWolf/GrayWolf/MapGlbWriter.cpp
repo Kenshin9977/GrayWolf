@@ -197,6 +197,19 @@ namespace
                               { "added", "(1 - transmission) in_scatter (3 / (16 pi) (1 + cos^2) air + (1 - g^2) / (4 pi (1 + g cos)^2) haze), cos the view . sun_dir" } };
             if (F.MaxDistance > 0) Extras["fog"]["max_distance"] = F.MaxDistance;   // d distance_scale - start at most
             if (F.SkyFadeByAngle) Extras["fog"]["sky_fade_over"] = "elevation";       // radians, in place of its sine
+            if (F.Boxed)
+            {
+                auto& J = Extras["fog"];
+                J["unit"] = "light";   // the lamps' and the sun's (light_units)
+                J["below_base"] = true, J["air_phase"] = F.AirEven ? "even" : "toward";
+                J["haze_start"] = F.HazeStart, J["haze_fade"] = F.HazeFade;
+                J["sky"] = { { "rise", F.SkyRise }, { "half_height", F.SkyHalfHeight } };
+                J["transmission"] = "per channel sat(1 - max_opacity + max_opacity e^(-T extinction)), T = (d distance_scale - start) h, h = "
+                                    "2^(-(eye - base_height) / half_height) (1 - 2^(-rise / half_height)) / (ln 2 rise / half_height), rise the ray's; "
+                                    "the sky: d distance_scale - start = sky_distance, a rise of sky.rise sin(elevation) over sky.half_height";
+                J["added"] = "(1 - transmission) in_scatter (3 / (16 pi) (1 + sat(-cos)^2) air (air_phase even: air alone) + sat((d - haze_start) / "
+                             "haze_fade) (1 - g^2) / (4 pi (1 + g cos)^2) haze), cos the view . sun_dir";
+            }
         }
         else if (Scene.Fog.Set && Scene.Fog.Ray)
         {
@@ -247,7 +260,17 @@ namespace
                                                          "colour = lerp(color, sun_color, sat((view . sun_dir - sun_cos[1]) / (sun_cos[0] - sun_cos[1]))), "
                                                          "equal sun_cos: color; the sky is fogged too, at an infinite distance, without max_opacity" } };
             if (F.Linear && F.LightUnit) Extras["fog"]["linear"]["unit"] = "light";   // the lamps' and the sun's (light_units)
-            if (F.Linear && F.SkyOpacity >= 0) Extras["fog"]["linear"]["sky"] = { { "half_height", F.SkyHalfHeight }, { "max_opacity", F.SkyOpacity } };
+            if (F.Linear && F.Boxed)
+            {
+                auto& J = Extras["fog"]["linear"];
+                J["sun_opacity"] = F.SunOpacity;
+                J["sky"] = { { "half_height", F.SkyHalfHeight }, { "max_opacity", F.Opacity }, { "rise", F.SkyRise } };
+                J["formula"] = "opacity = o (1 - min(1, 2^(start / half_distance - ln 2 distance / half_distance * mean density))); o = "
+                               "lerp(max_opacity, sun_opacity, s), colour = lerp(color, sun_color, s), s = sat((view . sun_dir - sun_cos[1]) / "
+                               "(sun_cos[0] - sun_cos[1])), equal sun_cos: 0; the sky: a ray of sky.rise units, its own half height";
+            }
+            else if (F.Linear && F.SkyOpacity >= 0) Extras["fog"]["linear"]["sky"] = { { "half_height", F.SkyHalfHeight }, { "max_opacity", F.SkyOpacity } };
+            if (F.Linear && F.OpacityCaps) Extras["fog"]["linear"]["opacity"] = "min(max_opacity, 1 - what is let through), in place of the product";
         }
         if (!Scene.Vision.Dvars.empty() || Scene.Vision.HasExposure || Scene.Vision.Film.Set)
         {
@@ -306,6 +329,21 @@ namespace
                                                 "(1 - break) sat((v - break) / (1 - break))^hi_power, x += gain blur(r); blurs Gaussian, sigma "
                                                 "a fraction of the frame's height" } };
             }
+        }
+        for (const SkyBand& B : Scene.Sky.Bands)
+        {
+            const auto File = [&](const std::string& Name) {
+                const auto It = Scene.Images.find(Name);
+                return It == Scene.Images.end() || It->second.File.empty() ? std::string() : RelativeTo(It->second.File, Dir);
+            };
+            Extras["sky_bands"].push_back({ { "color", File(B.Color) }, { "srgb", B.Srgb }, { "alpha", File(B.Alpha) }, { "laid", B.Laid }, { "once", B.Once },
+                                            { "offset", B.Offset }, { "scale", B.Scale }, { "repeat", B.Repeat }, { "tile", B.Tile }, { "shift", { B.Shift[0], B.Shift[1] } },
+                                            { "tint", { B.Tint[0], B.Tint[1], B.Tint[2] } }, { "power", B.Power }, { "opacity", B.Opacity }, { "unit", B.Unit },
+                                            { "turn", Scene.Sky.Look.Turn } });
+            if (B.SunLit)
+                Extras["sky_bands"].back()["sun_lit"] = { { "color", File(B.Lit) }, { "sun", { B.Sun[0], B.Sun[1], B.Sun[2] } }, { "lobe", B.Lobe },
+                                                          { "glow", { B.Glow[0], B.Glow[1], B.Glow[2] } }, { "glow_lobe", B.GlowLobe }, { "glow_gain", B.GlowGain },
+                                                          { "glow_curve", B.GlowCurve } };
         }
         if (Scene.Sea.Set)
             Extras["sea"] = { { "scatter", std::vector<float>(Scene.Sea.Scatter, Scene.Sea.Scatter + 3) }, { "absorb", std::vector<float>(Scene.Sea.Absorb, Scene.Sea.Absorb + 3) },

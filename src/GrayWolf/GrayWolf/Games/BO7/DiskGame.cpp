@@ -10,6 +10,7 @@
 #include "CoDAssets.h"
 #include "DiskGame.h"
 #include "Games/BO7/BO7Family.h"
+#include "Games/BO7/LevelLook.h"
 #include "Games/BO7/Perks.h"
 #include "Games/BO7/TechsetFormat.h"
 #include "Games/BO7/VfxLayout.h"
@@ -1527,6 +1528,7 @@ namespace
         };
         std::unordered_map<int32_t, DrawData> Zones;
         std::vector<BakedPages::Records> LightZones;
+        std::vector<uint64_t> ProbeZones;
         const auto AddZone = [&](uint64_t Tz, const uint8_t* Buf, size_t BufSize, uint64_t Base) {
             DrawData D;
             const uint64_t Draw = Tz + (uint64_t)Family.TzDraw;
@@ -1541,6 +1543,7 @@ namespace
             const int32_t Index = Get<int32_t>(Tz + (uint64_t)Family.TzIndex);
             if (Family.TzLightmap > 0 && std::none_of(LightZones.begin(), LightZones.end(), [&](const auto& Z) { return Z.Zone == (uint32_t)Index; }))
                 LightZones.push_back({ (uint32_t)Index, Get<uint64_t>(Tz + (uint64_t)Family.TzLightmap), Get<uint64_t>(Tz + (uint64_t)Family.TzBoxes) });
+            if (Family.MapLook) ProbeZones.push_back(Get<uint64_t>(Tz + (uint64_t)IwProbes::Layout().Zone));
             const auto Have = Zones.find(Index);
             if (Have == Zones.end() || (!Have->second.Ok && D.Ok)) Zones[Index] = D;
         };
@@ -1797,8 +1800,29 @@ namespace
             }
             if (const int64_t State = Root("lightstate"); State >= 0) BakedPages::AddLightStateSun(Scene, Img.data() + State);
             BakedPages::LiveLights(Scene, 1000.0f / Family.LightUnit);
+            if (Family.MapLook)
+            {
+                BO7Look::Source Src;
+                Src.Names = { Name(), Scene.Name };
+                Src.World = Live().Addr((uint64_t)World), Src.ProbeZones = ProbeZones;
+                Src.At = [this](uint64_t A, uint64_t N) { return Locate(A, N); };
+                Src.Fetch = [Cache = CoDAssets::GamePackageCache](uint64_t Key, uint32_t& Size) {
+                    return Cache ? Cache->ExtractPackageObject(Key, Size) : nullptr;
+                };
+                for (const auto& I : Walk().Instances)
+                    if (I.Parent < 0 && I.Owner < Walk().OwnerNames.size() && BO7Look::Wanted(Walk().OwnerNames[I.Owner]))
+                        Src.Assets.push_back({ Walk().OwnerNames[I.Owner], Live().Addr((uint64_t)I.Pos) });
+                for (const auto& S : this->Beside.All())
+                    for (const auto& I : S->R.Instances)
+                        if (I.Parent < 0 && I.Owner < S->R.OwnerNames.size() && S->R.OwnerNames[I.Owner] == "gradingclut")
+                            Src.Assets.push_back({ "gradingclut", S->Base + (uint64_t)I.Pos });
+                if (Dbg)
+                    for (const auto& M : Scene.Lightmaps) std::fprintf(Dbg, "[map] lightmap median %g\n", M.Median);
+                BO7Look::Vision(Scene, Src, LightCount);
+                BO7Look::Read(Scene, Src, LightCount);
+            }
             // its vision set (a visionset asset: the text's length u32 8, the text 0x10); those seen name no range
-            if (const int64_t Vs = Root("visionset"); Vs >= 0)
+            else if (const int64_t Vs = Root("visionset"); Vs >= 0)
                 if (const uint8_t* Text = Locate(PointerAt(Vs + 0x10), At<uint32_t>(Img, Vs + 8)))
                 {
                     Scene.Vision.Name = Scene.Name;
@@ -2478,6 +2502,7 @@ namespace
             S.SoundLinks = { 0x20, 0x34, 0x48, 0x18, 0x10, 0x34, 0x30, 0x20 };
             S.Techsets = &BO7::TechsetFormat;
             S.VfxLayout = &BO7::VfxLayout;
+            S.MapLook = true;
             // scriptable (0xd8, its loader 0x3888d90) and scriptablevariant (0x58, 0x388f490): no
             // key/value table, dumped by offset
             S.Scriptables = { { "scriptable" }, { "scriptablevariant" } };

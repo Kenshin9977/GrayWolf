@@ -358,6 +358,8 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
     }
     else
         Scene.Lighting.reset();
+    // what the level's files say of its light, for that state
+    if (Scene.LookOf) Scene.LookOf(Scene, Scene.Lighting ? Scene.Lighting->State() : -1, !Geometry);
     // The sidecar and the .glb name the image kind's files (the import script reads DDS). With the
     // map_png setting, the colour maps that are not PNG are also copied as PNG under maps/textures/
     // for other glTF tools, and the .glb names those.
@@ -401,6 +403,10 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
     MakeSkyPanorama(Scene, FileOf, C, T, Counters);
     if (Geometry) Scene.Lightmaps.clear();
     WriteLightmaps(Scene, MapDir / "textures", std::filesystem::path(Stem).filename().string(), Counters);
+    // (no textures: the colour table alone, which is values)
+    if (Geometry)
+        for (Look::ReflectionProbe& P : Scene.Look.Probes) P.Width = 0, P.Load = nullptr;
+    WriteLookImages(Scene.Look, MapDir / "textures", std::filesystem::path(Stem).filename().string(), Counters);
     if (!Unsigned.empty())
         C.After([Unsigned, &T]() {
             size_t Failed = 0;
@@ -446,6 +452,7 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
     if (DiskGame::MapNavmesh.Of(C.Settings) == "on") Writers.push_back(&Maps::NavmeshWriter());
     // the lights as JSON, always: the Cast scene has no light node, and other tools read them there
     Writers.push_back(&Maps::LightsWriter());
+    Writers.push_back(&Maps::LookWriter());   // nothing written when the game's reader gives none
     bool Written = false;
     for (const Maps::ISceneWriter* W : Writers)
     {
@@ -488,6 +495,17 @@ bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
         const Maps::WriteProgress Progress = [&](const std::string& Stage, size_t Done, size_t Count) {
             return C.Working("writing lighting state " + std::to_string(S) + (Stage.empty() ? std::string() : ": " + Stage), Done, Count);
         };
+        if (Scene.LookOf)
+        {
+            const std::filesystem::path To(StateStem);
+            Scene.Look = Look();
+            Scene.LookOf(Scene, S, !Geometry);
+            if (!Geometry) WriteLookImages(Scene.Look, MapDir / "textures", To.filename().string(), Counters);
+            Maps::SceneWriteResult Told;
+            const Maps::ISceneWriter& Lw = Maps::LookWriter();
+            if (std::string Unwritten; !Lw.Write(Scene, StateStem + Lw.Extension(), Adapter, Told, Unwritten, Maps::WriteProgress()))
+                T.Warnings.push_back(Zone + ": map " + Scene.Name + ": " + Unwritten);
+        }
         const bool Ok = W.Write(Scene, StateStem + W.Extension(), Adapter, Result, Error, Progress);
         C.Working(std::string());
         if (!Ok)

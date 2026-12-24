@@ -63,4 +63,5 @@ namespace Maps
     const ISceneWriter& CollisionWriter();   // MapCollisionWriter.cpp: the clip map's collision as JSON
     const ISceneWriter& NavmeshWriter();     // MapNavmeshWriter.cpp: the AI navigation mesh as JSON
     const ISceneWriter& LightsWriter();      // MapLightsWriter.cpp: the primary lights as JSON (<map>_lights.json)
+    const ISceneWriter& LookWriter();        // MapLookWriter.cpp: the light and post as the game stores them (<map>_look.json)
 }

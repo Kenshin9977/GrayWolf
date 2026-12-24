@@ -9,6 +9,7 @@
 #include "CamoLook.h"
 #include "Bo4DiskExport.h"
 #include "Bo4EffectNames.h"
+#include "Bo4MapLook.h"
 #include "DBGameAssets.h"
 #include "DiskGame.h"
 #include "DiskGameSizes.h"
@@ -630,6 +631,7 @@ namespace
         void CompleteMapMaterials(Maps::MapScene& Scene) override
         {
             Treyarch::SkyOfModel(Scene, [](const std::string& Techset) { return Techset.empty() ? nullptr : Materials::ShadingRecipe("bo4", "0x" + Techset); });
+            if (const size_t Left = Bo4MapLook::SkyBands(Assets, Scene)) Counter("map_sky_clouds_unread") += Left;
         }
         // Count entities (LinkerSpawnVar, 0x30) at Array as map_ents text, their hashes named where
         // the name dbs can, Model giving one its "model" (Treyarch::EntityText)
@@ -1095,8 +1097,9 @@ namespace
                     Scene.Sky.Atmosphere = At<uint64_t>(Img, State + StateSky + K * StateSkyStride + SkyImage) == 0;
                     break;
                 }
-                Treyarch::AirOf(Img, State, { .SunYaw = StateSunYaw, .Skies = StateSky, .Fog = 0x38c, .Sea = 0x338 }, Found, Scene);
+                Treyarch::AirOf(Img, State, { .SunYaw = StateSunYaw, .Skies = StateSky, .Fog = 0x38c, .Sea = 0x338, .FogLeast = true }, Found, Scene);
             }
+        Bo4MapLook::Read({ Img, [this](int64_t Field) { return Off(PointerAt(Field)); }, &Assets, Pkg.get() }, Root("lighting"), World, Scene);
         if (Scene.Sky.SunBrightness <= 0.0f) Scene.Sky.SunBrightness = Treyarch::UsualSun;
         Treyarch::Decals(Img, World, { .Count = 0x590, .List = 0x598, .Size = 0xd8, .Axis = 0xc, .Half = 0x6c, .Feather = 0x78, .Reveal = 0x84, .Uv = 0x94, .Placed = false,
                                        .Facing = 0xd0, .Material = 0xb8, .Paint = 0x5a8, .PaintPixels = 0x18, .PaintWidth = 0x70 },
