@@ -435,6 +435,10 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
         // Up to 0.21 the Load Game panel saved split_maps' old default, "off", for each game it
         // showed: nobody's choice, and it would keep the split from Cast exports (now "auto")
         SettingsManager::ForgetOnce("split_maps_auto", "disk_", "_split_maps", "off");
+        // up to 0.26 the same for material_gdt ("off") and mod_tools ("on"), now "auto": a default the
+        // panel read is saved with the next setting, so neither can be told from a choice
+        SettingsManager::ForgetOnce("material_gdt_auto", "disk_", "_material_gdt", "off");
+        SettingsManager::ForgetOnce("mod_tools_auto", "disk_", "_mod_tools", "on");
 
 #ifndef _DEBUG
         int argc = __argc;

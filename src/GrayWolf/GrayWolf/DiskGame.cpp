@@ -11,6 +11,7 @@
 #include "DiskGame.Monitor.h"
 #include "ExportNaming.h"
 #include "FastFile.h"
+#include "FiniteNumber.h"
 #include "GameInstalls.h"
 #include "Games/GameModule.h"
 #include "MaterialDescription.h"
@@ -133,12 +134,12 @@ const Setting MapProps{ "map_props", "Radiant placements",
                         { { "all", "All" }, { "no_foliage", "All but foliage" }, { "large", "No foliage, no small props" } }, "all", { Kind::Map } };
 const Setting MapFit{ "map_fit", "Radiant fitting (mod tools)",
                       { { "fit", "Fit BO3's limits (85 %)" }, { "strict", "Fit with more room (70 %)" }, { "off", "Off (only told)" } }, "fit", { Kind::Map } };
-const Setting GdtMaterials{ "material_gdt", "Mod tools materials", { { "off", "None" }, { "on", "+ BO3 material GDT" } },
-                            "off", { Kind::Model, Kind::Map } };
+const Setting GdtMaterials{ "material_gdt", "Mod tools materials", { { "auto", "Auto (with XMODEL_BIN)" }, { "off", "None" }, { "on", "+ BO3 material GDT" } },
+                            "auto", { Kind::Model, Kind::Map } };
 const Setting SoundAliases{ "sound_aliases", "Sound aliases", { { "off", "None" }, { "on", "+ alias CSV (BO3 mod tools)" } },
                             "off", { Kind::Sound } };
-const Setting ModToolsOutput{ "mod_tools", "Mod tools files", { { "off", "In the export folder" }, { "on", "Into the BO3 Mod Tools" } },
-                              "on", { Kind::Model, Kind::Map, Kind::Sound } };
+const Setting ModToolsOutput{ "mod_tools", "Mod tools files", { { "auto", "Auto (auto GDT: export folder)" }, { "off", "In the export folder" }, { "on", "Into the BO3 Mod Tools" } },
+                              "auto", { Kind::Model, Kind::Map, Kind::Sound } };
 const Setting Bo3Usermap{ "bo3_usermap", "BO3 usermap", { { "off", "None" }, { "create", "Create zm_<map>" }, { "build", "Create, compile, light, link" } },
                           "off", { Kind::Map } };
 const Setting Bo3UsermapDebug{ "bo3_usermap_debug", "BO3 usermap diagnostic", { { "off", "None" }, { "prone", "Prone test (+ zm_graywolf_ref)" },
@@ -224,7 +225,7 @@ const std::vector<Target>& Targets()
         { "blender", "Blender (.glb + import script)",
           "The map as a .glb with its Blender import script and its entities (.map_ents); a Cast scene, PNG copies, "
           "collision or navmesh by the settings below",
-          { { &MapRadiant, "off" }, { &GdtMaterials, "off" }, { &ModToolsOutput, "off" }, { &Bo3Usermap, "off" } } },
+          { { &MapRadiant, "off" }, { &GdtMaterials, "auto" }, { &ModToolsOutput, "off" }, { &Bo3Usermap, "off" } } },
         { "radiant", "Radiant (.map + XMODEL_EXPORT, GDT)",
           "Also the map as a Radiant source (<map>.map: brushes, entities, model placements), its models as XMODEL_EXPORT "
           "and its material GDT, in the export folder: the source a game's map compiler builds a .d3dbsp from",
@@ -264,6 +265,21 @@ std::vector<std::pair<std::string, std::string>> TargetValues(const Target& T, c
     return Out;
 }
 
+bool PlacesInModTools(const std::map<std::string, std::string>& Values)
+{
+    const std::string V = ModToolsOutput.Of(Values);
+    return V == "on" || (V == "auto" && (MapRadiant.Of(Values) == "on" || GdtMaterials.Of(Values) == "on" || SoundAliases.Of(Values) == "on"));
+}
+
+ModelGdt ModelGdtOf(const std::map<std::string, std::string>& Values)
+{
+    const std::string V = GdtMaterials.Of(Values);
+    if (V == "on") return ModelGdt::Written;
+    const auto On = [](const char* Key) { return SettingsManager::GetSetting(Key) == "true"; };
+    if (V != "auto" || (!On("export_xmexport") && !On("export_xmbin"))) return ModelGdt::None;
+    return On("exportmodelimg") ? ModelGdt::Written : ModelGdt::NoImages;
+}
+
 namespace
 {
     // Values as they take effect, for the settings a target drives
@@ -271,6 +287,9 @@ namespace
     {
         std::map<std::string, std::string> E;
         for (const Setting* S : { &MapRadiant, &GdtMaterials, &ModToolsOutput, &Bo3Usermap }) E[S->Key] = S->Of(Values);
+        // a map has no GDT of its own with auto (the models' alone)
+        if (E[GdtMaterials.Key] == "auto") E[GdtMaterials.Key] = "off";
+        E[ModToolsOutput.Key] = PlacesInModTools(Values) ? "on" : "off";
         if (E[MapRadiant.Key] == "off") E[Bo3Usermap.Key] = "off";
         if (E[MapRadiant.Key] == "off" && E[GdtMaterials.Key] == "off" && SoundAliases.Of(Values) == "off") E[ModToolsOutput.Key] = "off";
         return E;
@@ -316,7 +335,7 @@ const Target* TargetOf(const std::map<std::string, std::string>& Values)
     for (const Target& T : Targets())
     {
         bool Match = true;
-        for (const auto& [S, V] : T.Values) Match = Match && E.at(S->Key) == V;
+        for (const auto& [S, V] : T.Values) Match = Match && E.at(S->Key) == (V == "auto" ? "off" : V);
         if (Match) return &T;
     }
     return nullptr;
@@ -342,7 +361,7 @@ std::string Inconsistent(const std::map<std::string, std::string>& Values)
     if (Usermap == "off") return std::string();
     std::string Off;
     if (MapRadiant.Of(Values) != "on") Off = "map_radiant";
-    if (ModToolsOutput.Of(Values) != "on") Off += (Off.empty() ? "" : " and ") + std::string("mod_tools");
+    if (ModToolsOutput.Of(Values) == "off") Off += (Off.empty() ? "" : " and ") + std::string("mod_tools");
     if (Off.empty()) return std::string();
     return "bo3_usermap " + Usermap + " asked with " + Off + " off: no usermap is made (it needs the map's Radiant source in a "
            "Black Ops III Mod Tools tree; --target bo3-usermap, or \"Map format: Black Ops III usermap\", sets them together)";
@@ -1496,9 +1515,11 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         if (Run.Settings[Tool].empty()) Run.Settings[Tool] = SettingsManager::GetSetting(Tool, "");
     WmaSounds::UseFfmpeg(Run.Settings["ffmpeg_exe"]);
     // mod_tools: the tree the mod tools files go into, found once (the CLI names it beforehand, and
-    // fails there when --mod-tools on finds none). On by default: with no tree on this machine, the
-    // files stay in the export folder, as with it off.
-    if (ModToolsOutput.Of(Run.Settings) == "on")
+    // fails there when --mod-tools on finds none). With no tree on this machine, the files stay in the
+    // export folder, as with it off; so too auto with nothing asked for that goes there.
+    if (!PlacesInModTools(Run.Settings))
+        Run.Settings["mod_tools"] = "off";
+    else
     {
         std::string Why;
         const std::string Tree = ModToolsTree::Resolve(Run.Setting("mod_tools_root"), Why);
@@ -1546,7 +1567,14 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         Mon.Log(F.Report + ": " + F.Why + " This run only, not saved.");
     }
     ModToolsTree::Begin(ModToolsTree::RootOf(Run));
-    const bool MaterialGdts = GdtMaterials.Of(Run.Settings) == "on";
+    const ModelGdt Gdt = ModelGdtOf(Run.Settings);
+    const bool AutoGdt = GdtMaterials.Of(Run.Settings) == "auto";
+    const bool MaterialGdts = Gdt == ModelGdt::Written && (!AutoGdt || C.Kinds.count(Kind::Model));
+    if (Gdt == ModelGdt::NoImages && C.Kinds.count(Kind::Model))
+    {
+        T.Counters["material_gdt_skipped_no_images"] = 1;
+        Mon.Log("no mod tools .gdt: the models' textures are off (exportmodelimg), its materials would name none (material_gdt on writes both)");
+    }
     const MaterialGdt::AssetNamesInModelFiles ModToolsNames(MaterialGdts);
     auto Last = std::chrono::steady_clock::now();
     Run.Step = [&](size_t Done, size_t Count, const std::string* Asset) {
@@ -1864,6 +1892,11 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         std::string First;
         for (const auto& E : FaultExamples) First += (First.empty() ? "" : "; ") + E;
         T.Warnings.push_back("the export is incomplete: " + std::to_string(Faults) + " reads of the game's packages failed: " + First);
+    }
+    if (const uint64_t N = FiniteNumber::Replaced.exchange(0); N != 0)
+    {
+        T.Counters["numbers_not_finite"] = N;
+        Mon.Log(std::to_string(N) + " numbers of the materials were not finite: written as 0 or as not known");
     }
     for (const auto& [Name, N] : ExportWriters::SoundCounters())
     {

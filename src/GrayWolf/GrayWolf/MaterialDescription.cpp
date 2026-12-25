@@ -2,6 +2,7 @@
 
 #include "MaterialDescription.h"
 #include "CamoDescription.h"
+#include "FiniteNumber.h"
 #include "MaterialJson.h"
 #include "SettingsManager.h"
 #include "ExportNaming.h"     // Lower
@@ -177,7 +178,7 @@ namespace
         return AlphaMode::Opaque;
     }
     const char* ChannelNames = "rgba";
-    double Rounded(float V) { return std::round((double)V * 1000.0) / 1000.0; }
+    double Rounded(float V) { return std::round(FiniteNumber::Or(V, 0.0) * 1000.0) / 1000.0; }
 
     // Paths are written with forward slashes, the model file's doubled backslashes collapsed.
     std::string PortablePath(const std::string& P)
@@ -215,7 +216,7 @@ namespace
         if (V.Damp != 0.0f) O["damp"] = Rounded(V.Damp);
         if (V.Detail != 0.0f) O["detail"] = Rounded(V.Detail);
         if (V.Max) O["combine"] = "max";
-        if (V.Range[0] >= 0.0f) O["range"] = { Rounded(V.Range[0]), Rounded(V.Range[1]) };
+        if (FiniteNumber::Range(V.Range)) O["range"] = { Rounded(V.Range[0]), Rounded(V.Range[1]) };
         J["normal_variance"] = std::move(O);
     }
     void GetVariance(const nlohmann::json& J, NormalVariance& V)
@@ -284,7 +285,8 @@ namespace
     void GetFloats(const nlohmann::json& J, const char* Key, float* V, int N)
     {
         if (!J.contains(Key) || !J[Key].is_array()) return;
-        for (int i = 0; i < N && i < (int)J[Key].size(); i++) V[i] = J[Key][i].get<float>();
+        for (int i = 0; i < N && i < (int)J[Key].size(); i++)
+            if (J[Key][i].is_number()) V[i] = J[Key][i].get<float>();
     }
 
     nlohmann::json TintJson(const Gradient& G)
@@ -359,8 +361,8 @@ namespace
         else PutMap(J, "specular", L.Specular, false);
         PutMap(J, "occlusion", L.Occlusion, true);
         if (L.RoughnessValue >= 0) J["roughness_value"] = Rounded(L.RoughnessValue);
-        if (!L.Roughness.Empty() && L.RoughnessRange[0] >= 0) J["roughness_range"] = Floats(L.RoughnessRange, 2);
-        if (!L.Roughness.Empty() && L.GlossRange[0] >= 0) J["gloss_range"] = Floats(L.GlossRange, 2);
+        if (!L.Roughness.Empty() && FiniteNumber::Range(L.RoughnessRange)) J["roughness_range"] = Floats(L.RoughnessRange, 2);
+        if (!L.Roughness.Empty() && FiniteNumber::Range(L.GlossRange)) J["gloss_range"] = Floats(L.GlossRange, 2);
         PutVariance(J, L.Variance);
         J["uv_scale"] = Floats(L.UVScale, 2);
         if (L.UVRotation != 0) J["uv_rotation"] = Rounded(L.UVRotation);
@@ -764,6 +766,7 @@ void BaseColorFactor(const Description& D, float Rgb[3])
     const bool Flat = D.Albedo.Empty() && D.Layers.empty() && D.BaseColor[0] >= 0.0f;
     for (int c = 0; c < 3; c++)
         Rgb[c] = Flat ? std::min(D.Emissive.Empty() ? D.BaseColor[c] : D.EmissiveColor[c], 1.0f) : T.Empty() ? (D.Layers.empty() ? 1.0f : D.Layers.front().Tint[c]) : D.Additive ? std::min(T.Color[c], 1.0f) : T.Color[c];
+    for (int c = 0; c < 3; c++) Rgb[c] = (float)FiniteNumber::Or(Rgb[c], 1.0);
 }
 
 std::string SidecarPath(const std::string& ModelPath)
@@ -1119,7 +1122,7 @@ nlohmann::json ToJson(const Description& D)
         if (D.SpecularMetal) J["specular"]["metal"] = true;
         J["specular"]["tint"] = Floats(D.SpecularTint, 3);
     }
-    if (D.GlossRange[0] >= 0.0f)
+    if (FiniteNumber::Range(D.GlossRange))
     {
         J["gloss_range"] = Floats(D.GlossRange, 2);
         if (D.GlossBias != 2.0f) J["gloss_bias"] = Rounded(D.GlossBias);
@@ -1127,7 +1130,7 @@ nlohmann::json ToJson(const Description& D)
     }
     if (D.FilmF0 > 0) J["film_f0"] = Rounded(D.FilmF0);
     if (D.FilmF0 > 0 && D.FilmHighlight) J["film_highlight"] = true;
-    if (!D.Roughness.Empty() && D.RoughnessRange[0] >= 0.0f) J["roughness_range"] = Floats(D.RoughnessRange, 2);
+    if (!D.Roughness.Empty() && FiniteNumber::Range(D.RoughnessRange)) J["roughness_range"] = Floats(D.RoughnessRange, 2);
     PutMap(J, "occlusion", D.Occlusion, true);
     if (!D.Occlusion.Empty() && (D.OcclusionGamma != 1 || D.OcclusionBias != 0))
         J["occlusion"]["gamma"] = Rounded(D.OcclusionGamma), J["occlusion"]["bias"] = Rounded(D.OcclusionBias);
@@ -1149,7 +1152,7 @@ nlohmann::json ToJson(const Description& D)
         O["tint"] = Floats(C.Tint, 3), O["direction"] = Floats(C.Direction, 3);
         O["threshold"] = Rounded(C.Threshold), O["harshness"] = Rounded(C.Harshness);
         PutMap(O, "breakup", C.BreakUp, true), PutMap(O, "roughness", C.Roughness, true), PutMap(O, "normal", C.Normal, false);
-        if (C.GlossRange[0] >= 0.0f) O["gloss_range"] = Floats(C.GlossRange, 2);
+        if (FiniteNumber::Range(C.GlossRange)) O["gloss_range"] = Floats(C.GlossRange, 2);
         if (!C.Normal.Empty()) O["normal"]["encoding"] = NormalEncodingName(D.NormalEnc), O["normal"]["strength"] = Rounded(C.NormalStrength);
     }
     PutMap(J, "object_color", D.Object.Image, false);

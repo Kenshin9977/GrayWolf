@@ -12,7 +12,10 @@ namespace Gdt
 {
     using Fields = std::vector<std::pair<std::string, std::string>>;
 
-    // One entry, its fields in the order given
+    // Value, its numbers finite (FiniteNumber.h): a value of numbers alone with a NaN or an infinity among
+    // them gets a 0 in its place
+    std::string Finite(const std::string& Value);
+    // One entry, its fields in the order given, their numbers finite
     std::string Entry(const std::string& Name, const std::string& Gdf, const Fields& Values, const char* Eol = "\r\n");
     // A .gdt file of entries
     std::string Document(const std::vector<std::string>& Entries, const char* Eol = "\r\n");

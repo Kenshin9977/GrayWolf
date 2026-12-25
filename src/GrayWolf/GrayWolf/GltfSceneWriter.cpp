@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "ByteView.h"
 
+#include "FiniteNumber.h"
 #include "GltfSceneWriter.h"
 #include "GLTFExport.h"
 
@@ -295,6 +296,13 @@ void GltfSceneWriter::SetSceneRoot(const std::array<float, 16>& matrix, const st
     m_rootName = name;
 }
 
+// every number of the document finite (FiniteNumber.h): a NaN would be a null, which no glTF reader takes for a number
+static void Finite(json& J)
+{
+    if (J.is_number_float()) { if (!std::isfinite(J.get<double>())) J = FiniteNumber::Or(J.get<double>(), 0.0); }
+    else if (J.is_structured()) for (auto& V : J) Finite(V);
+}
+
 bool GltfSceneWriter::WriteGlb(const std::string& Path)
 {
     json doc;
@@ -492,6 +500,7 @@ bool GltfSceneWriter::WriteGlb(const std::string& Path)
         doc["scenes"][0]["extras"][key] = json::parse(text, nullptr, false);
     doc["scene"] = 0;
 
+    Finite(doc);
     // a name read from a zone may hold bytes that are not UTF-8: replaced, never thrown
     std::string jsonStr = doc.dump(-1, ' ', false, json::error_handler_t::replace);
     std::vector<uint8_t> jsonChunk(jsonStr.begin(), jsonStr.end());

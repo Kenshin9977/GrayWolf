@@ -28,6 +28,8 @@
 #include "Strings.h"
 #include "BinaryWriter.h"
 #include "FastFile.h"
+#include "FiniteNumber.h"
+#include "GdtWriter.h"
 #include "Games/GameModule.h"
 #include "ZoneAssetTypes.h"
 #include "ZonekitZone.h"
@@ -40,6 +42,7 @@
 #include "WraithAnim.h"
 #include "Encryption.h"
 #include "HuskyMath.h"
+#include "MaterialDescription.h"
 #include "GameImageProcessors.h"
 #include "FBXWriter.h"
 #include "WraithModel.h"
@@ -588,6 +591,22 @@ static int SelfTest(std::string& Failures)
         const auto Alias = Treyarch::HashedAliases(DiskGame::Kind::Fx, "zm_ai/fx8_dog_tail_glow");
         Check(Alias.size() == 1 && Alias[0] == "fx_36a9dd505e78a", "Treyarch::HashedAliases", Alias.empty() ? "" : Alias[0]);
     }
+
+    // a roughness range as the mod tools' glossRange: a number within 0..17 from 0 (infinite power) too
+    for (const auto& [Lo, Hi] : { std::pair{ 0.0f, 1.0f }, { 0.0f, 0.5f }, { 0.2f, 0.8f }, { 0.0f, 0.0f } })
+    {
+        Materials::Description D;
+        D.RoughnessRange[0] = Lo, D.RoughnessRange[1] = Hi;
+        float Range[2];
+        Materials::GlossRangeAsBo3(D, Range);
+        Check(Range[0] >= 0.0f && Range[1] >= Range[0] && Range[1] <= 17.0f, "Materials::GlossRangeAsBo3", std::format("{} {}", Range[0], Range[1]));
+    }
+
+    // a GDT value's numbers finite, its names as they are
+    for (const auto& [In, Out] : { std::pair<const char*, const char*>{ "-nan(ind)", "0" }, { "nan 0.5 inf 1", "0 0.5 0 1" }, { "0 0.5 1", "0 0.5 1" },
+                                   { "<none>", "<none>" }, { "nan_wall", "nan_wall" }, { "main stand", "main stand" }, { "", "" } })
+        Check(Gdt::Finite(In) == Out, "Gdt::Finite", In);
+    FiniteNumber::Replaced = 0;
 
     // The mesh decoder every model reader shares
     Failed += MeshDecode::SelfTest(Failures);

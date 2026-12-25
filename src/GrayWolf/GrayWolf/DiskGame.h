@@ -272,14 +272,17 @@ namespace DiskGame
     // material_gdt: also Black Ops III Mod Tools GDT entries for the exported materials (MaterialGdt.h):
     // the models' as source_data/graywolf_<out folder>.gdt (their XMODEL_BIN or XMODEL_EXPORT files
     // naming them: with neither format on, the run writes XMODEL_BIN, ModelsNeedXmodel),
-    // a map's in its Radiant GDT (with map_radiant)
+    // a map's in its Radiant GDT (with map_radiant). auto: the models' alone, when their XMODEL_BIN or
+    // XMODEL_EXPORT and their images are written anyway (ModelGdtOf), in the export folder unless
+    // mod_tools is on
     extern const Setting GdtMaterials;
     // sound_aliases: also the zone's sound aliases as a Black Ops III Mod Tools alias CSV beside the
     // audio (SoundAliasCsv.h), sounds/<zone>.csv
     extern const Setting SoundAliases;
     // mod_tools: the mod tools files above (the Radiant map, the GDTs, the alias CSVs and the files
     // they name) written into an installed Black Ops III Mod Tools tree, in GrayWolf names, instead
-    // of under the export folder (ModToolsTree.h)
+    // of under the export folder (ModToolsTree.h). auto: those asked for (map_radiant, material_gdt or
+    // sound_aliases on), not the GDT material_gdt's auto adds
     extern const Setting ModToolsOutput;
     // bo3_usermap: with the map's Radiant source in a Mod Tools tree, a ZM usermap around it,
     // zm_<map> (ModToolsUsermap.h), then (build) compiled, lit and linked as the launcher does
@@ -338,7 +341,7 @@ namespace DiskGame
     // destination needs set together, written at once. Nothing of its own is kept: the choice shown
     // is the target the settings match (TargetOf), "Custom" when none does. Its Label names its
     // files; the CLI takes its Name (or its Label, or the Label's words before " (").
-    //   blender       map_radiant off, material_gdt off, mod_tools off, bo3_usermap off
+    //   blender       map_radiant off, material_gdt auto, mod_tools off, bo3_usermap off
     //   radiant       map_radiant on,  material_gdt on,  mod_tools off, bo3_usermap off
     //   bo3-modtools  map_radiant on,  material_gdt on,  mod_tools on,  bo3_usermap off (+ sound_aliases on)
     //   bo3-usermap   as bo3-modtools, bo3_usermap build
@@ -370,6 +373,12 @@ namespace DiskGame
     // material_gdt on (models into the Mod Tools or a GDT beside them): the GDT's xmodel entries name
     // each model's XMODEL_BIN or XMODEL_EXPORT, so one of them stays on (the GUI keeps it ticked)
     bool ModelsNeedXmodel(const std::map<std::string, std::string>& Values);
+    // the models' GDT under Values and the formats set: written, not, or left out by auto because the
+    // models' images are off (its materials would name none)
+    enum class ModelGdt { None, NoImages, Written };
+    ModelGdt ModelGdtOf(const std::map<std::string, std::string>& Values);
+    // mod_tools on, or auto with something asked for that goes there
+    bool PlacesInModTools(const std::map<std::string, std::string>& Values);
 
     // What a map export writes, by the setting that writes it (DiskGame.Discover.cpp): the GUI's
     // "Writes:" line under Map format, the "Also available" line after a run, the settings search's

@@ -16,7 +16,7 @@ namespace
 
     bool Always(const Values&) { return true; }
     // the map's Radiant source in a Black Ops III Mod Tools tree (mod_tools on beside it)
-    bool InTree(const Values& V) { return MapRadiant.Of(V) == "on" && ModToolsOutput.Of(V) == "on"; }
+    bool InTree(const Values& V) { return MapRadiant.Of(V) == "on" && ModToolsOutput.Of(V) != "off"; }
 
     bool TakesSetting(const IDiskGame& Game, const Setting& S)
     {
@@ -201,6 +201,12 @@ std::string DiscoverySelfTest()
               Has(LotsFiles, "_lighting/") && !Has(LotsFiles, "materials.json"),
           "MapFiles every option", LotsFiles);
     Check(MapAlsoAvailable(Lots, nullptr) == "Radiant .map (Map format: Radiant)", "MapAlsoAvailable every option", MapAlsoAvailable(Lots, nullptr));
+
+    // auto: a target still recognised, nothing into the Mod Tools for the automatic GDT alone
+    const Values None, Chosen{ { "mod_tools", "on" } }, Asked{ { "material_gdt", "on" } }, Kept{ { "material_gdt", "on" }, { "mod_tools", "off" } };
+    Check(TargetOf(None) == FindTarget("blender") && TargetOf({ { "material_gdt", "off" } }) == FindTarget("blender"), "TargetOf the defaults", "");
+    Check(TargetOf({ { "map_radiant", "on" }, { "material_gdt", "on" } }) == FindTarget("bo3-modtools"), "TargetOf radiant, mod_tools auto", "");
+    Check(!PlacesInModTools(None) && PlacesInModTools(Chosen) && PlacesInModTools(Asked) && !PlacesInModTools(Kept), "PlacesInModTools", "");
 
     // the search: a row by its label, key, values, files and synonyms
     const auto Finds = [&](const char* Query, const std::string& Text) { return SearchMatches(Query, Text); };

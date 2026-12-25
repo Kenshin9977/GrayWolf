@@ -110,8 +110,26 @@
 
 ## Black Ops III Mod Tools
 
-- `--material-gdt` writes a GDT for the exported materials (and the models' xmodel entries, naming
-  their XMODEL_BIN; an xmodel format is then always written, with the models' images).
+- **The models' GDT** (`--material-gdt auto|on|off`, GUI **Mod tools materials**): the Mod Tools' APE
+  lists an asset only when a `.gdt` in `source_data` declares it. GrayWolf writes one,
+  `<out>/<game>/source_data/graywolf_<game>.gdt`: the models (naming their XMODEL_BIN or
+  XMODEL_EXPORT), their materials and their images.
+  - `auto` (the default): when the models are written as XMODEL_BIN or XMODEL_EXPORT. Other formats
+    alone get no GDT and no extra file.
+  - `on`: always; XMODEL_BIN is added when neither format is on, and the models' images when they
+    are off. With `--map-radiant on`, the map's GDT gets its materials too.
+  - `off`: never.
+
+  To use it, copy `<out>/<game>/` to `model_export/graywolf/<game>/` in the Black Ops III folder and
+  the `.gdt` to its `source_data/`, then restart APE; or set **Mod tools files** to **Into the BO3
+  Mod Tools** (`--mod-tools on`), which puts both in place.
+
+  The GDT needs textures as Black Ops III reads them, written beside the stored ones in `images/`:
+  the packed maps split (Black Ops 7's normal, gloss and occlusion, each its own image), a DDS or TGA also as PNG. This
+  takes time and room on a first export. With `exportmodelimg` `false`, `auto` writes no GDT.
+  The XMODEL files then name their materials as the GDT does (lower case, `_` for other characters).
+  A `graywolf.json` from 0.26 or earlier held `off` for every game opened in the GUI, chosen or not:
+  the first start of this version sets those to `auto`, once. Choose **None** again to keep it off.
 - `--sound-aliases` writes an alias CSV; its sounds are written as WAV where they would be Opus (the
   mod tools read WAV and FLAC).
 - `--type gdt` writes asset entries.
@@ -120,7 +138,9 @@
   `source_data/graywolf_*.gdt`, `share/raw/sound/aliases/graywolf_*.csv`); `--mod-tools-root` names
   the Black Ops III folder (default: `bo3_mod_tools_root` in `graywolf.json`, else the install found
   with them). A write that fails says why (file open in another program, access denied or
-  Controlled folder access, disk full).
+  Controlled folder access, disk full). In the GUI (**Mod tools files**) the default is `auto`: the
+  Radiant map, a GDT set to `on` and the sound aliases go into the Mod Tools when they are installed;
+  the GDT `auto` adds stays in the export folder. The command line writes there only with `on`.
 
 What an export needs for what else is on (for example the images `--material-gdt` names) is set for
 that run, not saved.

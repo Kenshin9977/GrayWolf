@@ -6,6 +6,7 @@
 #include "DiskGame.h"
 #include "ExportNaming.h"
 #include "ExportWriters.h"
+#include "FiniteNumber.h"
 #include "GdtWriter.h"
 #include "ModelImages.h"
 #include "ModToolsTree.h"
@@ -280,6 +281,27 @@ namespace
         return stbi_write_png(To.string().c_str(), W, H, Channels, Out.data(), W * Channels) != 0;
     }
 
+    // Whether a file's red is what the mean of its red, green and blue gives (a grey image, its block
+    // compression's noise allowed), or it cannot be read: once per file
+    bool RedIsMean(Builder::Work& Once, const fs::path& File)
+    {
+        return Once.Files.Get(File.string() + "#red", [&] {
+            int W = 0, H = 0, N = 0;
+            if (!stbi_info(File.string().c_str(), &W, &H, &N) || N < 3) return 1;
+            stbi_uc* Px = stbi_load(File.string().c_str(), &W, &H, &N, 4);
+            if (Px == nullptr) return 1;
+            uint64_t Sum = 0;
+            int Most = 0;
+            for (size_t I = 0; I < (size_t)W * H && Most <= 8 * 3; I++)
+            {
+                const int Off = std::abs(2 * Px[I * 4] - Px[I * 4 + 1] - Px[I * 4 + 2]);   // three times the distance
+                Sum += Off, Most = std::max(Most, Off);
+            }
+            stbi_image_free(Px);
+            return Most <= 8 * 3 && Sum <= (uint64_t)W * H * 2 * 3 ? 1 : 0;
+        }) != 0;
+    }
+
     // An image the BO3 converter does not read, as a PNG beside it (<stem>.png, kept when newer).
     // The linker reads TIFF, PNG and DDS with the old header (the mod tools' stock GDTs name 2362
     // .tif, 782 .dds, 66 .png), not the DX10-header DDS GrayWolf writes (BC7, BC4, the sRGB
@@ -415,7 +437,8 @@ namespace
         uint32_t Hash = 2166136261u;
         const char* EncTag = Enc == Materials::Description::MetalEncoding::Reflectance ? "r" : Enc == Materials::Description::MetalEncoding::ReflectanceLinear ? "v" : "l";
         const std::string RangeTag = Range[0] != 1.0f || Range[1] != 0.0f ? std::format("{:.3f},{:.3f}", Range[0], Range[1]) : std::string();
-        for (const char C : Metal.generic_string() + "#" + "rgba"[Channel & 3] + EncTag + RangeTag)
+        // by its place beside the colour map: the same names whatever the export folder
+        for (const char C : Metal.lexically_relative(Colour.parent_path()).generic_string() + "#" + "rgba"[Channel & 3] + EncTag + RangeTag)
             Hash = (Hash ^ (uint8_t)C) * 16777619u;
         char Tag[16];
         std::snprintf(Tag, sizeof(Tag), "_m%08x", Hash);
@@ -595,18 +618,20 @@ bool Builder::Empty() const
 }
 
 // One image slot: the map's file, as the BO3 image of Semantic. A single-channel semantic takes the
-// file's red channel, or its alpha (fromAlpha): a value in green or blue has no BO3 slot.
+// mean of the file's red, green and blue, or its alpha (fromAlpha): a value in one colour channel is
+// written as a grey image of its own, unless the file is grey.
 bool Builder::Slot(Material& M, const char* Key, const Materials::Map& Map, const fs::path& Dir, const char* Semantic,
                    const char* Core, const char* Compression)
 {
     if (Map.Empty()) return false;
     const bool Single = std::string(Core) == "Linear1ch";
     Materials::Map Use = Map;
-    // a value in green or blue (WWII's gloss in its specular map's b) as a grey image beside it
-    // (<stem>_<g|b>.png): BO3 reads a single channel in red or alpha (fromAlpha)
-    if (Single && (Map.Channel == 1 || Map.Channel == 2))
+    // a value in one colour channel (WWII's gloss in its specular map's b, the modern games' in the red of a
+    // packed gloss, normal and occlusion) as a grey image beside it (<stem>_<r|g|b>.png): the mod tools' converter
+    // averages r, g and b (its cached BC4 of 23 coloured files against them, 2026-12-25)
+    if (const fs::path From = (Dir / fs::path(Map.Path)).lexically_normal();
+        Single && Map.Channel != 3 && (Map.Channel != 0 || !RedIsMean(*Done, From)))
     {
-        const fs::path From = (Dir / fs::path(Map.Path)).lexically_normal();
         const fs::path To = fs::path(From).replace_filename(From.stem().string() + "_" + "rgba"[Map.Channel] + ".png");
         std::error_code Ec;
         const bool Extracted = fs::is_regular_file(From, Ec) && Done->Files.Get(To.string(), [&] {
@@ -880,7 +905,7 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
     // other games' from the power their shaders take of the gloss, MaterialDescription.h), a pre-PBR
     // description without one (an older sidecar) as Treyarch's ports (<custom> 0..13: 223 of 259 of
     // the t6_legacy GDTs), else the full range
-    if (M.Slots.count("cosinePowerMap") && (D.GlossRange[0] >= 0.0f || D.RoughnessRange[0] >= 0.0f))
+    if (M.Slots.count("cosinePowerMap") && (FiniteNumber::Range(D.GlossRange) || FiniteNumber::Range(D.RoughnessRange)))
     {
         char B[32];
         float Range[2];
@@ -1025,6 +1050,8 @@ void WriteForModels(const DiskGame::Context& C, DiskGame::Totals& T)
         if (It->is_regular_file(Ec) && Name.size() > 15 && Name.compare(Name.size() - 15, 15, ".materials.json") == 0) Sidecars.push_back(It->path());
     }
     std::sort(Sidecars.begin(), Sidecars.end());
+    // auto: the GDT of the models that have an xmodel file, not of others exported here before
+    const bool Auto = DiskGame::GdtMaterials.Of(C.Settings) == "auto";
     // the models' XMODEL_BIN / XMODEL_EXPORT files by model folder, LOD by LOD
     std::map<fs::path, std::vector<fs::path>> Xmodels;
     const std::regex Lod(R"(_lod(\d+)$)", std::regex::icase);
@@ -1032,6 +1059,13 @@ void WriteForModels(const DiskGame::Context& C, DiskGame::Totals& T)
     std::vector<std::pair<Materials::Sidecar, fs::path>> Sides;
     for (const fs::path& S : Sidecars)
     {
+        const std::string Stem = S.filename().string().substr(0, S.filename().string().size() - 15);
+        // the model file its xmodel entry names: XMODEL_BIN, else XMODEL_EXPORT (only one of them
+        // may be written: with XMODEL_BIN alone the model was missing from the GDT). The BIN first:
+        // the linker refuses our XMODEL_EXPORT's version 6 (MapRadiantWriter's WriteXmodel)
+        fs::path X = S.parent_path() / (Stem + ".XMODEL_BIN");
+        if (!fs::is_regular_file(X, Ec)) X = S.parent_path() / (Stem + ".XMODEL_EXPORT");
+        if (Auto && !fs::is_regular_file(X, Ec)) continue;
         Materials::Sidecar Side;
         if (!Materials::ReadSidecar(S.string(), Side))
         {
@@ -1041,12 +1075,6 @@ void WriteForModels(const DiskGame::Context& C, DiskGame::Totals& T)
         ModelImages::ToShared(Side, S);   // a model's images/ links: the shared files, as without them
         T.Counters["material_gdt_sidecars"]++;
         Sides.emplace_back(std::move(Side), S.parent_path());
-        const std::string Stem = S.filename().string().substr(0, S.filename().string().size() - 15);
-        // the model file its xmodel entry names: XMODEL_BIN, else XMODEL_EXPORT (only one of them
-        // may be written: with XMODEL_BIN alone the model was missing from the GDT). The BIN first:
-        // the linker refuses our XMODEL_EXPORT's version 6 (MapRadiantWriter's WriteXmodel)
-        fs::path X = S.parent_path() / (Stem + ".XMODEL_BIN");
-        if (!fs::is_regular_file(X, Ec)) X = S.parent_path() / (Stem + ".XMODEL_EXPORT");
         if (std::regex_search(Stem, Lod) && fs::is_regular_file(X, Ec)) Xmodels[S.parent_path()].push_back(X);
     }
     std::vector<Builder::Item> Items;
@@ -1088,7 +1116,8 @@ void WriteForModels(const DiskGame::Context& C, DiskGame::Totals& T)
 
     // mod_tools: the GDT in the tree's source_data, the files it names where it says (<out> as
     // model_export/graywolf/<folder>/)
-    const std::string Tree = ModToolsTree::RootOf(C);
+    // (auto: only when mod_tools is on, not by its own auto)
+    const std::string Tree = Auto && DiskGame::ModToolsOutput.Of(C.Settings) != "on" ? std::string() : ModToolsTree::RootOf(C);
     const fs::path Dir = Tree.empty() ? Out / "source_data" : fs::path(Tree) / "source_data";
     fs::create_directories(Dir, Ec);
     const fs::path File = Dir / ("graywolf_" + AssetName(Folder) + ".gdt");

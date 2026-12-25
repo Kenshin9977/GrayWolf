@@ -613,7 +613,8 @@ namespace Materials
     // line whose lo falls below 0 fitted again through lo = 0, the best line the range can hold:
     // Infinite Warfare's sqrt curve [0, 14.33], not the free fit's hi with its lo cut off). The
     // range itself when it already has that form. A RoughnessRange (linear in the map's value, 1 - g)
-    // the same way.
+    // the same way, its powers held to BO3's top, 2^17: a roughness of 0 (a range from 0) is an infinite
+    // power, whose line was not a number.
     inline void GlossRangeAsBo3(const Description& D, float Out[2])
     {
         Out[0] = D.GlossRange[0], Out[1] = D.GlossRange[1];
@@ -626,12 +627,16 @@ namespace Materials
             const float G = I / float(N - 1);
             const float R = Linear ? D.RoughnessRange[1] + G * (D.RoughnessRange[0] - D.RoughnessRange[1]) : RoughnessFromGloss(G, D);
             const double A2 = double(R) * R * R * R;
-            const double Y = std::log2(std::max(2.0 / A2 - 2.0, 1.0));
+            const double Top = std::exp2(17.0);
+            const double Power = Linear ? (A2 > 2.0 / Top ? std::min(2.0 / A2 - 2.0, Top) : Top) : 2.0 / A2 - 2.0;
+            const double Y = std::log2(std::max(Power, 1.0));
             Sx += G, Sy += Y, Sxx += double(G) * G, Sxy += G * Y;
         }
         double Slope = (N * Sxy - Sx * Sy) / (N * Sxx - Sx * Sx), Lo = (Sy - Slope * Sx) / N;
         if (Lo < 0.0) Lo = 0.0, Slope = Sxy / Sxx;
-        Out[0] = (float)std::clamp(Lo, 0.0, 17.0), Out[1] = (float)std::clamp(Lo + Slope, 0.0, 17.0);
+        // (a curve that gave no number: BO3's full range)
+        const bool Known = std::isfinite(Lo) && std::isfinite(Slope);
+        Out[0] = Known ? (float)std::clamp(Lo, 0.0, 17.0) : 0.0f, Out[1] = Known ? (float)std::clamp(Lo + Slope, 0.0, 17.0) : 17.0f;
     }
 
     enum class Role { Unknown, Albedo, Normal, Gloss, Roughness, Specular, Metalness, Occlusion, Emissive, Transmission, Thickness, Detail };

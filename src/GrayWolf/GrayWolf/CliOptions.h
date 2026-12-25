@@ -86,7 +86,7 @@ struct CliOptions
     std::string UiRes;       // --ui-res: 4k|1080|all, which BO4 UI resolution zones to read (4k)
     std::string MapPng;      // --map-png: on|off, PNG copies of map textures for glTF tools (off)
     std::string MapCast;     // --map-cast: on|off, the map also as a Cast scene (off)
-    std::string MaterialGdt; // --material-gdt: on|off, BO3 Mod Tools material GDT entries for the exported materials (off)
+    std::string MaterialGdt; // --material-gdt: auto|on|off, BO3 Mod Tools material GDT entries for the exported materials (auto: with an xmodel format)
     std::string ModelImages; // --model-images: on|material|off, each model's textures also in models/<model>/images/[<material>/] as hard links (on)
     std::string ImageLists;  // --image-lists: on|off, each model material's <material>_images.txt (setting exportimgnames, this run)
     std::string SplitMaps;   // --split-maps: auto|on|off, the packed maps also split into standard files beside them (auto: for Cast)

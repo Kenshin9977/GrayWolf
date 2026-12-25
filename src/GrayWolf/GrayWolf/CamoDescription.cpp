@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "CamoDescription.h"
+#include "FiniteNumber.h"
 #include "MaterialJson.h"
 
 #include <algorithm>
@@ -150,8 +151,8 @@ namespace
     json Number(float V)
     {
         char Text[32];
-        std::snprintf(Text, sizeof(Text), "%.7g", V);
-        return std::isfinite(V) ? json(std::strtod(Text, nullptr)) : json(0.0);
+        std::snprintf(Text, sizeof(Text), "%.7g", FiniteNumber::Or(V, 0.0));
+        return std::strtod(Text, nullptr);
     }
     json Numbers(const float* V, int N)
     {
@@ -360,7 +361,7 @@ json ToJson(const CamoSet& C)
         Put(J, "gloss", M.Gloss, -1);
         J["surface"] = ToJson(M.Surface);
         // (a description writes it with its map alone)
-        if (M.Surface.Roughness.Empty() && M.Surface.RoughnessRange[0] >= 0) J["surface"]["roughness_range"] = Numbers(M.Surface.RoughnessRange, 2);
+        if (M.Surface.Roughness.Empty() && FiniteNumber::Range(M.Surface.RoughnessRange)) J["surface"]["roughness_range"] = Numbers(M.Surface.RoughnessRange, 2);
         if (M.OwnTiles) J["map_tiles"] = { { "normal", Numbers(M.NormalTile, 2) }, { "roughness", Numbers(M.RoughTile, 2) }, { "specular", Numbers(M.SpecularTile, 2) } };
         PutMotion(J, "motion", M.Motion);
         PutPair(J, "push", M.Push, 0);

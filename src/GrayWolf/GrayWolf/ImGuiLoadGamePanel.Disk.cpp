@@ -1131,6 +1131,22 @@ void LoadGamePanel::DrawOptions()
         if (Concerned(K)) Going.insert(K);
     Shown += DrawFormats([&](DiskGame::Kind K) { return Going.count(K) != 0; }, DiskGame::ModelsNeedXmodel(Values),
                          DiskGame::ForcedSettings(Opts, Going), Searching ? Query : std::string());
+    // the models' GDT: where it goes (into the Mod Tools: said by ModToolsWhere below), or why there is none
+    if (!Searching && Going.count(DiskGame::Kind::Model))
+    {
+        const DiskGame::ModelGdt Gdt = DiskGame::ModelGdtOf(Values);
+        const bool Tree = DiskGame::PlacesInModTools(Values) && (DiskGame::GdtMaterials.Of(Values) == "on" || DiskGame::ModToolsOutput.Of(Values) == "on");
+        const char* Line = Gdt == DiskGame::ModelGdt::NoImages ? "No .gdt for APE: the model textures are off"
+                           : Gdt == DiskGame::ModelGdt::Written && !Tree
+                               ? "For APE: copy the export's source_data .gdt, or pick \"Into the BO3 Mod Tools\""
+                               : nullptr;
+        if (Line)
+        {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("%s", Line);
+            ImGui::PopTextWrapPos();
+        }
+    }
 
     // the game's settings, each while one of the kinds it concerns is ticked or picked; with a map,
     // "Map format" first (DiskGame::Targets), the settings it drives and the expert ones folded
@@ -1172,7 +1188,7 @@ void LoadGamePanel::DrawOptions()
     }
     // mod_tools on: the tree it writes into, or why there is none
     const auto ModToolsWhere = [&] {
-        if (DiskGame::ModToolsOutput.Of(Values) != "on") return;
+        if (!DiskGame::PlacesInModTools(Values)) return;
         bool Looking = false;
         const std::string Found = ModToolsFound.Get("bo3", 30.0, [] {
             std::string Why;
@@ -1228,7 +1244,8 @@ void LoadGamePanel::DrawOptions()
             {
                 if (ImGui::Selectable(T.Label, &T == Now))
                     for (const auto& [Key, Value] : DiskGame::TargetValues(T, *Disk))
-                        SettingsManager::SetSetting(SettingKey(*Disk, Key), Value);
+                        if (Value != "auto" || Values.at(Key) == "on")   // an "off" chosen stays
+                            SettingsManager::SetSetting(SettingKey(*Disk, Key), Value);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", T.Tip);
             }
             if (Now == nullptr) ImGui::TextDisabled("Custom: set under Advanced");

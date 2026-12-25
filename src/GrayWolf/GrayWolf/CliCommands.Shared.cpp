@@ -72,9 +72,10 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    "misc_model placements; <map>_radiant/: the world and models as XMODEL_EXPORT, a GDT), for the mod tools")
         ->group("Shared options");
     App.add_option("--material-gdt", Options.MaterialGdt,
-                   "on|off: also write Black Ops III Mod Tools material and image GDT entries for the exported materials "
+                   "auto|on|off: also write Black Ops III Mod Tools material and image GDT entries for the exported materials "
                    "(models: source_data/graywolf_<out folder>.gdt, their XMODEL_EXPORT files naming them; maps: in the "
-                   "Radiant GDT with --map-radiant on)")
+                   "Radiant GDT with --map-radiant on). auto (the default): the models' alone, when --model-format has "
+                   "xmodel_bin or xmodel_export; on: XMODEL_BIN added when neither is there")
         ->group("Shared options");
     App.add_option("--split-maps", Options.SplitMaps,
                    "auto|on|off: also write the packed maps the exported materials read (a \"nog\": gloss, normal, occlusion; a "
@@ -144,7 +145,7 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
         ->group("Shared options");
     App.add_option("--target", Options.ExportTarget,
                    "blender|radiant|bo3-modtools|bo3-usermap: what a map is exported for, the settings it needs set "
-                   "together (an option among them given too wins). blender: --map-radiant off --material-gdt off "
+                   "together (an option among them given too wins). blender: --map-radiant off --material-gdt auto "
                    "--mod-tools off --bo3-usermap off (the defaults); radiant: --map-radiant on --material-gdt on (the "
                    "Radiant source and its GDT under --out); bo3-modtools: as radiant, --mod-tools on and --sound-aliases on "
                    "(into the Black Ops III Mod Tools tree); bo3-usermap: as bo3-modtools, --bo3-usermap build")

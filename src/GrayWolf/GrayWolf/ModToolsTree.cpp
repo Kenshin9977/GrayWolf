@@ -102,7 +102,7 @@ std::string Resolve(const std::string& Given, std::string& Why)
 
 std::string RootOf(const DiskGame::Context& C)
 {
-    if (DiskGame::ModToolsOutput.Of(C.Settings) != "on") return std::string();
+    if (!DiskGame::PlacesInModTools(C.Settings)) return std::string();
     return C.Setting("mod_tools_root");
 }
 

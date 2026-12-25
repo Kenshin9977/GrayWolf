@@ -914,7 +914,8 @@ namespace
         if (const auto R = OptString(Args, "xanim_rig"); !R.empty()) Cmd.insert(Cmd.end(), { "--xanim-rig", R });
         if (const auto F = OptString(Args, "image_format"); !F.empty()) Cmd.insert(Cmd.end(), { "--image-format", Csv({ F }, &ImageFormats, "image_format") });
         if (const auto F = OptString(Args, "audio_format"); !F.empty()) Cmd.insert(Cmd.end(), { "--audio-format", Csv({ F }, &AudioFormats, "audio_format") });
-        if (OptBool(Args, "material_gdt", false)) Cmd.insert(Cmd.end(), { "--material-gdt", "on" });
+        if (Args.contains("material_gdt") && Args["material_gdt"].is_boolean())   // not given: the export's default (with an xmodel format)
+            Cmd.insert(Cmd.end(), { "--material-gdt", Args["material_gdt"].get<bool>() ? "on" : "off" });
         if (Args.contains("split_maps") && Args["split_maps"].is_boolean())   // not given: the export's default (for Cast)
             Cmd.insert(Cmd.end(), { "--split-maps", Args["split_maps"].get<bool>() ? "on" : "off" });
         {
@@ -1573,7 +1574,7 @@ namespace
                 "limit": {"type": ["integer", "null"], "default": null},
                 "model_format": )" + OptArr + R"(, "anim_format": )" + OptArr + R"(, "xanim_rig": )" + OptStr + R"(,
                 "image_format": )" + OptStr + R"(, "audio_format": )" + OptStr + R"(,
-                "material_gdt": {"type": "boolean", "default": false}, "split_maps": {"type": ["boolean", "null"], "default": null},
+                "material_gdt": {"type": ["boolean", "null"], "default": null}, "split_maps": {"type": ["boolean", "null"], "default": null},
                 "model_images": {"type": ["boolean", "string"], "enum": [true, false, "on", "off", "material"], "default": true},
                 "image_lists": {"type": ["boolean", "null"], "default": null},
                 "sound_aliases": {"type": "boolean", "default": false},
