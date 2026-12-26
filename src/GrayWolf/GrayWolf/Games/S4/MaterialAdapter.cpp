@@ -102,6 +102,11 @@ namespace
             if (Set.Lit() && IwLayerStack::Describe(M, D, Stack, IwLayerStack::Weights::Layers, false))
             {
                 D.Stack.Glass = Set.State == "bar";
+                // a model's ("tmco/...") vertex shader hands its colour on as (a, r, g, b): layer 1's weight its red, 2's its
+                // green, 3's its blue (00001000000f0cd4, 0000100001c15dcf: tm/s4_rus_vista_bldg_station_01)
+                if (Set.Folder.find('m') != std::string::npos && Set.Folder.find('c') != std::string::npos)
+                    for (auto& L : D.Stack.Layers)
+                        if (L.Weight >= 0 && L.Weight < 4) L.Weight = (L.Weight + 3) & 3;
                 IwLayerStack::DescribePlain(D);
                 IwLayerStack::DescribeLight(M, D, 32, 0, 0);
             }
