@@ -264,7 +264,7 @@ namespace Techsets
             S.Id = SId, S.Pos = Pos, S.Stage = Stage;
             if (L.ShaderName >= 0) S.Name = R.Text(R.Ptr(Pos + L.ShaderName));
             S.DxbcSize = R.At<uint32_t>(Pos + L.ShaderDxbcSize);
-            if ((R.At<uint32_t>(Pos + L.ShaderCode + 0xc) >> 31) != 0)
+            if (L.ShaderInZone || (R.At<uint32_t>(Pos + L.ShaderCode + 0xc) >> 31) != 0)
             {
                 const int64_t Code = R.Ptr(Pos + L.ShaderCode);
                 const uint32_t N = R.At<uint32_t>(Pos + L.ShaderCode + 8);
@@ -382,7 +382,7 @@ namespace Techsets
         std::set<uint64_t> MaterialsDone;
         for (const auto& [Type, Pos] : Z.Assets)
         {
-            if (Type != "material") continue;
+            if (Type != "material" || !L.Materials) continue;
             const uint64_t MId = R.At<uint64_t>(Pos) & IdBits;
             const int64_t Slots = R.Ptr(Pos + L.MaterialImageSlots), Images = R.Ptr(Pos + L.MaterialImages), CSlots = R.Ptr(Pos + L.MaterialConstSlots),
                           Consts = R.Ptr(Pos + L.MaterialConsts);

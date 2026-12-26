@@ -652,8 +652,9 @@ protected:
     void ExportsAssetRefs(std::function<std::string(const std::string&)> Decrypt = nullptr, std::set<std::string, std::less<>> Kept = {});
     // The techsets kind (Exports(Kind::Techsets, ...), Techsets.h), for Modern Warfare III, Black
     // Ops 6 and 7: the zone's techsets, their shaders (bytecode from the zone or the install's
-    // packages) and its materials' bindings, read by the game's Format
-    void ExportsTechsets(std::shared_ptr<const Techsets::Format> F);
+    // packages) and its materials' bindings, read by the game's Format. Names: an asset's name from
+    // the u64 at its start (Vanguard's: a string pointer), in place of the known hashes'
+    void ExportsTechsets(std::shared_ptr<const Techsets::Format> F, std::function<std::string(uint64_t)> Names = nullptr);
     // The script bundles kind (Exports(Kind::ScriptBundles, ...), ZonekitZone.Bundles.cpp), for Black
     // Ops 6 and 7: a scriptbundle {hash 0, settings type hash, key/value table}; a table {keys'
     // FNV-1a 64 (sorted), script identifier hashes (var_<hash>), entries {u8 type, value at 8}, u32

@@ -21,6 +21,7 @@
 #include "Games/IW/IwSplines.h"
 #include "Games/S4/S4Assets.h"
 #include "Games/S4/S4Readers.h"
+#include "Games/S4/TechsetFormat.h"
 #include "Games/S4/VfxLayout.h"
 #include "Games/Treyarch/TreyarchEffects.h"
 #include "Games/Common/BakedPages.h"
@@ -159,6 +160,8 @@ namespace
                 for (const auto& [K, V] : N.Named()) Counter(K) += V;
             });
             ExportsCamos(Camos());
+            // techsets, techniques and shaders (Games/S4/TechsetFormat.cpp), named by their strings
+            ExportsTechsets(S4::TechsetFormat(), [this](uint64_t Name) { return StringAt(Name); });
             // the install index their display names are in, read once for all of them
             if (const auto* Written = ExporterOf(Kind::Camo))
                 Exports(Kind::Camo, [this, Read = *Written](const Context& C, Totals& T) {

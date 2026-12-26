@@ -330,17 +330,17 @@ void ZonekitZone::ExportsMaterialLinks(const MaterialLinkLayout& L)
     });
 }
 
-void ZonekitZone::ExportsTechsets(std::shared_ptr<const Techsets::Format> F)
+void ZonekitZone::ExportsTechsets(std::shared_ptr<const Techsets::Format> F, std::function<std::string(uint64_t)> Names)
 {
     using DiskGame::Kind;
-    Exports(Kind::Techsets, [this, F](const DiskGame::Context& C, DiskGame::Totals& T) {
+    Exports(Kind::Techsets, [this, F, Names](const DiskGame::Context& C, DiskGame::Totals& T) {
         Techsets::ZoneView Z;
         Z.Name = ZoneName;
         Z.Image = &Image();
         Z.Ptr = [this](int64_t Field) { return Off(PointerAt(Field)); };
         for (const auto& I : R.Instances)
             if (OwnerIs(I, "techset") || OwnerIs(I, "material")) Z.Assets.emplace_back(R.OwnerNames[I.Owner], I.Pos);
-        Z.NameOf = [this](uint64_t Hash) { return KnownHash(Hash); };
+        Z.NameOf = Names ? Names : [this](uint64_t Hash) { return KnownHash(Hash); };
         Z.Package = [](uint64_t Key, std::vector<uint8_t>& Out) {
             if (CoDAssets::GamePackageCache == nullptr || !CoDAssets::GamePackageCache->Exists(Key)) return false;
             uint32_t Size = 0;
