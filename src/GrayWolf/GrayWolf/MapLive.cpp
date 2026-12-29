@@ -446,6 +446,7 @@ bool WorldBuilder::Triangle(const std::string& Material, uint32_t A, uint32_t B,
         Map.emplace(In[K], Local[K]);
     }
     Sf.Indices.insert(Sf.Indices.end(), Local, Local + 3);
+    if (Source != UINT32_MAX) Sf.Sources.push_back(Source);
     Count++;
     return true;
 }
@@ -504,6 +505,7 @@ size_t AddWorld(MapScene& Scene, const WorldLayout& L, const WorldBuilder::Fetch
         const uint32_t Base = U32(Sf + L.FirstVertex) / std::max(L.FirstVertexUnit, 1u) + (L.VertexBase ? L.VertexBase(Sf) : 0u),
                        BaseIndex = U32(Sf + L.BaseIndex);
         Current = Sf, CurrentBase = Base;
+        if (L.Sources) Mesh.From(S);
         const uint16_t Tris = ExportNaming::At<uint16_t>(Img, Sf + L.TriCount);
         const uint64_t MatAddress = L.PointerSize == 4 ? ExportNaming::At<uint32_t>(Img, Sf + L.Material)
                                                        : ExportNaming::At<uint64_t>(Img, Sf + L.Material);

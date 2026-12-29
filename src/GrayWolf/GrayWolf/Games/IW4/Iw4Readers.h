@@ -40,6 +40,7 @@ namespace Iw4Family
         // has none) end at its texture count; its state bits table (GfxStateBits, two u32) is two
         // pointers after its texture table, its camera region four bytes after the count
         int64_t MaterialTechniques = 0;
+        int64_t MaterialSortKey = -1;   // its sort key (u8; -1: not read)
         // XAnimParts: numframes (u16), the flags byte (looping: a bit of LoopMask), boneCount[10]
         // and notifyCount (u8), the frame rate, ten pointers from AnimPointers (bone names, data
         // bytes, shorts, ints, random data shorts, bytes, ints, indices, notifies), the delta part

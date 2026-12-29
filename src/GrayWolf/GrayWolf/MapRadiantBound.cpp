@@ -250,6 +250,10 @@ void CutToBound(const MapScene& Scene, const SkyBound& Bound, BoundedWorld& Out)
             T.UvSets = S.UvSets;
             T.MoreUvs = S.MoreUvs;
             T.Indices.reserve(S.Indices.size());
+            const bool Told = S.Sources.size() * 3 == S.Indices.size();
+            const auto Keep = [&](size_t K, size_t Pieces) {
+                if (Told) T.Sources.insert(T.Sources.end(), Pieces, S.Sources[K / 3]);
+            };
             const size_t More = S.UvSets > 1 ? (size_t)(S.UvSets - 1) * 2 : 0;
             const bool HasMore = More && S.MoreUvs.size() >= S.Vertices.size() * More;
             const auto Of = [&](uint32_t I) {
@@ -263,6 +267,7 @@ void CutToBound(const MapScene& Scene, const SkyBound& Bound, BoundedWorld& Out)
                 if (Tri[0] >= S.Vertices.size() || Tri[1] >= S.Vertices.size() || Tri[2] >= S.Vertices.size())
                 {
                     T.Indices.insert(T.Indices.end(), Tri, Tri + 3);   // the writer's to skip, as before
+                    Keep(K, 1);
                     continue;
                 }
                 double P[3][3];
@@ -272,6 +277,7 @@ void CutToBound(const MapScene& Scene, const SkyBound& Bound, BoundedWorld& Out)
                 if (C == Cut::Whole || C == Cut::Left)
                 {
                     T.Indices.insert(T.Indices.end(), Tri, Tri + 3);
+                    Keep(K, 1);
                     continue;
                 }
                 const std::vector<Corner> Poly = C == Cut::Gone ? std::vector<Corner>{} : Clip({ Of(Tri[0]), Of(Tri[1]), Of(Tri[2]) }, Bound.Lo, Bound.Hi);
@@ -288,6 +294,7 @@ void CutToBound(const MapScene& Scene, const SkyBound& Bound, BoundedWorld& Out)
                     if (HasMore) T.MoreUvs.insert(T.MoreUvs.end(), Q.More.begin(), Q.More.end());
                 }
                 for (uint32_t J = 1; J + 1 < (uint32_t)Poly.size(); J++) T.Indices.insert(T.Indices.end(), { First, First + J, First + J + 1 });
+                Keep(K, Poly.size() - 2);
             }
             if (!HasMore && More) T.MoreUvs = S.MoreUvs;   // as it came (short)
             if (T.Indices.size() == S.Indices.size() && T.Vertices.size() == S.Vertices.size()) continue;

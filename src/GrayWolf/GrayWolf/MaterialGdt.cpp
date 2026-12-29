@@ -91,6 +91,13 @@ namespace
         });
     }
 
+    std::string Decimal(float V)
+    {
+        char B[32];
+        std::snprintf(B, sizeof(B), "%g", V);
+        return B;
+    }
+
     std::string Floats3(const float C[3])
     {
         char B[96];
@@ -105,7 +112,7 @@ namespace
                                                                  { "specularMap", "s" }, { "specularMask", "sm" }, { "occlusionMap", "o" },
                                                                  { "thicknessMap", "t" } };
         const auto It = Tags.find(Semantic);
-        return It == Tags.end() ? Semantic : It->second;
+        return It == Tags.end() ? ExportNaming::Lower(Semantic) : It->second;   // (gdtdb refuses a name with a capital)
     }
 
     // The code images BO3's own materials name ("$normal"): what the stock GDTs of its mod tools put
@@ -607,9 +614,9 @@ void Builder::AddAll(const std::vector<Item>& Items)
         Builder Scratch(BaseImageOf, Prefix, NamePrefix);
         Scratch.Done = Done;
         Scratch.Scratch = true;
-        Scratch.Add(*Items[I].D, Items[I].Dir, Items[I].Layered, Items[I].BlendLayerSort);
+        Scratch.Add(*Items[I].D, Items[I].Dir, Items[I].Layered, Items[I].BlendLayerSort, Items[I].DecalSort);
     });
-    for (const Item& I : Items) Add(*I.D, I.Dir, I.Layered, I.BlendLayerSort);
+    for (const Item& I : Items) Add(*I.D, I.Dir, I.Layered, I.BlendLayerSort, I.DecalSort);
 }
 
 bool Builder::Empty() const
@@ -684,7 +691,67 @@ bool Builder::Slot(Material& M, const char* Key, const Materials::Map& Map, cons
     return true;
 }
 
-void Builder::Add(const Materials::Description& Source, const fs::path& Dir, bool Layered, const char* BlendLayerSort)
+void Builder::UnpackedNormal(const Materials::Description& D, const fs::path& Dir, Materials::Map& Map)
+{
+    if (Map.Empty() || D.NormalEnc == Materials::NormalEncoding::XYZ) return;
+    const fs::path From = (Dir / fs::path(Map.Path)).lexically_normal();
+    const fs::path To = fs::path(From).replace_filename(From.stem().string() + "_xyz.png");
+    bool AsAg = false;
+    if (UnpackNormal(*Done, From, To, D.NormalEnc, D.Slope, AsAg))
+    {
+        Map.Path = (fs::path(Map.Path).parent_path() / To.filename()).generic_string();
+        Counter(D.NormalEnc == Materials::NormalEncoding::Oct ? "normals_unpacked_oct" : D.NormalEnc == Materials::NormalEncoding::Slope ? "normals_unpacked_slope"
+                : AsAg ? "normals_unpacked_ag" : "normals_unpacked_xy")++;
+    }
+    else
+        Counter("normals_not_unpacked")++;
+}
+
+void Builder::AddTools(const std::string& Name, const Materials::Description& D, const fs::path& Dir, const char* DecalSort)
+{
+    // image.gdf's coreSemantic for a slot's semantic, as the stock GDTs pair them (2,972 materials' images)
+    static const std::map<std::string, const char*> Cores = {
+        { "diffuseMap", "sRGB3chAlpha" }, { "effectMap", "sRGB3chAlpha" }, { "normalMap", "Normal" }, { "specularMap", "sRGB3ch" },
+        { "glossMap", "Linear1ch" }, { "specularMask", "Linear1ch" }, { "occlusionMap", "Linear1ch" }, { "revealMap", "Linear1ch" },
+        { "thicknessMap", "Linear1ch" }, { "One Channel", "Linear1ch" }, { "multipleMask", "Linear4ch" }, { "2d", "Linear4ch" } };
+    const Materials::ToolsMaterial& T = D.Tools;
+    Material M;
+    M.Source = D.Name, M.Type = T.Type, M.Category = T.Category, M.Values = T.Values;
+    if (T.Decal)
+    {
+        M.Usage = "decal";
+        M.Values.emplace_back("layerSortDecal", DecalSort ? DecalSort : LowestDecalLayer);
+        Counter("decals")++;
+    }
+    for (const Materials::ToolsMaterial::Slot& S : T.Slots)
+    {
+        const auto Core = Cores.find(S.Semantic);
+        if (Core == Cores.end())
+        {
+            Counter(S.Field + "_semantic_dropped")++;
+            continue;
+        }
+        Materials::Map Map = S.Image;
+        const bool Code = IsStockCodeImage(Map);
+        if (!ConverterReadable(*Done, Dir, Map)) Counter("images_not_converted")++;
+        else if (Map.Path != S.Image.Path) Counter("images_converted_png")++;
+        const char* Compression = "compressed";
+        if (!Code && S.Semantic == "normalMap") UnpackedNormal(D, Dir, Map);
+        else if (!Code && std::string(Core->second) == "sRGB3chAlpha")
+        {
+            // (its alpha may be an opacity, a tint's mask or an emission's: kept whenever it holds something)
+            const auto Alpha = TallyOnce(*Done, (Dir / fs::path(Map.Path)).lexically_normal());
+            Compression = Alpha && Alpha->Solid != Alpha->Seen ? "compressed high color" : "compressed no alpha";
+        }
+        Slot(M, S.Field.c_str(), Map, Dir, S.Semantic.c_str(), Core->second, Compression);
+    }
+    Counter("type_" + M.Type)++;
+    Counter("tools_types")++;
+    Counter("materials")++;
+    Defined.emplace(Name, std::move(M));
+}
+
+void Builder::Add(const Materials::Description& Source, const fs::path& Dir, bool Layered, const char* BlendLayerSort, const char* DecalSort)
 {
     const std::string Bare = AssetName(Source.Name);
     if (Bare.empty())
@@ -697,6 +764,13 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
     {
         if (It->second.Source == Source.Name) Counter("shared")++;
         else if (Collisions[Name].insert(Source.Name).second) Counter("name_collisions")++;
+        return;
+    }
+    // (a composite's first layer and a blend layer are no material of the tools': the guess below)
+    if (!Source.Tools.Empty() && !Layered && BlendLayerSort == nullptr)
+    {
+        if (Bare != Source.Name) Counter("renamed")++;
+        AddTools(Name, Source, Dir, DecalSort);
         return;
     }
     // the maps a slot may name as files the converter reads (a DDS, a TGA as a PNG beside it), before
@@ -728,9 +802,13 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
         if (Roughness.Empty()) Roughness = D.Layers.front().Roughness;
         Counter("layered_first_layer")++;
     }
-    if (!D.Tint.Empty() || !D.Color.Empty() || (!D.Layers.empty() && !D.Layers.front().Color.Empty())) Counter("tint_dropped")++;
+    if (!D.Tint.Empty()) Counter("tint_gradient_dropped")++;
+    // a decal that changes the normals and the gloss under it alone (a puddle, running water): its
+    // colour slot holds the normal map again, which as a colour is a blue or yellow sheet
+    const bool NormalOnly = BlendLayerSort == nullptr && !D.Normal.Empty() && (D.NormalOnly || Albedo.Path == D.Normal.Path);
+    if (NormalOnly) Albedo = {};
     const bool Overlay = BlendLayerSort != nullptr;   // a layer drawn over a layered material
-    if (!D.AlphaMap.Empty() && !Overlay) Counter("alpha_map_dropped")++;
+    if (!D.AlphaMap.Empty() && !Overlay && !NormalOnly) Counter("alpha_map_dropped")++;
     // a metal workflow (BO3 has none) as its specular one: the colour's metal part moved to an F0
     // colour map, the technique then lit_advanced_fullspec. Kept dielectric, a gold or gun metal
     // would be its colour as a plastic's
@@ -794,13 +872,32 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
     // one above it only as a lit_decal, else the two fight for the depth and flicker
     const bool Decal = !Emissive && !Layered && !Overlay && (D.Decal || D.Multiply || ExportNaming::Lower(D.Name).find("decal") != std::string::npos);
     if (Layered) Counter("layered_world")++;
+    // its opacity a reveal map's by the vertices' alpha (BO3's own *_blend walls and floors), as the game's
+    // shader reads it: the soft edge, the ramp and the scale of the source
+    const bool Reveals = Decal && !D.Multiply && D.AlphaMap.Fades && !D.AlphaMap.Empty();
     if (Decal)
     {
-        M.Type = "lit_decal";
+        M.Type = Reveals ? "lit_decal_reveal" : "lit_decal";
         M.Category = "Decal";
         M.Usage = "decal";
-        M.Values.emplace_back("layerSortDecal", "Grunge");
+        M.Values.emplace_back("layerSortDecal", DecalSort ? DecalSort : LowestDecalLayer);
         Counter("decals")++;
+        if (Reveals)
+        {
+            M.Values.emplace_back("alphaRevealSoftEdge", Decimal(std::clamp(D.AlphaMap.Soft, 0.01f, 1.0f)));
+            M.Values.emplace_back("alphaRevealRamp", Decimal(std::clamp(D.AlphaMap.Ramp, 0.0f, 1.0f)));
+            M.Values.emplace_back("revealScaleX", Decimal(D.AlphaMap.UVScale[0]));
+            M.Values.emplace_back("revealScaleY", Decimal(D.AlphaMap.UVScale[1]));
+            Counter("decals_reveal")++;
+        }
+    }
+    if (NormalOnly)
+    {
+        M.Type = "lit_decal_normal_gloss_reveal";
+        M.Category = "Decal";
+        M.Usage = "decal";
+        if (!Decal) M.Values.emplace_back("layerSortDecal", LowestDecalLayer);
+        Counter("normal_only")++;
     }
     // a blend layer as the mod tools' own (t6_legacy core.gdt's core_grass_med_blend...): a
     // lit_decal, usage terrain, its opacity its vertices' alpha times its colour's alpha (an
@@ -821,7 +918,37 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
     if ((Emissive || Backlit) && (Blend || Cutout) && !Overlay) Counter("alpha_dropped")++;
     if (D.Alpha == Materials::AlphaMode::Auto && !Overlay) Counter(AutoCut ? "alpha_auto_cutout" : "alpha_auto_opaque")++;
 
-    const bool ColourAlpha = Overlay ? OverlayAlpha : D.Multiply || D.Alpha != Materials::AlphaMode::Opaque;
+    // the colour's tint: linear here, the techsets' srgb_to_linear(<colorTint>). The techsets with an
+    // alpha of their own mask it by a map (tintMask, in colorMap00), the others by the colour's alpha
+    // (lit.techsetdef: no mask slot), which its image then keeps
+    bool TintAlpha = false;
+    if (!NormalOnly && !D.Multiply)
+    {
+        const Materials::ColorTint& C = !D.Color.Empty() || D.Layers.empty() ? D.Color : D.Layers.front().Color;
+        float Tint[3] = { 1, 1, 1 };
+        if (!D.Layers.empty()) std::copy_n(D.Layers.front().Tint, 3, Tint);
+        const bool Own = !C.Empty() && !C.SoftLight;
+        const bool Whole = C.Whole || C.Mask.Empty() || ExportNaming::Lower(fs::path(C.Mask.Path).stem().string()).rfind("$white", 0) == 0;
+        const bool MaskSlot = M.Type.find("alphatest") != std::string::npos || M.Type.find("transparent") != std::string::npos ||
+                              M.Type.find("decal") != std::string::npos;
+        bool Drop = !C.Empty() && C.SoftLight;
+        if (Own && Whole)
+            for (int K = 0; K < 3; K++) Tint[K] *= C.Color[K];
+        else if (Own && MaskSlot && Slot(M, "colorMap00", C.Mask, Dir, "revealMap", "Linear1ch", "compressed"))
+            std::copy_n(C.Color, 3, Tint);
+        else if (Own && !MaskSlot && C.Mask.Channel == 3 && !C.Mask.Invert && C.Mask.Path == (Source.Albedo.Empty() && !Source.Layers.empty() ? Source.Layers.front().Albedo : Source.Albedo).Path)
+            std::copy_n(C.Color, 3, Tint), TintAlpha = true;
+        else if (Own)
+            Drop = true;
+        if (Drop) Counter("tint_dropped")++;
+        if (Tint[0] != 1 || Tint[1] != 1 || Tint[2] != 1)
+        {
+            M.Values.emplace_back("colorTint", SrgbFloats3(Tint));
+            Counter(TintAlpha ? "tint_by_alpha" : M.Slots.count("colorMap00") ? "tint_by_mask" : "tint_whole")++;
+        }
+    }
+
+    const bool ColourAlpha = TintAlpha || (Overlay ? OverlayAlpha : D.Multiply || D.Alpha != Materials::AlphaMode::Opaque);
     if (fs::path Mul; !Albedo.Empty() && D.Multiply)
     {
         if (DarkeningFromMultiply(*Done, (Dir / fs::path(Albedo.Path)).lexically_normal(), D.AlbedoGamma == 2.0f, Mul))
@@ -837,25 +964,12 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
         Albedo.Path = (fs::path(Albedo.Path).parent_path() / Srgb.filename()).generic_string();
         Counter("colour_gamma2_as_srgb")++;
     }
-    if (!Slot(M, "colorMap", Albedo, Dir, "diffuseMap", "sRGB3chAlpha", ColourAlpha ? "compressed high color" : "compressed no alpha"))
+    if (!NormalOnly && !Slot(M, "colorMap", Albedo, Dir, "diffuseMap", "sRGB3chAlpha", ColourAlpha ? "compressed high color" : "compressed no alpha"))
         Counter("no_color")++;
-    if (Overlay && !D.AlphaMap.Empty()) Slot(M, "alphaRevealMap", D.AlphaMap.Image, Dir, "revealMap", "Linear1ch", "compressed");
+    if ((Overlay || NormalOnly || Reveals) && !D.AlphaMap.Empty()) Slot(M, "alphaRevealMap", D.AlphaMap.Image, Dir, "revealMap", "Linear1ch", "compressed");
     // a two-channel normal map as a three-channel one beside it (<stem>_xyz.png)
     Materials::Map Normal = D.Multiply ? Materials::Map() : D.Normal;
-    if (!Normal.Empty() && D.NormalEnc != Materials::NormalEncoding::XYZ)
-    {
-        const fs::path From = (Dir / fs::path(Normal.Path)).lexically_normal();
-        const fs::path To = fs::path(From).replace_filename(From.stem().string() + "_xyz.png");
-        bool AsAg = false;
-        if (UnpackNormal(*Done, From, To, D.NormalEnc, D.Slope, AsAg))
-        {
-            Normal.Path = (fs::path(Normal.Path).parent_path() / To.filename()).generic_string();
-            Counter(D.NormalEnc == Materials::NormalEncoding::Oct ? "normals_unpacked_oct" : D.NormalEnc == Materials::NormalEncoding::Slope ? "normals_unpacked_slope"
-                    : AsAg ? "normals_unpacked_ag" : "normals_unpacked_xy")++;
-        }
-        else
-            Counter("normals_not_unpacked")++;
-    }
+    UnpackedNormal(D, Dir, Normal);
     if (Slot(M, "normalMap", Normal, Dir, "normalMap", "Normal", "compressed"))
     {
         Counter(std::string("normal_") + Materials::NormalEncodingName(D.NormalEnc))++;
@@ -907,14 +1021,11 @@ void Builder::Add(const Materials::Description& Source, const fs::path& Dir, boo
     // the t6_legacy GDTs), else the full range
     if (M.Slots.count("cosinePowerMap") && (FiniteNumber::Range(D.GlossRange) || FiniteNumber::Range(D.RoughnessRange)))
     {
-        char B[32];
         float Range[2];
         Materials::GlossRangeAsBo3(D, Range);
         M.Values.emplace_back("glossSurfaceType", "<custom>");
-        std::snprintf(B, sizeof(B), "%g", Range[0]);
-        M.Values.emplace_back("glossRangeMin", B);
-        std::snprintf(B, sizeof(B), "%g", Range[1]);
-        M.Values.emplace_back("glossRangeMax", B);
+        M.Values.emplace_back("glossRangeMin", Decimal(Range[0]));
+        M.Values.emplace_back("glossRangeMax", Decimal(Range[1]));
         Counter("gloss_range_source")++;
     }
     else if (M.Slots.count("cosinePowerMap") && D.LegacySpecular)

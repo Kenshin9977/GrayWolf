@@ -86,6 +86,22 @@ namespace
     // The games' own Oodle (Cold War, Modern Warfare III, Black Ops 6 and 7 ship oo2core_8)
     constexpr std::string_view OodleDlls[] = { "oo2core_8_win64.dll" };
 
+    // An index's entries as version 23 has them: version 21's (Vanguard's *_cdn.xpak and
+    // xpak_cache\cache_<n>_1.xpak) are Cold War's 16 bytes, PackedInfo's low half the same packed
+    // stored size, its high half the offset; their size is 0 (the frames give it)
+    template <class ReadFn>
+    bool ReadIndex(const BOCWXSubHeader& Header, ReadFn&& Read, std::vector<XSub23HashEntry>& Table)
+    {
+        Table.assign((size_t)Header.HashCount, XSub23HashEntry{});
+        if (Header.Version >= FirstSizedVersion) return Read(reinterpret_cast<uint8_t*>(Table.data()), Table.size() * sizeof(XSub23HashEntry));
+        std::vector<BOCWXSubHashEntry> Old((size_t)Header.HashCount);
+        if (!Read(reinterpret_cast<uint8_t*>(Old.data()), Old.size() * sizeof(BOCWXSubHashEntry))) return false;
+        for (size_t K = 0; K < Old.size(); K++)
+            Table[K] = { Old[K].Key, (uint32_t)(Old[K].PackedInfo & 0x7FFFFFFF), (uint32_t)(Old[K].PackedInfo >> 32), 0 };
+        return true;
+    }
+    int64_t EntrySize(uint16_t Version) { return Version >= FirstSizedVersion ? (int64_t)sizeof(XSub23HashEntry) : (int64_t)sizeof(BOCWXSubHashEntry); }
+
     // A version-23 object's stored bytes (Stored) to its Size bytes; false on any inconsistency
     bool DecodeXSub23(ByteView Stored, uint64_t Key, std::vector<uint8_t>& Object)
     {
@@ -180,6 +196,7 @@ XSUBCache::~XSUBCache() = default;
 void XSUBCache::LoadPackageCache(const std::string& BasePath)
 {
     CoDPackageCache::LoadPackageCache(BasePath);
+    InstallFolder = BasePath;
 
     // The base leaves FileSystem unset when the path will not open (e.g. a Battle.net install whose
     // CASC container is unavailable).
@@ -241,9 +258,10 @@ void XSUBCache::LoadOnDemandCache(const std::string& BasePath)
         if (_wfopen_s(&F, Index.wstring().c_str(), L"rb") != 0 || F == nullptr) continue;
         BOCWXSubHeader Header{};
         std::vector<XSub23HashEntry> Table;
-        const bool Read = std::fread(&Header, sizeof(Header), 1, F) == 1 && Header.Magic == 0x4950414b && Header.Version >= FirstSizedVersion
+        // (Vanguard's cache_<n>_1.xpak: version 21)
+        const bool Read = std::fread(&Header, sizeof(Header), 1, F) == 1 && Header.Magic == 0x4950414b && Header.Version >= FirstFramedVersion
             && Header.HashCount > 0 && Header.HashCount < (1 << 24) && _fseeki64(F, Header.HashOffset, SEEK_SET) == 0
-            && (Table.resize((size_t)Header.HashCount), std::fread(Table.data(), sizeof(XSub23HashEntry), Table.size(), F) == Table.size());
+            && ReadIndex(Header, [F](uint8_t* To, size_t N) { return std::fread(To, 1, N, F) == N; }, Table);
         std::fclose(F);
         if (!Read) continue;
         const auto Package = (uint32_t)PackageFilePaths.size();
@@ -251,7 +269,7 @@ void XSUBCache::LoadOnDemandCache(const std::string& BasePath)
         {
             // an object the installed packages hold is read from them
             PackageCacheObject Held;
-            if (Entry.Size == 0 || Find(Entry.Key, Held)) continue;
+            if ((Entry.Size == 0 && Header.Version >= FirstSizedVersion) || (Entry.PackedSize >> 1) == 0 || Find(Entry.Key, Held)) continue;
             PackageCacheObject NewObject;
             NewObject.Offset = (uint64_t)Entry.Offset << 7;
             NewObject.CompressedSize = Entry.PackedSize >> 1;
@@ -275,7 +293,10 @@ std::string XSUBCache::RemoteBase(uint8_t Index)
 
 void XSUBCache::IndexRemote()
 {
-    if (FileSystem == nullptr || dynamic_cast<WinFileSystem*>(FileSystem.get()) == nullptr) return;
+    if (FileSystem == nullptr) return;
+    // a Battle.net storage's indexes (Vanguard's *_cdn.xpak) have no folder of their own: the
+    // install's, whose exe holds the CDN's URL
+    const bool Storage = dynamic_cast<WinFileSystem*>(FileSystem.get()) == nullptr;
     std::vector<std::string> Indexes;
     // (Modern Warfare 4 names them *_cdn_stub.xpak: cod26's 13, sp26's 3, the same version-23
     // index, every entry offset 0)
@@ -288,21 +309,22 @@ void XSUBCache::IndexRemote()
         auto Reader = CoDFileHandle(FileSystem->OpenFile(Name, "r"), FileSystem.get());
         if (Reader.Size() < sizeof(BOCWXSubHeader)) continue;
         const auto Header = Reader.Read<BOCWXSubHeader>();
-        if (Header.Magic != 0x4950414b || Header.Version < FirstSizedVersion || Header.HashCount <= 0 || Header.HashCount >= (1 << 24)
-            || Header.HashOffset + Header.HashCount * (int64_t)sizeof(XSub23HashEntry) > (int64_t)Reader.Size())
+        if (Header.Magic != 0x4950414b || Header.Version < FirstFramedVersion || Header.HashCount <= 0 || Header.HashCount >= (1 << 24)
+            || Header.HashOffset + Header.HashCount * EntrySize(Header.Version) > (int64_t)Reader.Size())
             continue;
         // (the folder: its CDN's URL is looked up at the first download, RemoteBase)
-        const std::string Base = std::filesystem::path(Name).parent_path().string();
+        const std::string Base = Storage ? InstallFolder : std::filesystem::path(Name).parent_path().string();
         auto At = std::find(RemoteBases.begin(), RemoteBases.end(), Base);
         if (At == RemoteBases.end()) At = RemoteBases.insert(RemoteBases.end(), Base);
         const auto BaseIndex = (uint8_t)(At - RemoteBases.begin());
-        std::vector<XSub23HashEntry> Table((size_t)Header.HashCount);
+        std::vector<XSub23HashEntry> Table;
         Reader.Seek(Header.HashOffset, SEEK_SET);
-        if (Reader.Read(reinterpret_cast<uint8_t*>(Table.data()), 0, Table.size() * sizeof(XSub23HashEntry)) != Table.size() * sizeof(XSub23HashEntry))
+        if (!ReadIndex(Header, [&Reader](uint8_t* To, size_t N) { return Reader.Read(To, 0, N) == N; }, Table))
             continue;
-        // a CDN object: no offset (nothing in the file), its stored and decoded sizes
+        // a CDN object: no offset (nothing in the file), its stored size, its decoded size from
+        // version 23 on (version 21's: its frames', once fetched)
         for (const auto& Entry : Table)
-            if (Entry.Offset == 0 && (Entry.PackedSize >> 1) != 0 && Entry.Size != 0)
+            if (Entry.Offset == 0 && (Entry.PackedSize >> 1) != 0 && (Entry.Size != 0 || Header.Version < FirstSizedVersion))
                 Remote.push_back({ Entry.Key, Entry.PackedSize >> 1, Entry.Size, Header.Version, (uint8_t)(Entry.PackedSize & 1), BaseIndex });
     }
     std::sort(Remote.begin(), Remote.end(), [](const RemoteObject& A, const RemoteObject& B) { return A.Key < B.Key; });
@@ -378,19 +400,33 @@ std::unique_ptr<uint8_t[]> XSUBCache::FetchRemote(const RemoteObject& Object, ui
     ResultSize = 0;
     const auto Stored = StoredRemote(Object);
     if (!Stored) return nullptr;
-    auto Result = std::make_unique<uint8_t[]>(std::max<size_t>(Object.Size, 1));
+    // version 21 indexes no size: an unframed object is its stored bytes, a framed one as big as its
+    // blocks make it
+    uint64_t Size = Object.Size;
+    if (Size == 0)
+    {
+        if (!Object.Framed)
+            Size = Stored->size();
+        else if (!FramedObjectSize([&](uint64_t At, uint8_t* Dst, size_t N) {
+                                       if (At + N > Stored->size()) return false;
+                                       std::memcpy(Dst, Stored->data() + At, N);
+                                       return true;
+                                   }, Stored->size(), Object.Key, Size) || Size > (1ull << 30))
+            return nullptr;
+    }
+    auto Result = std::make_unique<uint8_t[]>((size_t)std::max<uint64_t>(Size, 1));
     if (!Object.Framed)
     {
-        if (Stored->size() < Object.Size) return nullptr;
-        std::memcpy(Result.get(), Stored->data(), Object.Size);
+        if (Stored->size() < Size) return nullptr;
+        std::memcpy(Result.get(), Stored->data(), (size_t)Size);
     }
     else
     {
-        std::vector<uint8_t> Decoded(Object.Size);
+        std::vector<uint8_t> Decoded((size_t)Size);
         if (!DecodeXSub23(*Stored, Object.Key, Decoded)) return nullptr;
         std::memcpy(Result.get(), Decoded.data(), Decoded.size());
     }
-    ResultSize = Object.Size;
+    ResultSize = (uint32_t)Size;
     return Result;
 }
 

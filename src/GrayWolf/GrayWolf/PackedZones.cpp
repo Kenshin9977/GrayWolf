@@ -191,7 +191,7 @@ namespace
         const fs::path Folder = fs::path(Package).parent_path();
         const std::string Base = CdnObjects::BaseOf(Folder);
         if (!CdnObjects::IsKept(Base, Key) && !CdnObjects::Allowed())
-            return Refused("--cdn-images (or the setting cdn_images=on; the GUI asks once) downloads it");
+            return Refused(CdnObjects::HowToDownload());
         const std::string Dir = CdnObjects::TransientDirOf(Folder);
         if (Dir.empty())
         {

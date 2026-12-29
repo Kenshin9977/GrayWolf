@@ -30,6 +30,7 @@ namespace
     protected:
         void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
+            if (M.LiesOnOthers) D.Decal = true;     // by its draw region, whatever its name says
             static const std::string Prefix = "xtechset_";
             if (M.Techset.rfind(Prefix, 0) != 0) return;
             // (the name's hash, 60 of its bits)

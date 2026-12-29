@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <map>
+#include <set>
 #include <tuple>
 
 namespace Maps
@@ -20,6 +21,8 @@ namespace
     using namespace RadiantGeometry;
 
     constexpr double Tolerance = 0.05;    // a drawn vertex this close to a side's plane lies on it (units)
+    constexpr double Beside = 0.12;       // one this close to it is taken for it by cod2map (units)
+    constexpr double SameUv = 1.0 / 100;  // a triangle missing a side's projection by less is drawn by it (repeats)
     constexpr double Aligned = 0.9995;    // a drawn triangle's normal this close to the side's (cosine)
     constexpr double Cell = 256.0;        // the grid's cell (units)
     constexpr double Whole = 0.999;       // a triangle this much inside a face is covered whole
@@ -267,21 +270,13 @@ bool DrawnWorld::Removed(size_t Object, size_t Surf, size_t K) const
     return Object < Gone.size() && Surf < Gone[Object].size() && K < Gone[Object][Surf].size() && Gone[Object][Surf][K];
 }
 
-bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, const V3& WrittenN, uint32_t Whose, const HiddenTest* Hidden,
-                         SideTexture& Out, RadiantTextureStats& Stats, Scratch* Mine)
+std::vector<DrawnWorld::Hit> DrawnWorld::Meet(const std::vector<V3>& Face, const V3& N, double D, uint32_t Whose, Scratch& Sc, RadiantTextureStats& Stats,
+                                              double Off) const
 {
-    if (Face.size() < 3 || Tris.empty()) return false;
-    Scratch& Sc = Mine ? *Mine : Own;
     std::vector<uint32_t>& Stamp = Sc.Stamp;
     uint32_t& Query = Sc.Query;
     if (Stamp.size() != Tris.size()) Stamp.assign(Tris.size(), 0), Query = 0;
     // the triangles on the face's plane overlapping it: their area inside it, whole or not
-    struct Hit
-    {
-        uint32_t Tri;
-        double Inside;
-        bool Whole;
-    };
     std::vector<Hit> Hits;
     if (++Query == 0)
     {
@@ -293,7 +288,7 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
     {
         double Min = Face[0][A], Max = Face[0][A];
         for (const V3& P : Face) Min = (std::min)(Min, P[A]), Max = (std::max)(Max, P[A]);
-        Lo[A] = CellOf(Min - Tolerance), Hi[A] = CellOf(Max + Tolerance);
+        Lo[A] = CellOf(Min - Off), Hi[A] = CellOf(Max + Off);
     }
     // the face's edges as planes, the inside behind them
     std::vector<std::pair<V3, double>> Edges;
@@ -306,8 +301,7 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
         Outward = Mul(Outward, 1.0 / L);
         Edges.emplace_back(Outward, Dot(Outward, Face[K]));
     }
-    const double FaceArea = Area(Face);
-    if (FaceArea <= 0) return false;
+    if (Area(Face) <= 0) return Hits;
     const auto Look = [&](uint32_t I) {
         if (Stamp[I] == Query) return;
         Stamp[I] = Query;
@@ -315,7 +309,7 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
         if (T.Owner != Whose || Dot(T.N, N) < Aligned) return;
         double Far = 0;
         for (const V3& P : T.P) Far = (std::max)(Far, std::fabs(Dot(N, P) - D));
-        if (Far > Tolerance) return;
+        if (Far > Off) return;
         std::vector<V3> W;
         for (const V3& P : T.P) W.push_back(Sub(P, Mul(N, Dot(N, P) - D)));
         const double Full = Area(W);
@@ -353,7 +347,7 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
             if (Meets) Look(I);
         }
     }
-    if (Hits.empty()) return false;
+    if (Hits.empty()) return Hits;
     // in the order a look through every cell of the triangles' bounds met them (the first cell
     // of a triangle's bounds within the face's, axis by axis, then its number): the grid holds a
     // triangle in fewer cells, the sums below stay the same to the bit
@@ -380,32 +374,20 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
         for (const auto& [M, I] : Order) Sorted.push_back(Hits[I]);
         Hits.swap(Sorted);
     }
+    return Hits;
+}
 
-    // the material covering most of the face
-    std::map<uint32_t, double> ByMaterial;
-    double Drawn = 0;
-    for (const Hit& H : Hits) ByMaterial[Tris[H.Tri].Material] += H.Inside, Drawn += H.Inside;
-    uint32_t Material = 0;
-    double Most = -1, Second = 0;
-    for (const auto& [M, A] : ByMaterial)
-        if (A > Most) Second = (std::max)(Second, Most), Most = A, Material = M;
-        else Second = (std::max)(Second, A);
-
+std::vector<DrawnWorld::UvMap> DrawnWorld::GroupMaps(const std::vector<V3>& Face, const std::vector<Hit>& Hits, uint32_t Material, int Sv, int Tv,
+                                                      std::vector<int>& GroupOf) const
+{
     // the projection: Quake 3's base axes for the plane Radiant reads; each triangle's own map
     // (u = A x + B y + U, v = C x + E y + V on those axes), the triangles grouped by map (several
     // brushes' faces, a patch, on one plane), the group covering most of the face fitted
-    int Sv = 0, Tv = 1;
-    BaseAxes(WrittenN, Sv, Tv);
     V3 Centre = { 0, 0, 0 };
     for (const V3& P : Face) Centre = { Centre[0] + P[0], Centre[1] + P[1], Centre[2] + P[2] };
     Centre = Mul(Centre, 1.0 / (double)Face.size());
-    struct Map
-    {
-        double A, B, C, E, U, V;   // U, V: at the face's centre, whole repeats aside
-        double Area;
-    };
-    std::vector<Map> Groups;
-    std::vector<int> GroupOf(Hits.size(), -1);
+    std::vector<UvMap> Groups;
+    GroupOf.assign(Hits.size(), -1);
     std::vector<size_t> Order;
     for (size_t I = 0; I < Hits.size(); I++)
         if (Tris[Hits[I].Tri].Material == Material) Order.push_back(I);
@@ -420,13 +402,13 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
         if (std::fabs(Det) < 1e-9) continue;
         const double U1 = T.Uv[1][0] - T.Uv[0][0], U2 = T.Uv[2][0] - T.Uv[0][0];
         const double V1 = T.Uv[1][1] - T.Uv[0][1], V2 = T.Uv[2][1] - T.Uv[0][1];
-        Map M;
+        UvMap M;
         M.A = (U1 * Y2 - U2 * Y1) / Det, M.B = (X1 * U2 - X2 * U1) / Det;
         M.C = (V1 * Y2 - V2 * Y1) / Det, M.E = (X1 * V2 - X2 * V1) / Det;
         const double Dx = Centre[Sv] - T.P[0][Sv], Dy = Centre[Tv] - T.P[0][Tv];
         M.U = Frac(T.Uv[0][0] + M.A * Dx + M.B * Dy), M.V = Frac(T.Uv[0][1] + M.C * Dx + M.E * Dy);
         M.Area = Hits[I].Inside;
-        const auto Same = [&M](const Map& G) {
+        const auto Same = [&M](const UvMap& G) {
             const double Su = std::fabs(G.A) + std::fabs(G.B), St = std::fabs(G.C) + std::fabs(G.E);
             return std::fabs(G.A - M.A) + std::fabs(G.B - M.B) <= 1e-3 * Su && std::fabs(G.C - M.C) + std::fabs(G.E - M.E) <= 1e-3 * St &&
                    Off(G.U, M.U) <= 2e-3 && Off(G.V, M.V) <= 2e-3;
@@ -437,20 +419,12 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
         else Groups[G].Area += M.Area;
         GroupOf[I] = (int)G;
     }
-    if (Groups.empty())
-    {
-        Stats.SidesNoFit++;
-        return false;
-    }
-    int Main = 0;
-    double MaterialArea = 0;
-    for (size_t G = 0; G < Groups.size(); G++)
-    {
-        MaterialArea += Groups[G].Area;
-        if (Groups[G].Area > Groups[Main].Area) Main = (int)G;
-    }
-    const auto InMain = [&](size_t I) { return GroupOf[I] == Main; };
+    return Groups;
+}
 
+bool DrawnWorld::FitMap(const std::vector<Hit>& Hits, const std::vector<int>& GroupOf, int Main, int Sv, int Tv, SideTexture& Out) const
+{
+    const auto InMain = [&](size_t I) { return GroupOf[I] == Main; };
     // (A, B, C, E) by least squares over the group's edges
     double Mxx = 0, Mxy = 0, Myy = 0, Ru[2] = { 0, 0 }, Rv[2] = { 0, 0 };
     for (size_t I = 0; I < Hits.size(); I++)
@@ -468,7 +442,6 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
     const double Det = Mxx * Myy - Mxy * Mxy;
     if (std::fabs(Det) <= 1e-12 * (std::max)(1.0, Mxx * Myy))
     {
-        Stats.SidesNoFit++;
         return false;
     }
     const double A = (Ru[0] * Myy - Ru[1] * Mxy) / Det, B = (Ru[1] * Mxx - Ru[0] * Mxy) / Det;
@@ -481,7 +454,6 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
     const double InvH = Sn * C - Cs * E;
     if (InvW < 1e-9 || std::fabs(InvH) < 1e-9)
     {
-        Stats.SidesNoFit++;
         return false;
     }
     double W = 1.0 / InvW, Hh = 1.0 / InvH;
@@ -531,7 +503,128 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
             Error = (std::max)({ Error, Off((Cs * X + Sn * Y - Sx) / W, T.Uv[J][0]), Off((Sn * X - Cs * Y - Sy) / Hh, T.Uv[J][1]) });
         }
     }
+    Out.Width = W, Out.Height = Hh, Out.ShiftX = Sx, Out.ShiftY = Sy, Out.Rotation = Angle, Out.UvError = Error;
+    return true;
+}
 
+std::vector<DrawnWorld::SideFit> DrawnWorld::Fits(const std::vector<V3>& Face, const V3& N, double D, const V3& WrittenN, uint32_t Whose,
+                                                RadiantTextureStats& Stats, Scratch& Mine) const
+{
+    std::vector<SideFit> Out;
+    if (Face.size() < 3 || Tris.empty()) return Out;
+    const std::vector<Hit> Hits = Meet(Face, N, D, Whose, Mine, Stats, Tolerance);
+    if (Hits.empty()) return Out;
+    RadiantTextureStats Uncounted;
+    const std::vector<Hit> Near = Meet(Face, N, D, Whose, Mine, Uncounted, Beside);
+    const double FaceArea = Area(Face);
+    std::set<uint32_t> Materials;
+    for (const Hit& H : Hits) Materials.insert(Tris[H.Tri].Material);
+    int Sv = 0, Tv = 1;
+    BaseAxes(WrittenN, Sv, Tv);
+    for (const uint32_t M : Materials)
+    {
+        std::vector<int> GroupOf;
+        const std::vector<UvMap> Groups = GroupMaps(Face, Hits, M, Sv, Tv, GroupOf);
+        if (Groups.empty()) Stats.SidesNoFit++;
+        for (size_t G = 0; G < Groups.size(); G++)
+        {
+            SideFit F;
+            if (!FitMap(Hits, GroupOf, (int)G, Sv, Tv, F.Texture)) continue;
+            // FitMap's error leaves each corner's whole repeats aside: a sheared strip of whole repeats passes it
+            // (zm_factory's diagonal trims, 13 of them), its corners right and nothing between. Along the edges none is left aside.
+            const SideTexture& X = F.Texture;
+            double Sn = 0, Cs = 0, Edge = 0;
+            SinCos(X.Rotation, Sn, Cs);
+            for (size_t I = 0; I < Hits.size(); I++)
+                for (int J = 1; J < 3 && GroupOf[I] == (int)G; J++)
+                {
+                    const Tri& T = Tris[Hits[I].Tri];
+                    const double Dx = T.P[J][Sv] - T.P[0][Sv], Dy = T.P[J][Tv] - T.P[0][Tv];
+                    Edge = (std::max)({ Edge, std::fabs((Cs * Dx + Sn * Dy) / X.Width - (T.Uv[J][0] - T.Uv[0][0])),
+                                        std::fabs((Sn * Dx - Cs * Dy) / X.Height - (T.Uv[J][1] - T.Uv[0][1])) });
+                }
+            if (F.Texture.UvError > MaxUvError || Edge > 2 * MaxUvError)
+            {
+                Stats.SidesUvMissed++;
+                continue;
+            }
+            F.Texture.Material = Names[M];
+            F.Share = Groups[G].Area / FaceArea;
+            for (size_t I = 0; I < Hits.size(); I++)
+                if (GroupOf[I] == (int)G) F.Triangles.push_back(Hits[I].Tri);
+            if (F.Triangles.empty()) continue;
+            // the others there: drawn by the side too when it would draw them all but the same
+            const std::set<uint32_t> In(F.Triangles.begin(), F.Triangles.end());
+            const Tri& R = Tris[F.Triangles.front()];
+            const auto Same = [&](const Tri& T) {
+                if (T.Material != M) return false;
+                double First[2] = { 0, 0 };
+                for (int J = 0; J < 3; J++)
+                {
+                    const double Dx = T.P[J][Sv] - R.P[0][Sv], Dy = T.P[J][Tv] - R.P[0][Tv];
+                    const double Miss[2] = { (Cs * Dx + Sn * Dy) / X.Width - (T.Uv[J][0] - R.Uv[0][0]), (Sn * Dx - Cs * Dy) / X.Height - (T.Uv[J][1] - R.Uv[0][1]) };
+                    for (int A = 0; A < 2; A++)
+                    {
+                        if (J == 0) First[A] = std::round(Miss[A]);   // whole repeats between the two
+                        if (std::fabs(Miss[A] - First[A]) > SameUv) return false;
+                    }
+                }
+                return true;
+            };
+            for (const Hit& H : Near)
+                if (In.count(H.Tri)) continue;
+                else if (Same(Tris[H.Tri])) F.Triangles.push_back(H.Tri);
+                else F.Beside.emplace_back(H.Tri, H.Inside);
+            Out.push_back(std::move(F));
+        }
+    }
+    return Out;
+}
+
+bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, const V3& WrittenN, uint32_t Whose, const HiddenTest* Hidden,
+                         SideTexture& Out, RadiantTextureStats& Stats, Scratch* Mine)
+{
+    if (Face.size() < 3 || Tris.empty()) return false;
+    Scratch& Sc = Mine ? *Mine : Own;
+    const double FaceArea = Area(Face);
+    if (FaceArea <= 0) return false;
+    const std::vector<Hit> Hits = Meet(Face, N, D, Whose, Sc, Stats, Tolerance);
+    if (Hits.empty()) return false;
+
+    // the material covering most of the face
+    std::map<uint32_t, double> ByMaterial;
+    double Drawn = 0;
+    for (const Hit& H : Hits) ByMaterial[Tris[H.Tri].Material] += H.Inside, Drawn += H.Inside;
+    uint32_t Material = 0;
+    double Most = -1, Second = 0;
+    for (const auto& [M, A] : ByMaterial)
+        if (A > Most) Second = (std::max)(Second, Most), Most = A, Material = M;
+        else Second = (std::max)(Second, A);
+
+    int Sv = 0, Tv = 1;
+    BaseAxes(WrittenN, Sv, Tv);
+    std::vector<int> GroupOf;
+    const std::vector<UvMap> Groups = GroupMaps(Face, Hits, Material, Sv, Tv, GroupOf);
+    if (Groups.empty())
+    {
+        Stats.SidesNoFit++;
+        return false;
+    }
+    int Main = 0;
+    double MaterialArea = 0;
+    for (size_t G = 0; G < Groups.size(); G++)
+    {
+        MaterialArea += Groups[G].Area;
+        if (Groups[G].Area > Groups[Main].Area) Main = (int)G;
+    }
+    const auto InMain = [&](size_t I) { return GroupOf[I] == Main; };
+    SideTexture Fitted;
+    if (!FitMap(Hits, GroupOf, Main, Sv, Tv, Fitted))
+    {
+        Stats.SidesNoFit++;
+        return false;
+    }
+    const double Error = Fitted.UvError;
     (Error < 1e-4 ? Stats.UvExact : Error < 1e-3 ? Stats.UvBelow1e3 : Error < 1e-2 ? Stats.UvBelow1e2 : Error < 1e-1 ? Stats.UvBelow1e1 : Stats.UvAbove)++;
     Stats.UvErrorSum += Error;
     if (Error > MaxUvError)
@@ -601,8 +694,8 @@ bool DrawnWorld::Texture(const std::vector<V3>& Face, const V3& N, double D, con
         if (!std::atomic_ref<char>(Gone[T.Object][T.Surf][T.K]).exchange(1)) Stats.TrianglesRemoved++;
     }
     if (MaterialArea - Groups[Main].Area > Split * MaterialArea) Stats.SidesMixedMaps++;
+    Out = std::move(Fitted);
     Out.Material = Names[Material];
-    Out.Width = W, Out.Height = Hh, Out.ShiftX = Sx, Out.ShiftY = Sy, Out.Rotation = Angle, Out.UvError = Error;
     Stats.SidesTextured++;
     const double Covered = Groups[Main].Area / FaceArea;
     Stats.Coverage[Covered < 0.1 ? 0 : Covered < 0.5 ? 1 : Covered < 0.9 ? 2 : 3]++;

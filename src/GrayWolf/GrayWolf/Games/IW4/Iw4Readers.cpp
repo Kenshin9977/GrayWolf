@@ -131,7 +131,9 @@ namespace Iw4Family
         // mtl_tree_shadow_caster, caulk_shadow; region 4 and no such technique go together in every
         // one of ~2 700 materials of five zones, MW2 and MW3, both builds). The colour pass: the lit
         // techniques from 9, else the emissive ones from 5 (IwState::Apply)
-        void ReadState(XMaterial_t& Material, uint64_t Pointer, uint64_t States, const Layout& L)
+        // Returns whether that pass keeps some of what lies behind it: a destination factor over ZERO 1 and ONE 2 (added
+        // light); a lit one blends by (ONE, INVSRCALPHA), its colour multiplied already, which IwState names nothing
+        bool ReadState(XMaterial_t& Material, uint64_t Pointer, uint64_t States, const Layout& L)
         {
             constexpr int64_t CameraRegion = 4, RegionNone = 4, Emissive = 5, Lit = 9;
             const uint64_t Count = Pointer + L.MaterialTextureCount;
@@ -141,8 +143,10 @@ namespace Iw4Family
             uint8_t State = 0xff;
             for (int64_t T = Lit; State == 0xff && T < L.MaterialTechniques; T++) State = Entry(T);
             for (int64_t T = Emissive; State == 0xff && T < Lit; T++) State = Entry(T);
-            if (Material.NoDraw || States == 0 || State >= StateCount) return;
-            IwState::Apply(Material, Get<uint32_t>(States + State * 8ull));
+            if (Material.NoDraw || States == 0 || State >= StateCount) return false;
+            const uint32_t Bits = Get<uint32_t>(States + State * 8ull);
+            IwState::Apply(Material, Bits);
+            return ((Bits >> 4) & 0xf) > 2 || Material.MultipliesTarget;
         }
     }
 
@@ -187,7 +191,20 @@ namespace Iw4Family
         }
         // its constants (envMapParms...): the table after the texture table, the count after theirs
         if (Table) GameReaders::AddIwMaterialConstants(Result, Ptr(MaterialPointer + L.MaterialTextureTable + L.PointerSize, L), Get<uint8_t>(MaterialPointer + L.MaterialTextureCount + 1));
-        if (L.MaterialTechniques && !Header) ReadState(Result, MaterialPointer, Ptr(MaterialPointer + L.MaterialTextureTable + 2 * L.PointerSize, L), L);
+        const auto Named = [&](const char* Pass) { return Result.TechsetName.find(Pass) != std::string::npos; };
+        const bool Mixes = L.MaterialTechniques == 0 ? !Named("_r0c0") && !Named("_t0c0") : Header || ReadState(Result, MaterialPointer, Ptr(MaterialPointer + L.MaterialTextureTable + 2 * L.PointerSize, L), L);
+        // Its sort key: 1 opaque, 2 sky, 6 to 17 what is laid on the world (road lines, blends, stains, posters,
+        // puddles, shadows), 18 a curtain, 20 waters, 24 and 25 panes, 29 glass, dust, hair and some vehicle
+        // decals, 34 shadow casters (a third of all zones of both titles). An opaque or alpha-tested one of the
+        // decals' keys is a fence, a trim, a battery: one mixes with what it lies on, by its state, or where that
+        // is not read by its technique set (r0c0 replaces, t0c0 is alpha-tested). The
+        // key itself is not kept: the Radiant map leaves out a triangle another of its key covers exactly, and these
+        // maps lay one sign or stain over another so (MW3 mp_dome's containers)
+        if (L.MaterialSortKey >= 0 && !Header)
+        {
+            const uint8_t Key = Get<uint8_t>(MaterialPointer + L.MaterialSortKey);
+            Result.LiesOnOthers = Key >= 6 && Key <= 17 && Mixes;
+        }
         // a material another zone defines: its images by name, that zone's
         std::vector<std::pair<uint32_t, std::string>> Elsewhere;
         if (Header && L.MaterialImagesByName && L.MaterialImagesByName(RawName.substr(1), Elsewhere))

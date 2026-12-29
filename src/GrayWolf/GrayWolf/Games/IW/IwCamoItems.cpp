@@ -36,6 +36,7 @@ namespace IwCamoItems
             if (!Camos.count(Id)) continue;
             Item I;
             I.Bundle = B.Bundle;
+            I.Pos = B.Pos;
             I.Ref = R->second;
             for (const uint64_t Weapon : Weapons)
                 if (const auto W = B.Strings.find(Weapon); I.Weapon.empty() && W != B.Strings.end() && !W->second.empty() && W->second != "NONE")

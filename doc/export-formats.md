@@ -120,6 +120,11 @@
     are off. With `--map-radiant on`, the map's GDT gets its materials too.
   - `off`: never.
 
+  A Black Ops III material keeps the game's own material type (`lit_micro_tile_blend`,
+  `lit_decal_reveal`...), which the Mod Tools know by the same name, with its images and its values
+  (gloss range, tints, tiling...) in the fields of that type. The other games' materials take the
+  nearest type of the Mod Tools.
+
   To use it, copy `<out>/<game>/` to `model_export/graywolf/<game>/` in the Black Ops III folder and
   the `.gdt` to its `source_data/`, then restart APE; or set **Mod tools files** to **Into the BO3
   Mod Tools** (`--mod-tools on`), which puts both in place.

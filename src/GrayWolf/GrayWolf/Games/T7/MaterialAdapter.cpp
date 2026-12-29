@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "MaterialDescription.h"
+#include "Games/T7/ToolsMaterial.h"
 #include "Games/Treyarch/TreyarchMaterials.h"
 
 #include <algorithm>
@@ -241,8 +242,15 @@ namespace
     protected:
         void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
-            if (DescribeWater(M, D)) return;
+            const bool Water = DescribeWater(M, D);   // (it starts the description over)
+            T7::DescribeTools(M, D);
+            if (Water) return;
             DescribeAlpha(M, D);
+            // a gbuffer shader that blends (blend=alpha) lies on the surface it marks, whatever its name says
+            // (t7_wood_planks_damaged_teak_blend, the murals over the plywood of their own model)
+            if (const Materials::Recipe* R = M.Techset.empty() ? nullptr : Materials::ShadingRecipe("t7", TechsetName(M));
+                R != nullptr && R->count("blend") != 0 && R->at("blend") == "alpha")
+                D.Decal = true;
             DescribeSurface(M, D);
             if (M.BySemantic(ColorMapDetail2) && M.BySemantic(MixMap)) DescribeLayers(M, D);
             if (D.Layers.empty()) DescribeColor(M, D);   // the layers carry their own tints

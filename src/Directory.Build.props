@@ -10,6 +10,9 @@
     <VcpkgInstalled>$(VcpkgRoot)\installed\x64-windows-static-md</VcpkgInstalled>
     <!-- as read here: vcpkg's own MSBuild integration may set VcpkgRoot later -->
     <GwVcpkgRoot>$(VcpkgRoot)</GwVcpkgRoot>
+    <!-- the 64-bit compiler and linker: Release's link-time code generation no longer fits the 32-bit ones'
+         memory (C1002, then a link that ends but is reported failed) -->
+    <PreferredToolArchitecture>x64</PreferredToolArchitecture>
   </PropertyGroup>
   <Target Name="GwCheckVcpkg" BeforeTargets="PrepareForBuild;BuildOat">
     <Error Condition="'$(GwVcpkgRoot)' == ''"

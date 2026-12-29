@@ -35,19 +35,26 @@ namespace Treyarch
                         CommonZone& Out, std::string& Error);
 
     // The file a book of Ff (with its update patch) read by Profile's tables is kept in: in BookDir, made
-    // when missing; Kind is its version and extension (".v4.book"). "" when the profile does not load
+    // when missing; Kind is its version and extension (".v5.book"). "" when the profile does not load
     std::string BookFile(const std::string& Ff, const char* Profile, const std::string& BookDir, const char* Kind, std::string& Error);
 
     // What a defining zone gives a header: its images (name hash, semantic hash) in slot order, its
-    // technique set's name hash, its constant blob, its instance data (Cold War), whether it is never drawn
+    // technique set's name hash, its constant blob, its instance data (Cold War), whether it is never
+    // drawn, whether it lies on other surfaces
     struct MaterialElsewhere
     {
         std::vector<std::pair<uint64_t, uint32_t>> Images;
         uint64_t Techset = 0;
         std::vector<uint8_t> Constants, Instance;
-        bool NoDraw = false;
+        bool NoDraw = false, LiesOnOthers = false;
     };
     using MaterialBook = std::unordered_map<uint64_t, MaterialElsewhere>;   // by the material's name hash
+
+    // The draw region of what the gbuffer blends over what lies below: every material of the zones read whose gbuffer
+    // pass blends, multiplies or writes no colour, and none other (0 the gbuffer's opaque, 16 to 21 drawn forward:
+    // glass, water, glows, sky; 29 never drawn). 20,844 materials of zm_red, mp_frenetic, mp_jungle2 (Black Ops 4),
+    // zm_silver, mp_sm_central, mp_sm_market and mp_sm_vault (Cold War) against their technique sets' render states
+    constexpr uint8_t DecalRegion = 1;
 
     // Where the material struct holds what a book keeps
     struct MaterialLayout
@@ -57,6 +64,7 @@ namespace Treyarch
         int64_t Techset = 0, Images = 0, ImageCount = 0;             // pointers, and a u8 count
         int64_t ConstantsSize = 0, Constants = 0;                    // u64, pointer
         int64_t GameFlags = 0;                                       // u32 (GameReaders::NoDrawGameFlags)
+        int64_t DrawRegion = 0;                                      // u8 (DecalRegion)
         // a pointer to {the instance data's pointer 0, its u32 count of dwords InstanceDwords}; 0: none
         int64_t Instance = 0, InstanceDwords = 0x10;
         // the tables' other name of a material: one held inside a model's list of them

@@ -34,8 +34,10 @@ const XMaterial_t GameBlackOps::ReadXMaterial(uint64_t MaterialPointer)
 
     XMaterial_t Result(MaterialData.ImageCount);
     Result.MaterialName = FileSystems::GetFileNameWithoutExtension(CoDAssets::GameInstance->ReadNullTerminatedString(MaterialData.NamePtr));
-    // MaterialInfo::sortKey (name 4 bytes, gameFlags 4, pad 1: T5_Assets.h)
+    // MaterialInfo::sortKey (name 4 bytes, gameFlags 4, pad 1: T5_Assets.h; mp_firingrange: 4 opaque, 5 sky,
+    // 12 decals, 14 cut-out foliage, 15 to 17 nets and puddles, 29 vehicle decals, 30 and 43 blends and glass)
     Result.SortKey = CoDAssets::GameInstance->Read<uint8_t>(MaterialPointer + 9);
+    Result.LiesOnOthers = Result.SortKey >= 9 && Result.SortKey <= 29;
     // gameFlags bit 0: the surface flags' nodraw (T6_Assets.h: "set when surfaceFlags has 0x80");
     // the exe leaves such a model surface out of every camera draw list (FUN_00728e50 @0x728f5d). Held by
     // wc/shadowcaster and the foliage's shadow cards (*_gobo, t5_foliage_null)

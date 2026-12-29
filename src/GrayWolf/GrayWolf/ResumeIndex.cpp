@@ -2,6 +2,7 @@
 
 #include "ResumeIndex.h"
 #include "FileSystems.h"
+#include "KeptFiles.h"
 
 #include <algorithm>
 #include <cstring>
@@ -21,6 +22,17 @@ namespace
         uint32_t RecordLength;
     };
 #pragma pack(pop)
+
+    // (the name is asked to read or write it: used, its heads with it)
+    std::string Used(std::string File)
+    {
+        if (!File.empty())
+        {
+            KeptFiles::Used(File);
+            KeptFiles::Used(ResumeIndex::HeadsFile(File));
+        }
+        return File;
+    }
 }
 
 namespace ResumeIndex
@@ -33,12 +45,12 @@ namespace ResumeIndex
 
     std::string FileFor(const std::string& ZonePath, const std::string& TablesKey, const std::vector<std::string>& Sources)
     {
-        return wolff::ResumeIndex::FileFor(Dir(), ZonePath, TablesKey, Sources);
+        return Used(wolff::ResumeIndex::FileFor(Dir(), ZonePath, TablesKey, Sources));
     }
 
     std::string FileFor(const std::string& ZonePath, const std::string& TablesKey, ByteView Bytes)
     {
-        return wolff::ResumeIndex::FileFor(Dir(), ZonePath, TablesKey, Bytes);
+        return Used(wolff::ResumeIndex::FileFor(Dir(), ZonePath, TablesKey, Bytes));
     }
 
     std::string HeadsFile(const std::string& ResumeFile)

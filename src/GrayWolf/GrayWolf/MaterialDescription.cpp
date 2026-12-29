@@ -20,6 +20,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 
 namespace Materials
 {
@@ -123,11 +124,9 @@ namespace
         void Refine(const Source& M, Description& D, bool) const override
         {
             if (Gamma2 && !D.Albedo.Empty()) D.AlbedoGamma = 2.0f;
-            // the decal sort keys of the CoD lineage (BO1's mp_firingrange: 4 opaque, 5 sky, 12
-            // decals, 14 cut-out foliage, 15..17 nets and puddles, 29 vehicle decals, 30 and 43
-            // blends and glass; CoD4's and WaW's the same: 4 opaque, 9..14 decals, 43 blends), the
-            // cut-out foliage among them left as it is
-            const bool DecalKey = M.SortKey >= 9 && M.SortKey <= 29;
+            // what the game draws over other surfaces (its reader's answer, by its own sort keys),
+            // the cut-out foliage among them left as it is
+            const bool DecalKey = M.LiesOnOthers;
             if (AlphaFromTechset(M.Techset, D)) D.Decal = D.Multiply ? D.Decal || DecalKey : DecalKey && D.Alpha != AlphaMode::Cutout;
             else if (DecalKey && D.Alpha != AlphaMode::Cutout) D.Decal = true;
             if (D.Specular.Empty() || !D.Metalness.Empty()) return;
@@ -961,6 +960,23 @@ size_t SettleSidecars()
     return Changed;
 }
 
+void KeepMeasures(const Sidecar& Before, const Sidecar& Now, const std::string& Path)
+{
+    const std::filesystem::path Dir = std::filesystem::path(Path).parent_path();
+    const auto FileOf = [&](const Map& M) { return (Dir / std::filesystem::path(M.Path)).lexically_normal().string(); };
+    std::unordered_map<std::string, const Description*> Was;
+    for (const Description& D : Before.Materials)
+    {
+        Was.emplace(D.Name, &D);
+        for (const Map* M : Varied(const_cast<Description&>(D)))
+            if (M->Variance >= 0.0f) ExportWriters::NoteImageVariance(FileOf(*M), M->Variance);
+    }
+    // (WithColourAlpha: a colour map without alpha lost its metalness)
+    for (const Description& D : Now.Materials)
+        if (const auto It = Was.find(D.Name); It != Was.end() && D.MetalEnc == Description::MetalEncoding::ReflectanceLinear && !D.Metalness.Empty() && D.Metalness.Path == D.Albedo.Path)
+            ExportWriters::NoteImageAlpha(FileOf(D.Albedo), It->second->Metalness.Empty() ? 0 : 1);
+}
+
 bool WriteSidecar(const std::string& Path, const Sidecar& Described)
 {
     Sidecar Copy;
@@ -978,6 +994,40 @@ bool WriteSidecar(const std::string& Path, const Sidecar& Described)
     if (!Out) return false;
     Out << Text;
     return (bool)Out;
+}
+
+namespace
+{
+nlohmann::json ToolsJson(const ToolsMaterial& M)
+{
+    nlohmann::json J{ { "type", M.Type }, { "category", M.Category } }, Slots = nlohmann::json::object(), Values = nlohmann::json::object();
+    if (M.Decal) J["decal"] = true;
+    for (const ToolsMaterial::Slot& S : M.Slots)
+    {
+        PutMap(Slots, S.Field.c_str(), S.Image, false);
+        if (Slots.contains(S.Field)) Slots[S.Field]["semantic"] = S.Semantic;
+    }
+    for (const auto& [Field, Value] : M.Values) Values[Field] = Value;
+    J["slots"] = std::move(Slots), J["values"] = std::move(Values);
+    return J;
+}
+
+ToolsMaterial ToolsFromJson(const nlohmann::json& J)
+{
+    ToolsMaterial M;
+    M.Type = J.value("type", std::string()), M.Category = J.value("category", std::string()), M.Decal = J.value("decal", false);
+    const nlohmann::json Slots = J.value("slots", nlohmann::json::object()), Values = J.value("values", nlohmann::json::object());
+    for (const auto& [Field, S] : Slots.items())
+    {
+        if (!S.is_object()) continue;
+        ToolsMaterial::Slot One{ Field, {}, S.value("semantic", std::string()) };
+        GetMap(Slots, Field.c_str(), One.Image);
+        M.Slots.push_back(std::move(One));
+    }
+    for (const auto& [Field, V] : Values.items())
+        if (V.is_string()) M.Values.emplace_back(Field, V.get<std::string>());
+    return M;
+}
 }
 
 nlohmann::json ToJson(const Description& D)
@@ -1229,6 +1279,7 @@ nlohmann::json ToJson(const Description& D)
     }
     if (!D.Stack.Empty()) J["stack"] = StackJson(D.Stack);
     if (D.Metalness.Empty() && D.Specular.Empty()) J["metalness_value"] = Rounded(D.MetalnessValue);
+    if (!D.Tools.Empty()) J["tools_material"] = ToolsJson(D.Tools);
     return J;
 }
 
@@ -1295,6 +1346,7 @@ void ForEachPath(Description& D, const std::function<void(std::string& Path)>& F
             if (!M->Empty()) F(M->Path);
     for (Map* M : { &D.Albedo, &D.Normal, &D.Roughness, &D.Metalness, &D.Specular, &D.Occlusion, &D.Detail, &D.DetailNormal, &D.Object.Image, &D.Weather.Albedo, &D.Weather.Roughness, &D.Weather.Normal, &D.Weather.BreakUp, &D.Emissive, &D.Transmission.Image, &D.Glass.Thickness, &D.AlphaMap.Image, &D.AlphaMap.Times, &D.Darken.Image, &D.Cover.Albedo })
         Visit(*M);
+    for (ToolsMaterial::Slot& S : D.Tools.Slots) Visit(S.Image);
 }
 
 void ForEachPath(Sidecar& S, const std::function<void(std::string& Path)>& F)
@@ -1539,6 +1591,7 @@ Description DescriptionFromJson(const nlohmann::json& J)
     D.LayersLinear = J.value("layers_linear", false);
     for (const auto& L : J.value("layers", nlohmann::json::array())) D.Layers.push_back(LayerFromJson(L));
     if (J.contains("stack") && J["stack"].is_object()) D.Stack = StackFromJson(J["stack"]);
+    if (J.contains("tools_material") && J["tools_material"].is_object()) D.Tools = ToolsFromJson(J["tools_material"]);
     return D;
 }
 

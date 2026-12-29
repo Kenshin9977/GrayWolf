@@ -48,6 +48,11 @@ its values, the files it writes or another word for it (`.map`, `d3dbsp`, `entit
   read and converted again; every image written, and every smaller copy, is kept there. Off by default;
   the folder may be shared by exports running side by side. It grows with every new image: delete it
   when it is no longer needed (one folder per game makes that easy).
+- `--map-content materials` (GUI: **Map content > Materials again**): only the materials of a map already
+  exported to the same folder, with the same options, are written again: `<map>.materials.json` and, with
+  `--map-radiant on --material-gdt on`, the material GDT. The geometry, the models and the `.map` stay
+  as they are, and only the textures missing from the folder are written. For a new version of
+  GrayWolf that reads the materials better, without exporting the whole map again.
 - `--bo3-usermap-debug prone|cull|both` adds in-game diagnostics to a usermap (where prone fails,
   which models are culled).
 
@@ -58,6 +63,26 @@ its values, the files it writes or another word for it (`.map`, `d3dbsp`, `entit
   placements, and its models as XMODEL_EXPORT with a GDT. A compiled `.d3dbsp` (or a level's fast
   file) is not written: it is what a game's map compiler builds from that `.map` (for Black Ops III,
   **Black Ops III usermap** compiles, lights and links it in the Mod Tools).
+- **Can I edit the world itself in Radiant?** For Black Ops III, `--map-surfaces patches` (**Radiant
+  surfaces > As brushes and patches**) writes the world as its source held it instead of as models:
+  the brushes with their materials and texture alignment (caulk where nothing is drawn, the clip
+  brushes with their own tool material), and what no brush draws as mesh patches with their vertex
+  colours, decal layer and collision. The curves come back as meshes, and a brush side the game cut
+  into several pieces is one side again. It takes one to two minutes more on a
+  large map. The other games have their drawn triangles joined into mesh patches the same way
+  (2,600,000 drawn triangles at most). A patch may hold cells without area: where two
+  surfaces touch with different UVs, their common edge is written twice in one patch. When the map
+  would pass 85 % of the draw surfaces Black Ops III's compiler takes (393,216: one a patch and one a
+  brush side), such cells also link near patches of one material that do not touch; a warning says so.
+  They draw nothing and collide with nothing. `--map-fit off` writes no such links.
+  The level is closed by a sky box and holds one `umbra_volume` brush, as Treyarch's own sources do:
+  keep both, the compiler needs them on a map of that size.
+- **Will Black Ops III's compiler take my `.map`?** `GrayWolf.exe map-limits <file.map>` answers in a few
+  seconds without compiling: one line for each limit of cod2map (planes, brushes, patches, collision,
+  sky, models, decals) with the map's count, and exit code 1 when it would refuse the map.
+  With the Mod Tools installed (or named by `--mod-tools-root`), `models_missing` also names the models
+  the map places that the tools do not have: the map compiles, but the linker reports each one and the
+  level goes without it. `--target bo3-modtools` exports those models with the map.
 - **Where are the map's entities?** In `<map>.map_ents` beside the `.glb`, written by every map
   export whose game keeps an entity string: that string as the game stores it. The
   Radiant `.map` holds them too, as its entities. Black Ops 6 and 7 also have a **Map entities**
@@ -855,6 +880,25 @@ destination:
   brightness. A light the map's own entities already
   hold (Black Ops' scripted lights) is not written twice; the sun is left out. The report counts
   `map_radiant_lights`.
+- **A Black Ops III map's `.map`** gets back what its compiler moved out of the entities, in the keys of
+  Treyarch's own sources (compared with the Mod Tools' `zm_giant.map`):
+  - `light`: every key of the game's record (cone, falloff, shadow, culling, cookie, volumetric, lighting
+    states, the spot's roll) and its exploders. The game keeps an exploder's name as a hash only: one not
+    known is written `exploder_<hash>`.
+  - `reflection_probe`: each probe with its settings, reflection planes and blend volume; a further
+    volume of the same probe is an entity that targets it.
+  - `misc_volume_decal`: each projected decal with its material, size, feather, painted mask and sort
+    layer, in place of the geometry other formats lay it out as. A decal the editor had reordered gets the
+    layer of the same number.
+  - The volumes (sun, fog, lit fog, exposure, outdoor, weather grime, fps tool, vista, export) with their
+    brush in their tool material, and the `fog` and `ssi` GDT entries they name.
+  - The placed models' posed bones (`br.`, `bt.`) and `siege_anim`; the dynamic ones as `dyn_model`, or in
+    the Mod Tools tree as the tools' `misc_prop` where they have one.
+  - The keys the compiler adds (`guid`, `invalid_s_m_i_d`, `planeN`...) are left out, and so are the
+    volumes it keeps no shape of (`umbra_volume`).
+
+  Not in the game, so not restored: prefabs, `PROBE_ONLY` lights, `virtual` probes, `no_collmap`, an omni
+  light's angles.
 
 What each game keeps:
 

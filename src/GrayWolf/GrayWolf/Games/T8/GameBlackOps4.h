@@ -26,6 +26,7 @@ public:
     static std::unique_ptr<XAnim_t> ReadXAnim(const CoDAnim_t* Animation);
     static std::unique_ptr<XModel_t> ReadXModel(const CoDModel_t* Model);
     static constexpr int64_t GameFlags = 0x1c;   // the material's, GameReaders::NoDrawGameFlags
+    static constexpr int64_t DrawRegion = 0x134; // (Treyarch::DecalRegion)
     static const XMaterial_t ReadXMaterial(uint64_t MaterialPointer);
     // A disk export's: a material header without images (another zone defines the material) ->
     // that zone's material; false when unknown. Unset outside a disk export.

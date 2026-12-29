@@ -94,6 +94,11 @@ namespace Techsets
         // record {pointer, u32 size, u32 flags (bit 31: the bytes follow in the zone)} or, when not
         // in the zone, {pointer, u64 package key}
         int64_t ShaderName = -1, ShaderDxbcSize = 0, ShaderCode = 0;
+        // the bytecode record is {pointer, u32 size} in the zone whatever its flags (Vanguard's: no
+        // package key, no bit 31)
+        bool ShaderInZone = false;
+        // whether the materials' blocks are read (Vanguard's slot tables are not these: none)
+        bool Materials = true;
         // material: its techset; image slots {u8 semantic, u8 image} (u8 count), images (pointers, u8
         // count); constant slots {u8 semantic, u8 row} (u8 count), 16-byte rows (u8 count); its block's
         // size (u32); a kind field (the u64 there, masked) whose value NoTechset says the techset field

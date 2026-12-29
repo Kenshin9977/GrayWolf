@@ -6,6 +6,7 @@
 #include "FileSystems.h"
 #include "MappedFile.h"
 #include "SettingsManager.h"
+#include "Strings.h"
 #include "WebClient.h"
 
 #include <chrono>
@@ -26,10 +27,15 @@
 #include <string_view>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 
 namespace
 {
-    std::filesystem::path KeptDir(const std::string& Base)
+    constexpr const char* DirSetting = "cdn_dir";
+    // the folders cdn_dir named before, still read ('|' between them: no path holds one)
+    constexpr const char* EarlierSetting = "cdn_dir_earlier";
+
+    std::filesystem::path DefaultFolder()
     {
         wchar_t* Local = nullptr;
         size_t Length = 0;
@@ -37,7 +43,145 @@ namespace
         if (_wdupenv_s(&Local, &Length, L"LOCALAPPDATA") == 0 && Local != nullptr) Root = Local;
         std::free(Local);
         if (Root.empty()) Root = std::filesystem::temp_directory_path();
-        return Root / "GrayWolf" / "cdn" / std::filesystem::path(Base).filename();
+        return Root / "GrayWolf" / "cdn";
+    }
+
+    // A folder as a setting names it (UTF-8): a relative one from the exe's folder, no separator at
+    // its end; empty: the default
+    std::filesystem::path FolderOf(const std::string& Setting)
+    {
+        if (Setting.empty()) return DefaultFolder();
+        std::filesystem::path P;
+        try { P = Strings::ToUnicodeString(Setting); }
+        catch (const std::range_error&) { P = Setting; }
+        if (P.has_root_name() && !P.has_root_directory()) P = P.root_name() / L"/" / P.relative_path();   // "E:"
+        if (P.is_relative()) P = std::filesystem::path(FileSystems::GetApplicationPath()) / P;
+        P = P.lexically_normal();
+        return P.has_filename() || !P.has_relative_path() ? P : P.parent_path();
+    }
+
+    std::filesystem::path Folder() { return FolderOf(SettingsManager::GetSetting(DirSetting, "")); }
+
+    std::string Utf8(const std::filesystem::path& P) { return Strings::ToNormalString(P.wstring()); }
+
+    bool Same(const std::filesystem::path& A, const std::filesystem::path& B)
+    {
+        return _wcsicmp(A.c_str(), B.c_str()) == 0;
+    }
+
+    void AddFolder(std::vector<std::filesystem::path>& To, const std::filesystem::path& P)
+    {
+        if (std::none_of(To.begin(), To.end(), [&](const auto& Q) { return Same(P, Q); })) To.push_back(P);
+    }
+
+    // the folders cdn_dir named before
+    std::vector<std::filesystem::path> EarlierFolders()
+    {
+        std::vector<std::filesystem::path> All;
+        const std::string Text = SettingsManager::GetSetting(EarlierSetting, "");
+        for (size_t From = 0; From < Text.size();)
+        {
+            const size_t To = std::min(Text.find('|', From), Text.size());
+            if (To > From) AddFolder(All, FolderOf(Text.substr(From, To - From)));
+            From = To + 1;
+        }
+        return All;
+    }
+
+    std::string Joined(const std::vector<std::filesystem::path>& Folders)
+    {
+        std::string Text;
+        for (const auto& P : Folders) Text += (Text.empty() ? "" : "|") + Utf8(P);
+        return Text;
+    }
+
+    // cdn_dir_earlier once Now is chosen: what was downloaded so far stays where it is, and is read there
+    std::string EarlierOnceChosen(const std::filesystem::path& Now)
+    {
+        std::vector<std::filesystem::path> Earlier = EarlierFolders();
+        AddFolder(Earlier, Folder());
+        std::erase_if(Earlier, [&](const auto& P) { return Same(P, Now) || Same(P, DefaultFolder()); });
+        return Joined(Earlier);
+    }
+
+    // Where an object may lie: the folder downloads go to first, then those they went to before
+    // (only read), the default last
+    std::vector<std::filesystem::path> KeptFiles(const std::string& Base, uint64_t Key)
+    {
+        std::vector<std::filesystem::path> All{ Folder() };
+        for (const auto& P : EarlierFolders()) AddFolder(All, P);
+        AddFolder(All, DefaultFolder());
+        for (auto& P : All) P = P / std::filesystem::path(Base).filename() / (ExportNaming::Hex16(Key) + ".bin");
+        return All;
+    }
+
+    // Why nothing can be written into Dir (not made yet: into the folder it would be made in), as
+    // its drive and rights say, nothing written; empty: it can
+    std::string Obstacle(const std::filesystem::path& Dir)
+    {
+        const auto Why = [](DWORD Error) -> std::string {
+            switch (Error)
+            {
+            case ERROR_ACCESS_DENIED: return "access is denied";
+            case ERROR_WRITE_PROTECT: return "it is write-protected";
+            case ERROR_NOT_READY: return "the drive is not ready";
+            default: return std::format("Windows error {}", Error);
+            }
+        };
+        for (std::filesystem::path At = Dir;; At = At.parent_path())
+        {
+            const DWORD Attributes = GetFileAttributesW(At.c_str());
+            if (Attributes == INVALID_FILE_ATTRIBUTES)
+            {
+                const DWORD Error = GetLastError();
+                if (Error != ERROR_FILE_NOT_FOUND && Error != ERROR_PATH_NOT_FOUND) return Why(Error);
+                if (!At.has_relative_path() || At == At.parent_path()) return "there is no " + Utf8(At);
+                continue;
+            }
+            if ((Attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return Utf8(At) + " is a file";
+            const HANDLE H = CreateFileW(At.c_str(), FILE_ADD_SUBDIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            if (H == INVALID_HANDLE_VALUE) return Why(GetLastError());
+            CloseHandle(H);
+            return std::string();
+        }
+    }
+
+    // The folder's state as last looked at: again after 2 s, or 30 s after a write that failed
+    struct FolderState
+    {
+        std::filesystem::path Dir;
+        std::string Problem;
+        std::chrono::steady_clock::time_point Until;
+    };
+    std::mutex FolderLock;
+    FolderState Looked;
+    // the last one a download was not made for (Dir, Problem), and the one the GUI has yet to say
+    FolderState Hindered;
+    std::string Unsaid;
+
+    std::string ProblemText(const std::filesystem::path& Dir, const std::string& Why)
+    {
+        return std::format("the downloads folder {} cannot be written ({}): choose another one (Load Game's \"Downloads folder\", the setting "
+                           "cdn_dir, or --cdn-dir)", Utf8(Dir), Why);
+    }
+
+    // a download was not made or not kept for it (FolderLock held)
+    void Hinder(const std::filesystem::path& Dir, const std::string& Problem)
+    {
+        if (!Same(Hindered.Dir, Dir)) Unsaid = Problem;
+        Hindered.Dir = Dir;
+        Hindered.Problem = Problem;
+    }
+
+    // whether downloads can be kept; when not, noted for the report and the GUI
+    bool FolderWritable()
+    {
+        const std::string Problem = CdnObjects::DirProblem();
+        if (Problem.empty()) return true;
+        std::lock_guard<std::mutex> Lock(FolderLock);
+        Hinder(Folder(), Problem);
+        return false;
     }
 
     std::string HostOf(const std::string& Url)
@@ -136,6 +280,11 @@ std::string CdnObjects::BaseOf(const std::filesystem::path& Folder)
             // (the Xbox app's exes cannot be read: the title its name gives)
             Title = File.substr(0, File.size() - std::strlen("-cod.exe"));
         }
+    // an exe named after its title alone (Vanguard.exe: "pc/s4_1"): any exe beside the packages
+    Ec.clear();
+    for (std::filesystem::directory_iterator It(Folder, Ec), End; !Ec && It != End; It.increment(Ec))
+        if (ExportNaming::Lower(It->path().extension().string()) == ".exe")
+            if (std::string Url = BaseInExe(It->path()); !Url.empty()) return Url;
     // Modern Warfare II (cod22, its campaign sp22), MWIII and Black Ops 6's campaign: iw9_2
     const bool Two = Title == "cod22" || Title == "sp22" || Title == "cod23" || Title == "sp24";
     return std::string("http://cod-assets.cdn.callofduty.com/pc/") + (Two ? "iw9_2" : "iw9_3");
@@ -322,13 +471,19 @@ bool CdnObjects::Allowed()
     std::unique_lock<std::mutex> Lock(ConsentLock);
     bool Ask = false;
     const bool OnGui = HasAsker && std::this_thread::get_id() == GuiThread;
-    if (Decide(M, HasAsker, OnGui, Session, Ask)) return true;
-    if (!Ask) return false;
-    Pending = true;
-    // the GUI's own thread cannot wait for its own dialog: the low mips this time
-    if (OnGui) return false;
-    Answered.wait(Lock, [] { return Session != Decision::Undecided || !Pending; });
-    return Session == Decision::Yes;
+    bool Yes = Decide(M, HasAsker, OnGui, Session, Ask);
+    if (!Yes)
+    {
+        if (!Ask) return false;
+        Pending = true;
+        // the GUI's own thread cannot wait for its own dialog: the low mips this time
+        if (OnGui) return false;
+        Answered.wait(Lock, [] { return Session != Decision::Undecided || !Pending; });
+        Yes = Session == Decision::Yes;
+    }
+    Lock.unlock();
+    // nowhere to keep it: not downloaded, never put in another folder unasked
+    return Yes && FolderWritable();
 }
 
 void CdnObjects::NoteSkipped(uint64_t Key)
@@ -395,23 +550,88 @@ void CdnObjects::Remember(bool Download)
     SettingsManager::SetChosenSetting("cdn_images", Download ? "on" : "off");
 }
 
-bool CdnObjects::IsKept(const std::string& Base, uint64_t Key)
+std::string CdnObjects::Dir()
+{
+    return Utf8(Folder());
+}
+
+bool CdnObjects::DefaultDir()
+{
+    return Same(Folder(), DefaultFolder());
+}
+
+void CdnObjects::ChooseDir(const std::string& Utf8Dir)
+{
+    const std::filesystem::path Now = FolderOf(Utf8Dir);
+    SettingsManager::SetChosenSetting(EarlierSetting, EarlierOnceChosen(Now));
+    SettingsManager::SetChosenSetting(DirSetting, Utf8Dir.empty() ? std::string() : Utf8(Now));
+}
+
+void CdnObjects::UseDirThisRun(const std::filesystem::path& Dir)
 {
     std::error_code Ec;
-    return std::filesystem::is_regular_file(KeptDir(Base) / (ExportNaming::Hex16(Key) + ".bin"), Ec);
+    const std::filesystem::path Whole = std::filesystem::absolute(Dir, Ec);
+    // the saved folder's files are read too
+    std::vector<std::filesystem::path> Earlier = EarlierFolders();
+    AddFolder(Earlier, Folder());
+    SettingsManager::SetRunSetting(EarlierSetting, Joined(Earlier));
+    SettingsManager::SetRunSetting(DirSetting, Utf8(Ec ? Dir : Whole));
+}
+
+std::string CdnObjects::DirProblem()
+{
+    const std::filesystem::path Dir = Folder();
+    const auto Now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> Lock(FolderLock);
+        if (Same(Looked.Dir, Dir) && Now < Looked.Until) return Looked.Problem;
+    }
+    // (not under the lock: a sleeping drive takes seconds to answer)
+    const std::string Why = Obstacle(Dir);
+    std::lock_guard<std::mutex> Lock(FolderLock);
+    Looked = { Dir, Why.empty() ? std::string() : ProblemText(Dir, Why), Now + std::chrono::seconds(2) };
+    return Looked.Problem;
+}
+
+std::string CdnObjects::DirHindered()
+{
+    const std::filesystem::path Dir = Folder();
+    std::lock_guard<std::mutex> Lock(FolderLock);
+    return Same(Hindered.Dir, Dir) ? Hindered.Problem : std::string();
+}
+
+std::string CdnObjects::TakeDirNotice()
+{
+    std::lock_guard<std::mutex> Lock(FolderLock);
+    return std::exchange(Unsaid, std::string());
+}
+
+std::string CdnObjects::HowToDownload()
+{
+    if (Offline()) return "GRAYWOLF_OFFLINE_IMAGES=1 turns the CDN off";
+    return DirHindered().empty() ? "--cdn-images (or the setting cdn_images=on) downloads them" : "the downloads folder " + Dir() + " cannot be written";
+}
+
+bool CdnObjects::IsKept(const std::string& Base, uint64_t Key)
+{
+    const auto Files = KeptFiles(Base, Key);
+    return std::any_of(Files.begin(), Files.end(), [](const auto& P) {
+        std::error_code Ec;
+        return std::filesystem::is_regular_file(P, Ec);
+    });
 }
 
 std::optional<std::vector<uint8_t>> CdnObjects::Fetch(const std::string& Base, const std::string& Path, uint64_t Key,
                                                       const std::function<bool(const std::vector<uint8_t>&)>& Whole)
 {
     if (Offline()) return std::nullopt;
-    const std::filesystem::path Kept = KeptDir(Base) / (ExportNaming::Hex16(Key) + ".bin");
     // fetched once: read from the disk, whatever the setting says now
-    if (std::ifstream In(Kept, std::ios::binary); In)
-    {
-        std::vector<uint8_t> Stored((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
-        if (Whole(Stored)) return Stored;
-    }
+    for (const auto& Kept : KeptFiles(Base, Key))
+        if (std::ifstream In(Kept, std::ios::binary); In)
+        {
+            std::vector<uint8_t> Stored((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+            if (Whole(Stored)) return Stored;
+        }
     const std::string Host = HostOf(Base), Url = Base + Path;
     {
         std::lock_guard<std::mutex> Lock(ConsentLock);
@@ -467,9 +687,24 @@ std::optional<std::vector<uint8_t>> CdnObjects::Fetch(const std::string& Base, c
     }
     H->Free.notify_all();
     if (!Good) return std::nullopt;
-    std::error_code Ec;
-    std::filesystem::create_directories(Kept.parent_path(), Ec);
-    FileSystems::WriteReplacing(Kept.string(), [&](std::ostream& Out) { Out.write((const char*)Body->data(), (std::streamsize)Body->size()); });
+    // (the folder as it is now: the user may have changed it meanwhile)
+    const std::filesystem::path Dir = Folder();
+    if (!FileSystems::WriteReplacing(Dir / std::filesystem::path(Base).filename() / (ExportNaming::Hex16(Key) + ".bin"),
+                                     [&](std::ostream& Out) { Out.write((const char*)Body->data(), (std::streamsize)Body->size()); }))
+    {
+        std::error_code Ec;
+        const auto Space = std::filesystem::space(Dir, Ec);
+        const std::string Problem = ProblemText(Dir, !Ec && Space.available < Body->size() + (1 << 20) ? "its drive is full" : "a file was not written there");
+        std::lock_guard<std::mutex> Lock(FolderLock);
+        Looked = { Dir, Problem, std::chrono::steady_clock::now() + std::chrono::seconds(30) };
+        Hinder(Dir, Problem);
+    }
+    else
+    {
+        // (a drive plugged back in: what hindered is over)
+        std::lock_guard<std::mutex> Lock(FolderLock);
+        Hindered = {};
+    }
     return Body;
 }
 
@@ -513,5 +748,26 @@ std::string CdnObjects::SelfTest()
         Session = Decision::Undecided, HasAsker = false, Pending = false;
     }
     SettingsManager::SetRunSetting("cdn_images", Saved);
+
+    // the downloads folder: one key looked for in the chosen folder, then the earlier ones and the default
+    SettingsManager::SetRunSetting(DirSetting, "");
+    SettingsManager::SetRunSetting(EarlierSetting, "");
+    if (!DefaultDir() || KeptFiles("http://h/pc/b", 1).size() != 1) Failures += "FAIL cdn folder: the default\n";
+    SettingsManager::SetRunSetting(DirSetting, "Q:/one/");
+    UseDirThisRun("Q:/two");
+    const auto Files = KeptFiles("http://h/pc/b", 0x1f);
+    if (Files.size() != 3 || Files[0] != L"Q:\\two\\b\\000000000000001f.bin" || Files[1] != L"Q:\\one\\b\\000000000000001f.bin"
+        || !Same(Files[2].parent_path().parent_path(), DefaultFolder()))
+        Failures += "FAIL cdn folder: where a kept object is looked for\n";
+    if (Dir() != "Q:\\two" || DefaultDir()) Failures += "FAIL cdn folder: the one of this run\n";
+    if (EarlierOnceChosen(FolderOf("Q:/three")) != "Q:\\one|Q:\\two" || EarlierOnceChosen(FolderOf("q:/ONE/")) != "Q:\\two"
+        || EarlierOnceChosen(FolderOf("")) != "Q:\\one|Q:\\two")
+        Failures += "FAIL cdn folder: the earlier ones once another is chosen\n";
+    // a folder under a file cannot be made
+    std::vector<wchar_t> Exe(32768);
+    GetModuleFileNameW(nullptr, Exe.data(), (DWORD)Exe.size());
+    if (Obstacle(std::filesystem::path(Exe.data()) / "x").empty()) Failures += "FAIL cdn folder: one under a file taken as writable\n";
+    SettingsManager::ClearRunSetting(DirSetting);
+    SettingsManager::ClearRunSetting(EarlierSetting);
     return Failures;
 }

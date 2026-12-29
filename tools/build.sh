@@ -38,6 +38,14 @@ if [ ! -f "$MSBUILD" ]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# a worktree: the profiles of the Wolff checkout beside the main one, as the main one's build takes them (the
+# installed package has no string cipher tables: Modern Warfare 2019's and Cold War's texts come out empty)
+if [ -z "${WOLFF:-}${WOLFF_SOURCE_DIR:-}" ] && COMMON="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+  if [ -d "$COMMON/../../wolff/profiles" ]; then
+    WOLFF="$(cd "$COMMON/../../wolff" && pwd -W)"
+    export WOLFF
+  fi
+fi
 cd "$SCRIPT_DIR/../src/GrayWolf"
 
 EXTRA=()

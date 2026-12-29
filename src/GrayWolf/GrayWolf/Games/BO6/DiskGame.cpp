@@ -186,6 +186,7 @@ namespace
                     const auto Index = Game != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Game, Options, Install) : nullptr;
                     IwCamoItems::Describe(Camos, CamoItems(), 0x7FFFFFFFFFFFFFFFull, ExporterOf(Kind::ScriptBundles), Index.get(), Out);
                 };
+                L.ItemAt = [this](int64_t Camo) { return IwCamoItems::PlaceOf(CamoItems(), At<uint64_t>(Image(), Camo) & 0x7FFFFFFFFFFFFFFFull); };
                 ExportsCamos(std::move(L));
             }
             // movie (0x68): a film's keys (pointer 0x10, u32 count 0x18, a piece's size u32 0x1c), the file's

@@ -5,18 +5,24 @@
 
 #include "ExportNaming.h"
 #include "GdtWriter.h"
+#include "MapCompile/CollisionShapes.h"
+#include "MapCompile/MapFit.h"
+#include "MapCompile/MapRadiantDecals.h"
 #include "MapLive.h"
 #include "MapMaterials.h"
 #include "MapRadiantBound.h"
 #include "MapRadiantGeometry.h"
-#include "MapRadiantPlanes.h"
+#include "MapRadiantRebuild.h"
 #include "MapRadiantTextures.h"
 #include "MaterialGdt.h"
 #include "ModToolsTree.h"
 #include "MapSceneWriter.h"
+#include "ParallelFor.h"
 #include "WraithModel.h"
 #include "XMBExport.h"
 #include "XMEExport.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -48,6 +54,9 @@ namespace
     // the most drawn triangles written a patch each (map_surfaces patches): Radiant holds a patch as an
     // object of its own, some 5 KB (5.8 million of them did not fit in 32 GB); stock zm_giant has 10 556
     constexpr size_t MostPatches = 250000;
+    // the drawn triangles taken as patches, joined about 18 to one at the least (zm_zod: 1,426,441 to 57,600
+    // patches): under cod2map's MAX_MAP_TRIANGLES (3,072,000)
+    constexpr size_t MostPatchTriangles = 2600000;
     constexpr double Huge = 262144.0;    // the half size of a side's starting polygon
 
     struct Plane
@@ -215,9 +224,15 @@ namespace
     class ToolNames
     {
     public:
-        explicit ToolNames(const Collision&) {}
+        // Re (when given): the compiled world put back, whose contents and tools are the target's own
+        explicit ToolNames(const Collision&, const WorldRebuild* Re = nullptr) : Own(Re) {}
         std::string Of(const Brush& B, const BrushSide& S) const
         {
+            if (Own)
+            {
+                if (std::string T = Own->Tool(B, S); !T.empty()) return T;
+                if (WorldRebuild::Drawn(B.Contents)) return "caulk";
+            }
             const std::string M = ExportNaming::Lower(S.Material);
             if (RadiantTool(M))
                 if (std::string T = Bo3ToolName(M); !T.empty()) return T;
@@ -256,6 +271,11 @@ namespace
             if (C == 0) return "nodraw_notsolid";
             return "clip";
         }
+        // the brush's contents line ("" none)
+        std::string Contents(const Brush& B) const { return Own && WorldRebuild::Drawn(B.Contents) ? WorldRebuild::ContentsLine(B.Contents) : std::string(); }
+
+    private:
+        const WorldRebuild* Own;
     };
 
     // A drawn material's name in the .map: as the model files name it (its GDT asset name with a
@@ -293,32 +313,6 @@ namespace
         const DrawnWorld::HiddenTest* Hidden = nullptr;   // inside another brush (the world's)
         bool Grid = false;   // the brush's points on a sixteenth of a unit (a map fitted to BO3's tools)
     };
-
-    // Fn(I, State&) for I below Count on the machine's threads, Batch at a time, each thread its own
-    // State. Tick (when given) is told how many are done by the calling thread after each of its
-    // batches; false from it stops the work (the batches running end): ParallelFor returns false.
-    template <class State, class F>
-    bool ParallelFor(size_t Count, size_t Batch, const F& Fn, const std::function<bool(size_t Done)>& Tick = {})
-    {
-        const size_t Threads = (std::max)(1u, (std::min)(std::thread::hardware_concurrency(), 16u));
-        std::atomic<size_t> Next{ 0 }, Done{ 0 };
-        std::atomic<bool> Stop{ false };
-        const auto Work = [&](bool Calling) {
-            State S{};
-            for (size_t I; !Stop.load(std::memory_order_relaxed) && (I = Next.fetch_add(Batch)) < Count;)
-            {
-                const size_t End = (std::min)(I + Batch, Count);
-                for (size_t J = I; J < End; J++) Fn(J, S);
-                const size_t Now = Done.fetch_add(End - I) + (End - I);
-                if (Calling && Tick && !Tick(Now)) Stop = true;
-            }
-        };
-        std::vector<std::thread> Pool;
-        for (size_t T = 1; T < (std::min)(Threads, (Count + Batch - 1) / Batch); T++) Pool.emplace_back(Work, false);
-        Work(true);
-        for (auto& T : Pool) T.join();
-        return !Stop;
-    }
 
     // The world's solid brushes, to tell a point inside one (what hides a side's face): each
     // brush's planes, its bounds in a grid of Cell units
@@ -363,13 +357,13 @@ namespace
                 for (int64_t X = CellOf(Lo[0]); X <= CellOf(Hi[0]); X++)
                     for (int64_t Y = CellOf(Lo[1]); Y <= CellOf(Hi[1]); Y++)
                         for (int64_t Z = CellOf(Lo[2]); Z <= CellOf(Hi[2]); Z++)
-                            if (!Outside(X, Y, Z)) Grid[Key(X, Y, Z)].push_back(Number);
+                            if (!Outside(X, Y, Z)) Grid[CellKey(X, Y, Z)].push_back(Number);
                 Planes.push_back(std::move(P));
             }
         }
         bool Inside(const V3& P) const
         {
-            const auto It = Grid.find(Key(CellOf(P[0]), CellOf(P[1]), CellOf(P[2])));
+            const auto It = Grid.find(CellKey(CellOf(P[0]), CellOf(P[1]), CellOf(P[2])));
             if (It == Grid.end()) return false;
             for (const uint32_t B : It->second)
             {
@@ -383,27 +377,19 @@ namespace
     private:
         static constexpr double Cell = 512.0;
         static int64_t CellOf(double V) { return (int64_t)std::floor(V / Cell); }
-        static uint64_t Key(int64_t X, int64_t Y, int64_t Z)
-        {
-            constexpr int64_t Bias = 1 << 20;
-            return ((uint64_t)(X + Bias) << 42) | ((uint64_t)(Y + Bias) << 21) | (uint64_t)(Z + Bias);
-        }
         std::vector<std::vector<Plane>> Planes;
         std::unordered_map<uint64_t, std::vector<uint32_t>> Grid;
     };
 
-    // A brush worked out (PrepareBrush, threads may run it at once) before it is written in turn
-    // (CommitBrush): its faces, their three points, materials and projections, its texture counts
-    struct PreparedBrush
+    // the normal Radiant reads back from a side's three points as written
+    V3 ReadBack(const std::array<V3, 3>& Points)
     {
-        bool Written = false;
-        std::vector<BrushFace> Faces;
-        std::vector<std::array<V3, 3>> Points;
-        std::vector<std::string> Names;
-        std::vector<SideTexture> Textures;
-        std::vector<char> Textured;
-        RadiantTextureStats Counts;
-    };
+        std::array<V3, 3> Read;
+        for (int J = 0; J < 3; J++)
+            for (int C = 0; C < 3; C++) Read[J][C] = std::strtod(Num(Points[J][C]).c_str(), nullptr);
+        const V3 Back = Cross(Sub(Read[0], Read[1]), Sub(Read[2], Read[1]));
+        return Mul(Back, 1.0 / (std::max)(Length(Back), 1e-12));
+    }
 
     // Flat: a brush kept out of Black Ops III's BSP (MAX_MAP_NODES): no side textured, caulk clip_full
     // (a clip side splits no node), its drawn triangles left to the world's models
@@ -411,15 +397,8 @@ namespace
                                const Texturing& Tex, DrawnWorld::Scratch* Scratch = nullptr, bool Flat = false)
     {
         PreparedBrush R;
-        Brush Moved = B;
-        if (Origin)
-            for (auto& S : Moved.Sides)
-            {
-                // a plane N . p = D moved by p' = Axis^T p + O: N' = Axis^T N, D' = D + N' . O
-                const float N[3] = { S.Normal[0], S.Normal[1], S.Normal[2] };
-                for (int K = 0; K < 3; K++) S.Normal[K] = N[0] * Axis[K] + N[1] * Axis[3 + K] + N[2] * Axis[6 + K];
-                S.Dist += S.Normal[0] * Origin[0] + S.Normal[1] * Origin[1] + S.Normal[2] * Origin[2];
-            }
+        if (Only.empty()) R.Contents = Tools.Contents(B);
+        const Brush Moved = Origin ? MovedBrush(B, Origin, Axis) : B;
         // the faces and their three points; when the brush they write is not sound, the points
         // checked against the whole brush, then also the faces with slivers up to 0.1 thick left out
         std::vector<BrushFace>& Faces = R.Faces;
@@ -478,12 +457,7 @@ namespace
                 const BrushSide& S = Moved.Sides[Faces[K].Side];
                 const double L = std::sqrt((double)S.Normal[0] * S.Normal[0] + (double)S.Normal[1] * S.Normal[1] + (double)S.Normal[2] * S.Normal[2]);
                 const V3 N = { S.Normal[0] / L, S.Normal[1] / L, S.Normal[2] / L };
-                // the normal Radiant reads back from the three points as written
-                std::array<V3, 3> Read;
-                for (int J = 0; J < 3; J++)
-                    for (int C = 0; C < 3; C++) Read[J][C] = std::strtod(Num(Points[K][J][C]).c_str(), nullptr);
-                V3 Back = Cross(Sub(Read[0], Read[1]), Sub(Read[2], Read[1]));
-                Back = Mul(Back, 1.0 / (std::max)(Length(Back), 1e-12));
+                const V3 Back = ReadBack(Points[K]);
                 if (Tex.Drawn->Texture(Faces[K].Points, N, S.Dist / L, Back, Tex.Owner, Tex.Hidden, Textures[K], TS, Scratch)) Textured[K] = 1, Any = true;
             }
             if (Any)
@@ -494,15 +468,6 @@ namespace
             }
         }
         return R;
-    }
-
-    // the draw surfaces cod2map makes of what is written so far: one a brush side and one a patch
-    // (MAX_MAP_DRAW_SURFS; measured on MW4's mp_rex_rm_shipment: 275098 patches with 16000 floor
-    // boxes past it, 13500 not, a box's sides all counting whatever their tool)
-    size_t DrawSurfaces(const RadiantStats& Stats)
-    {
-        return Stats.Patches + Stats.OverlayPatches[0] + Stats.OverlayPatches[1] + Stats.OverlayPatches[2] + Stats.TerrainPatches +
-               Stats.CollisionPatches + Stats.Faces;
     }
 
     // A prepared brush written as brush Number, counted in Stats; false when it is not written
@@ -527,6 +492,7 @@ namespace
         }
         if (Tex.Drawn && Tex.Stats) Add(*Tex.Stats, R.Counts);
         Out += "// brush " + std::to_string(Number) + "\n{\n";
+        if (!R.Contents.empty()) Out += "  contents " + R.Contents + ";\n";
         for (size_t K = 0; K < Faces.size(); K++)
         {
             const auto& Pts = Points[K];
@@ -606,7 +572,8 @@ namespace
         return std::isfinite(L) && L > 1e-6 && N[2] / L >= 0.7;
     }
 
-    // The drawn triangles of Owner's meshes (DrawnWorld::Owner) no brush side draws, each a patch:
+    // The drawn triangles of Owner's meshes (DrawnWorld::Owner) no brush side draws, each a patch
+    // (map_surfaces models: a brush model's, a target's floors; patches: joined, WritePatches):
     // a 2x2 mesh whose fourth vertex repeats the second, one triangle whichever way Radiant splits
     // the cell, facing as the game's (a compiled mesh's triangles face along (row 1 - row 0) x
     // (column 1 - column 0), against the drawn triangle's own (1 - 0) x (2 - 0)); nonColliding (the clip map's brushes collide); each vertex its
@@ -680,8 +647,10 @@ namespace
         V3 Ls, Lt;
         RadiantBaseAxes(Mul(N, 1.0 / Length(N)), Ls, Lt);
         bool Coloured = false;
+        const V3 Off = Mul(N, Over ? DecalLift(Over->Layer - 2) / Length(N) : 0.0);
         const auto Text = [&](int J) {
-            std::string T = "\tv " + Num(P[J][0]) + " " + Num(P[J][1]) + " " + Num(P[J][2]);
+            const V3 Q = Add(P[J], Off);
+            std::string T = "\tv " + Num(Q[0]) + " " + Num(Q[1]) + " " + Num(Q[2]);
             uint8_t Own[4] = { 255, 255, 255, Over ? LayerWeight(*V[J], Over->Layer) : (uint8_t)255 };
             const uint8_t* C = Over ? Own : Tint(*V[J], Weights);
             if (C[0] != 255 || C[1] != 255 || C[2] != 255 || C[3] != 255)
@@ -705,6 +674,66 @@ namespace
         if (Over) return;
         Stats.Patches++;
         if (Coloured) Stats.PatchesColoured++;
+    }
+
+    // A patch as patch Number, of Look (its material Name); whether it has vertex colours
+    bool GridText(std::string& Out, const PatchGrid& G, const PatchLook& Look, const std::string& Name, size_t Number)
+    {
+        V3 N = { 0, 0, 0 };
+        const auto At = [&G](size_t X, size_t Y) -> const PatchCorner& { return G.Ctrl[X * G.Height + Y]; };
+        for (size_t X = 0; X + 1 < G.Width; X++)
+            for (size_t Y = 0; Y + 1 < G.Height; Y++) N = Add(N, Cross(Sub(At(X + 1, Y).P, At(X, Y).P), Sub(At(X, Y + 1).P, At(X, Y).P)));
+        V3 Ls, Lt;
+        RadiantBaseAxes(Mul(N, 1.0 / (std::max)(Length(N), 1e-9)), Ls, Lt);
+        const std::vector<V3> Lift = Look.DecalLayer.empty() ? std::vector<V3>() : Lifted(G, N, DecalLift(0));
+        bool Coloured = false;
+        Out += "// brush " + std::to_string(Number) + "\n {\n  mesh\n  {\n";
+        if (!Look.Contents.empty()) Out += "  contents " + Look.Contents + ";\n";
+        Out += "   " + Name + "\n   lightmap_gray\n   " + std::to_string(G.Width) + " " + std::to_string(G.Height) + " 16 8\n";
+        for (size_t X = 0; X < G.Width; X++)
+        {
+            Out += "   (\n";
+            for (size_t Y = 0; Y < G.Height; Y++)
+            {
+                const PatchCorner& C = At(X, Y);
+                const V3& At3 = Lift.empty() ? C.P : Lift[X * G.Height + Y];
+                Out += "\tv " + Num(At3[0]) + " " + Num(At3[1]) + " " + Num(At3[2]);
+                if (C.C[0] != 255 || C.C[1] != 255 || C.C[2] != 255 || C.C[3] != 255)
+                {
+                    Out += " c " + std::to_string(C.C[0]) + " " + std::to_string(C.C[1]) + " " + std::to_string(C.C[2]) + " " + std::to_string(C.C[3]);
+                    Coloured = true;
+                }
+                Out += " t " + Num(C.Uv[0] * 1024.0) + " " + Num(C.Uv[1] * 1024.0) + " " + Num(Dot(C.P, Ls) / 16.0) + " " + Num(Dot(C.P, Lt) / 16.0) +
+                       (G.Turned[X * G.Height + Y] ? " f 1\n" : "\n");
+            }
+            Out += "   )\n";
+        }
+        if (!Look.DecalLayer.empty()) Out += "   decalLayerSort \"" + Look.DecalLayer + "\"\n   decalEditorSort -1\n";
+        Out += "  }\n }\n";
+        return Coloured;
+    }
+    // Grids as patches, on the machine's threads, in their order
+    // The distinct corners of what collides as patches, to a thousandth of a unit: MAX_MAP_COLLISIONVERTS's count
+    using CornerSet = std::set<std::array<int64_t, 3>>;
+    void WriteGrids(std::string& Out, const std::vector<PatchGrid>& Grids, const std::vector<PatchLook>& Looks, RadiantGdt* Gdt, RadiantStats& Stats, size_t& Number, CornerSet& Corners)
+    {
+        std::vector<std::string> Names, Texts(Grids.size());
+        for (const PatchLook& L : Looks) Names.push_back(MaterialName(L.Material, Gdt));
+        std::vector<char> Coloured(Grids.size(), 0);
+        struct None {};
+        ParallelFor<None>(Grids.size(), 64, [&](size_t I, None&) { Coloured[I] = GridText(Texts[I], Grids[I], Looks[Grids[I].Group], Names[Grids[I].Group], Number + I); });
+        for (const std::string& T : Texts) Out += T;
+        // what those that collide add to the compiler's collision (its cells of no area nothing)
+        std::vector<char> Stops;
+        for (const PatchLook& L : Looks) Stops.push_back(L.Contents != "nonColliding");
+        for (const PatchGrid& G : Grids)
+            if (Stops[G.Group])
+            {
+                Stats.PatchCollisionTriangles += G.Triangles;
+                for (const PatchCorner& C : G.Ctrl) Corners.insert(CornerKey(C.P));
+            }
+        Number += Grids.size(), Stats.Patches += Grids.size();
+        Stats.PatchesColoured += (size_t)std::count(Coloured.begin(), Coloured.end(), 1);
     }
 
     // The blend layers drawn over the layered materials (MapRadiantLayers.h), null Layers without
@@ -835,8 +864,27 @@ namespace
     // stands, facing up) when given
     void WritePatches(std::string& Out, const MapScene& Scene, const DrawnWorld& Drawn, uint32_t Owner, RadiantGdt* Gdt, RadiantStats& Stats,
                       size_t& Number, Overlaying& Ov, const CoveredTriangles& Cover, const float* Place = nullptr, bool FloorsOnly = false,
-                      std::vector<std::array<V3, 3>>* Floors = nullptr, const std::unordered_set<uint64_t>* InModels = nullptr)
+                      std::vector<std::array<V3, 3>>* Floors = nullptr, const std::unordered_set<uint64_t>* InModels = nullptr, bool Join = false, const BridgeRoom& Room = {})
     {
+        // Join (map_surfaces patches): the triangles joined into as few patches as they make, Room at most if bridges can (BridgePatches)
+        std::vector<PatchTriangle> Joined;
+        std::vector<PatchLook> Looks;
+        std::vector<int> Layer;   // a look's: the blend layer it is, 0 none
+        std::map<PatchLook, uint32_t> Numbers;
+        const auto Take = [&](PatchTriangle T, const PatchLook& L, int Over) {
+            const auto [It, New] = Numbers.emplace(L, (uint32_t)Looks.size());
+            if (New) Looks.push_back(L), Layer.push_back(Over);
+            T.Group = It->second;
+            for (PatchCorner& C : T.V)
+                if (const V3 P = C.P; Place)
+                    for (int A = 0; A < 3; A++) C.P[A] = P[0] * Place[3 + A] + P[1] * Place[6 + A] + P[2] * Place[9 + A] + Place[A];
+            Joined.push_back(T);
+        };
+        // a triangle's corners as the vertices Of gives of theirs
+        const auto Corners = [](PatchTriangle& T, const std::array<Vertex, 3>& Of) {
+            constexpr int Turn[3] = { 0, 2, 1 };   // DrawnPatch's
+            for (int J = 0; J < 3; J++) T.V[J].Uv[0] = Of[Turn[J]].Uv[0], T.V[J].Uv[1] = Of[Turn[J]].Uv[1];
+        };
         for (size_t Oi = 0; Oi < Scene.Objects.size(); Oi++)
         {
             const Mesh& M = Scene.Objects[Oi];
@@ -854,6 +902,21 @@ namespace
                     const Fate F = FateOf(S, K / 3);
                     if (F == Fate::None) Stats.TrianglesDegenerate++;
                     if (F != Fate::Patch) continue;
+                    if (Join)
+                    {
+                        const WorldSurface* Was = WorldRebuild::Told(Scene, S, K / 3);
+                        PatchLook L{ S.Material, "nonColliding", Was ? Was->DecalLayer : "" };
+                        PatchTriangle T = DrawnPatch(S, K / 3, Scene.LayerWeights(S.Material), 0);
+                        if (const int N = Was ? -1 : TexelLayer(Texels, S, K); N >= 0)
+                        {
+                            Stats.TexelLayerTriangles++;
+                            const TexelLayers::Layer& Of = Texels->Layers[N];
+                            L.Material = Of.Material;
+                            Corners(T, { TexelCorner(S, S.Indices[K], Of), TexelCorner(S, S.Indices[K + 1], Of), TexelCorner(S, S.Indices[K + 2], Of) });
+                        }
+                        Take(T, L, 0);
+                        continue;
+                    }
                     if (FloorsOnly) Stats.FloorPatches++;
                     if (FloorsOnly && Floors)
                     {
@@ -883,9 +946,41 @@ namespace
                 if (Ov.Layers && !Ov.Layers->Of(S.Material).empty())
                     for (size_t K = 0; K + 2 < S.Indices.size(); K += 3)
                         if (FateOf(S, K / 3) == Fate::Patch && !Cover.Covered(Oi, Si, K / 3) && (!FloorsOnly || (Floor(S, K / 3) && !(InModels && InModels->count(TriangleKey(Oi, Si, K / 3))))))
-                            WriteOverlayPatches(Out, S, K, Ov, Gdt, Stats, Number, Place);
+                        {
+                            if (!Join)
+                            {
+                                WriteOverlayPatches(Out, S, K, Ov, Gdt, Stats, Number, Place);
+                                continue;
+                            }
+                            for (const BlendLayer* L : Ov.Layers->Of(S.Material))
+                            {
+                                if (!L) continue;
+                                if (Unweighted(S, K, L->Layer))
+                                {
+                                    Stats.OverlayUnweighted++;
+                                    continue;
+                                }
+                                Overlaid(*L, Gdt);
+                                Ov.Carried.insert({ S.Material, L->Layer });
+                                const std::array<Vertex, 3> Of = { OverlayCorner(S, S.Indices[K], L->Layer), OverlayCorner(S, S.Indices[K + 1], L->Layer),
+                                                                   OverlayCorner(S, S.Indices[K + 2], L->Layer) };
+                                PatchTriangle T = DrawnPatch(S, K / 3, true, 0);
+                                Corners(T, Of);
+                                constexpr int Turn[3] = { 0, 2, 1 };
+                                for (int J = 0; J < 3; J++) std::copy(Of[Turn[J]].Color, Of[Turn[J]].Color + 4, T.V[J].C);
+                                Take(T, { L->Name, "nonColliding", LayerSort(L->Layer) }, L->Layer);
+                            }
+                        }
             }
         }
+        std::vector<PatchGrid> Grids;
+        if (Joined.empty()) return;
+        JoinPatches(Joined, Grids, Stats.Rebuild.Join);
+        if (const BridgeStats B = BridgePatches(Grids, Room); B.Reach) Stats.Rebuild.Bridges = B;
+        CornerSet None;   // (all nonColliding)
+        WriteGrids(Out, Grids, Looks, Gdt, Stats, Number, None);
+        for (const PatchGrid& G : Grids)
+            if (const int L = Layer[G.Group]) Stats.OverlayPatches[L - 2]++, Stats.Patches--;
     }
 
     std::string Quote(const std::string& Key, const std::string& Value)
@@ -903,7 +998,8 @@ namespace
         const double Fx = Axis[0], Fy = Axis[1], Fz = Axis[2], Lx = Axis[3], Ly = Axis[4], Lz = Axis[5], Uz = Axis[8];
         const double Cp = std::sqrt(Fx * Fx + Fy * Fy);
         double Pitch = std::atan2(-Fz, Cp) * Deg, Yaw, Roll;
-        if (Cp > 1e-6)
+        // (nearer to straight up or down the yaw is the noise of two near zeros: up to a degree off on zm_factory)
+        if (Cp > 1e-4)
         {
             Yaw = std::atan2(Fy, Fx) * Deg;
             Roll = std::atan2(Lz, Uz) * Deg;
@@ -1163,9 +1259,116 @@ namespace
     // a model's part P's name: "<name>", "<name>_2"...
     std::string PartName(const std::string& Name, size_t P) { return P == 0 ? Name : Name + "_" + std::to_string(P + 1); }
 
+    // Where a map's Radiant source goes: below the mod tools tree, else beside its .map
+    struct RadiantPlaces
+    {
+        fs::path Root;        // the tree, or <map>_radiant
+        std::string Folder;   // the models' folder below model_export, as the GDT names their files
+        fs::path GdtFile;
+        RadiantPlaces(const std::string& Map, const std::string& MapPath, const std::string& Tree)
+            : Root(Tree.empty() ? fs::path(MapPath).parent_path() / (Map + "_radiant") : fs::path(Tree)),
+              Folder(Tree.empty() ? Map : "graywolf/" + Map), GdtFile(Root / "source_data" / ((Tree.empty() ? "" : "graywolf_") + Map + ".gdt")) {}
+    };
+
+    // An entry of a GDT file: its own lines (LF), its name, its GDF and its fields
+    struct GdtEntry
+    {
+        std::string Text, Name, Gdf;
+        std::map<std::string, std::string> Fields;
+    };
+    std::vector<GdtEntry> ReadEntries(const fs::path& File)
+    {
+        std::vector<GdtEntry> Out;
+        std::ifstream In(File, std::ios::binary);
+        bool Inside = false;
+        for (std::string Line; std::getline(In, Line);)
+        {
+            if (!Line.empty() && Line.back() == '\r') Line.pop_back();
+            std::vector<std::string> Quoted;   // the texts between quotes
+            for (size_t A = Line.find('"'); A != std::string::npos;)
+            {
+                const size_t Z = Line.find('"', A + 1);
+                if (Z == std::string::npos) break;
+                Quoted.push_back(Line.substr(A + 1, Z - A - 1));
+                A = Line.find('"', Z + 1);
+            }
+            if (!Inside)
+            {
+                if (Quoted.size() < 2) continue;   // the file's own braces
+                Out.push_back({ {}, Quoted[0], Quoted[1], {} });
+                Inside = true;
+            }
+            else if (Quoted.size() >= 2)
+                Out.back().Fields[Quoted[0]] = Quoted[1];
+            Out.back().Text += Line + "\n";
+            if (Quoted.empty() && Line.find('}') != std::string::npos) Inside = false;
+        }
+        return Out;
+    }
+
     class RadiantSceneWriter final : public ISceneWriter
     {
     public:
+        // RadiantMaterials (MapSceneWriter.h)
+        static bool Again(const MapScene& Scene, const std::string& MapPath, const std::string& Tree, const std::string& Game,
+                          const Materials::IAdapter& Adapter, SceneWriteResult& Result, std::string& Error)
+        {
+            const std::string Stem = ExportNaming::SafeFileName(fs::path(MapPath).stem().string());
+            const std::unique_ptr<IRadiantTarget> Target =
+                Tree.empty() ? PlainTarget(Stem) : Bo3ModToolsTarget(ExportNaming::SafeFileName(Game), Stem, {}, Tree);
+            const RadiantPlaces At(Target->MapName(), MapPath, Tree);
+            std::ifstream NamesFile(fs::path(At.GdtFile).replace_extension(".names.json"), std::ios::binary);
+            const nlohmann::json Names = nlohmann::json::parse(NamesFile, nullptr, false);
+            const std::vector<GdtEntry> Was = ReadEntries(At.GdtFile);
+            if (Was.empty() || !Names.is_object() || !Names.contains("materials") || !Names["materials"].is_object())
+            {
+                Error = "no material GDT of an earlier export: " + At.GdtFile.string();
+                return false;
+            }
+            RadiantGdt G;
+            G.Root = At.Root, G.Map = At.Folder, G.GdtFile = At.GdtFile, G.InTree = !Tree.empty(), G.Prefix = Target->NamePrefix();
+            const BlendLayers Layers(Scene);
+            std::map<std::string, std::string> LayerOf;   // the layers the decals lie in, by their names' ending (LayerEnding)
+            for (const GdtEntry& E : Was)
+                if (const auto Layer = E.Fields.find("layerSortDecal"); Layer != E.Fields.end()) LayerOf.emplace(LayerEnding(Layer->second), Layer->second);
+            std::set<std::string> KeptNames;   // what the entries kept name: their images among it
+            size_t Kept = 0;
+            for (const GdtEntry& E : Was)
+            {
+                if (E.Gdf == "image.gdf") continue;
+                if (E.Gdf != "material.gdf")
+                {
+                    G.ModelEntries.push_back(E.Text);
+                    continue;
+                }
+                const std::string Name = Names["materials"].value(E.Name, std::string());
+                const auto Layer = LayerOf.find(Name.substr(std::min(Name.rfind('_'), Name.size())));
+                const std::string Base = Layer == LayerOf.end() ? std::string() : Name.substr(0, Name.rfind('_'));
+                const auto Volume = Scene.Materials.find(Name + "_vd");
+                if (Name.empty() || !Scene.Materials.count(Name))
+                {
+                    if (const BlendLayer* L = Layers.Find(Name)) G.Overlays.emplace(Name, *L);
+                    else if (!Base.empty() && Scene.Materials.count(Base)) G.DecalLayers.emplace(Name, std::make_pair(Base, Layer->second));
+                    else if (!Name.empty() && Volume != Scene.Materials.end()) G.VolumeDecals.emplace(Name, Volume->second).first->second.Name = Name;
+                    else
+                    {
+                        // not the scene's (put in the GDT by hand): as it is
+                        G.ModelEntries.push_back(E.Text);
+                        for (const auto& [Key, Value] : E.Fields) KeptNames.insert(Value);
+                        Kept++;
+                        continue;
+                    }
+                }
+                G.Materials.insert(Name);
+            }
+            for (const GdtEntry& E : Was)
+                if (E.Gdf == "image.gdf" && KeptNames.count(E.Name)) G.ModelEntries.push_back(E.Text);
+            Result.Counters = { { "map_radiant_materials_again", G.Materials.size() }, { "map_radiant_materials_kept", Kept } };
+            Result.LaterCounters = MaterialsLater(Scene, Adapter, std::move(G));
+            Result.LaterWhat = "the material GDT again";
+            return true;
+        }
+
         RadiantSceneWriter(bool Materials, std::string Into, bool AsPatches, std::string Of, std::string Kept, std::string Fitted)
             : WithMaterials(Materials), Tree(std::move(Into)), Patches(AsPatches), Game(std::move(Of)), Props(std::move(Kept)), Fit(std::move(Fitted)) {}
         const char* Extension() const override { return ".map"; }
@@ -1174,6 +1377,7 @@ namespace
         {
             RadiantStats Stats;
             RadiantGdt G;
+            const FadedDecals Faded(Scene, Adapter);
             if (!WriteRadiant(Scene, Path, Stats, Error, WithMaterials ? &G : nullptr, Tree, Patches, Game, Progress, Props, Fit))
             {
                 Error = "radiant map: " + Error;
@@ -1220,6 +1424,7 @@ namespace
                                 { "map_radiant_floors_in_models", Stats.FloorsInModels },
                                 { "map_radiant_draw_surfaces", DrawSurfaces(Stats) },
                                 { "map_radiant_caulk_vertices", Stats.CaulkVertices },
+                                { "map_radiant_caulk_brushes_clip", Stats.CaulkBrushesClip },
                                 { "map_radiant_floor_occluder_left_out", Stats.FloorOccluderLeftOut },
                                 { "map_radiant_scaled_to_nothing", Stats.ScaledToNothing },
                                 { "map_radiant_collision_patches", Stats.CollisionPatches },
@@ -1285,6 +1490,46 @@ namespace
             if (Stats.StockModels || Stats.StockMaterials)
                 Result.Counters.insert(Result.Counters.end(), { { "map_radiant_stock_models", Stats.StockModels },
                                                                 { "map_radiant_stock_materials", Stats.StockMaterials } });
+            if (Stats.VolumeDecals || Stats.DynamicModels || Stats.VolumesLost)
+                Result.Counters.insert(Result.Counters.end(), { { "map_radiant_volume_decals", Stats.VolumeDecals },
+                                                                { "map_radiant_dynamic_models", Stats.DynamicModels },
+                                                                { "map_radiant_volumes_shape_lost", Stats.VolumesLost } });
+            if (Stats.Rebuild.Faces || Stats.Rebuild.Join.Triangles)
+                for (const auto& [Key, N] : std::initializer_list<std::pair<const char*, size_t>>{
+                         { "brushes_uncollided", Stats.Rebuild.BrushesUncollided },
+                         { "faces", Stats.Rebuild.Faces },
+                         { "faces_drawn", Stats.Rebuild.FacesDrawn },
+                         { "faces_tied", Stats.Rebuild.FacesTied },
+                         { "faces_drawn_by_others", Stats.Rebuild.FacesOthers },
+                         { "faces_shared", Stats.Rebuild.FacesShared },
+                         { "decals_heaped", Stats.Rebuild.DecalsHeaped },
+                         { "decals_laid", Stats.Rebuild.DecalsLaid },
+                         { "decals_knotted", Stats.Rebuild.DecalsKnotted },
+                         { "decals_thinned", Stats.Rebuild.DecalsThinned },
+                         { "brush_planes_dropped", Stats.Rebuild.SidesDropped },
+                         { "brushes_kept_whole", Stats.Rebuild.BrushesKeptWhole },
+                         { "triangles_on_brushes", Stats.Rebuild.OnBrushes },
+                         { "triangles_cut", Stats.Rebuild.Cut },
+                         { "triangles_on_patches", Stats.Rebuild.OnPatches },
+                         { "collision_on_patches", Stats.Rebuild.CollisionOnPatches },
+                         { "collision_left", Stats.Rebuild.CollisionLeft },
+                         { "join_triangles", Stats.Rebuild.Join.Triangles },
+                         { "join_components", Stats.Rebuild.Join.Components },
+                         { "join_clusters", Stats.Rebuild.Join.Clusters },
+                         { "join_grids", Stats.Rebuild.Join.Grids },
+                         { "join_points", Stats.Rebuild.Join.Points },
+                         { "join_points_left_out", Stats.Rebuild.Join.PointsLeftOut },
+                         { "join_single", Stats.Rebuild.Join.Single },
+                         { "join_degenerate", Stats.Rebuild.Join.Degenerate },
+                         { "collides_between", Stats.Rebuild.CollidesBetween },
+                         { "collides_not", Stats.Rebuild.CollidesNot },
+                         { "cones_left", Stats.Rebuild.ConesLeft },
+                         { "sides_hidden", Stats.SidesHidden },
+                         { "patches_bridged", Stats.Rebuild.Bridges.Before - Stats.Rebuild.Bridges.After },
+                         { "bridge_reach", Stats.Rebuild.Bridges.Reach },
+                         { "patches_stacked", Stats.Rebuild.Bridges.Stacked },
+                         { "bridge_stacked_reach", Stats.Rebuild.Bridges.StackedReach } })
+                    Result.Counters.emplace_back(std::string("map_radiant_rebuild_") + Key, N);
             if (Stats.EffectsMissing || Stats.GradesMissing)
                 Result.Counters.insert(Result.Counters.end(), { { "map_radiant_effects_missing", Stats.EffectsMissing },
                                                                 { "map_radiant_grades_missing", Stats.GradesMissing } });
@@ -1323,13 +1568,29 @@ namespace
             std::vector<Materials::Description> Described;
             std::vector<char> Layered;   // a compiled layered material (MapScene's LayerWeights): never a decal
             std::vector<const char*> Sorts;   // a blend layer's overlay (MapRadiantLayers.h): its decal layer
+            std::vector<std::string> DecalSorts;   // a decal of the world's models: its layer (DecalLayers)
             for (const std::string& Name : G.Materials)
             {
+                DecalSorts.emplace_back();
+                if (const auto Of = G.DecalLayers.find(Name); Of != G.DecalLayers.end())
+                {
+                    Materials::Description D = DescribeMaterial(Scene, Of->second.first, Adapter, G.Root).second;
+                    D.Name = Name, D.Decal = true;
+                    Described.push_back(std::move(D));
+                    Layered.push_back(0);
+                    Sorts.push_back(nullptr);
+                    DecalSorts.back() = Of->second.second;
+                    continue;
+                }
                 const auto Over = G.Overlays.find(Name);
                 if (Over == G.Overlays.end())
                 {
-                    Described.push_back(DescribeMaterial(Scene, Name, Adapter, G.Root).second);
-                    Layered.push_back(Scene.LayerWeights(Name));
+                    const auto Decal = G.VolumeDecals.find(Name);
+                    Described.push_back((Decal == G.VolumeDecals.end() ? DescribeMaterial(Scene, Name, Adapter, G.Root)
+                                                                       : DescribeMaterial(Scene, Decal->second, Adapter, G.Root)).second);
+                    // (a composite laid on others is its first layer's decal; one added to its twin by a weight no
+                    // patch here holds is left as its first layer)
+                    Layered.push_back(Scene.LayerWeights(Name) && (!Described.back().Decal || Described.back().WeightAlpha));
                     Sorts.push_back(nullptr);
                     continue;
                 }
@@ -1344,7 +1605,7 @@ namespace
                 Sorts.push_back(LayerSort(Over->second.Layer));
             }
             return [G = std::move(G), Described = std::move(Described), Layered = std::move(Layered),
-                    Sorts = std::move(Sorts)](std::map<std::string, size_t>& Counters) {
+                    Sorts = std::move(Sorts), DecalSorts = std::move(DecalSorts)](std::map<std::string, size_t>& Counters) {
                 const fs::path Images = G.Root / "model_export" / G.Map / "images";
                 // an image's file name there, the first source to take a name keeping it
                 std::map<fs::path, std::string> Named;
@@ -1365,10 +1626,15 @@ namespace
                 }, "material_gdt_", G.Prefix);
                 std::vector<MaterialGdt::Builder::Item> Items;
                 Items.reserve(Described.size());
-                for (size_t I = 0; I < Described.size(); I++) Items.push_back({ &Described[I], G.Root, Layered[I] != 0, Sorts[I] });
+                for (size_t I = 0; I < Described.size(); I++) Items.push_back({ &Described[I], G.Root, Layered[I] != 0, Sorts[I], DecalSorts[I].empty() ? nullptr : DecalSorts[I].c_str() });
                 B.AddAll(Items);
                 std::vector<std::string> Entries = G.ModelEntries;
                 const std::vector<std::string> Mine = B.Entries("\n");
+                // (an image that an entry kept from the earlier GDT names too is defined once)
+                std::unordered_set<std::string> Defined;
+                const auto Head = [](const std::string& E) { return E.substr(0, E.find('\n')); };
+                for (const std::string& E : Mine) Defined.insert(Head(E));
+                std::erase_if(Entries, [&](const std::string& E) { return Defined.count(Head(E)) != 0; });
                 Entries.insert(Entries.end(), Mine.begin(), Mine.end());
                 std::error_code Ec;
                 fs::create_directories(Images, Ec);
@@ -1427,13 +1693,6 @@ namespace
         return Out;
     }
 
-    // how thin a face is: its area over its longest edge
-    double Thickness(const std::vector<V3>& W)
-    {
-        double Longest = 0;
-        for (size_t K = 0; K < W.size(); K++) Longest = (std::max)(Longest, Length(Sub(W[(K + 1) % W.size()], W[K])));
-        return Longest > 0 ? Area(W) / Longest : 0;
-    }
 }
 
 std::vector<BrushFace> BrushFaces(const Brush& B, double Within)
@@ -1470,7 +1729,7 @@ std::vector<BrushFace> BrushFaces(const Brush& B, double Within)
             OnAnother = true;
             for (const V3& V : F.Points) OnAnother = OnAnother && std::fabs(Dot(Planes[J].N, V) - Planes[J].D) < Within;
         }
-        if (const double T = Thickness(F.Points); T < (std::max)(0.05, Within) || OnAnother) Thin.emplace_back(OnAnother ? 0.0 : T, F.Side);
+        if (const double T = Thinness(F.Points); T < (std::max)(0.05, Within) || OnAnother) Thin.emplace_back(OnAnother ? 0.0 : T, F.Side);
     }
     std::sort(Thin.begin(), Thin.end());
     for (const auto& [T, Side] : Thin)
@@ -1492,503 +1751,6 @@ std::vector<BrushFace> BrushFaces(const Brush& B, double Within)
 
 namespace
 {
-    // B's side on the plane Normal . p = Dist
-    void AddSide(Brush& B, const V3& Normal, double Dist)
-    {
-        BrushSide S;
-        for (int J = 0; J < 3; J++) S.Normal[J] = (float)Normal[J];
-        S.Dist = (float)Dist;
-        B.Sides.push_back(S);
-    }
-
-    // A collision triangle as a brush: its face, the face Thick units behind, a side per edge;
-    // false for one thinner than 1/20 unit (no face to stand on, its planes would not survive
-    // three points)
-    bool Prism(const V3 P[3], double Thick, Brush& B)
-    {
-        V3 N = Cross(Sub(P[1], P[0]), Sub(P[2], P[0]));
-        const double Twice = Length(N);
-        double Longest = 0;
-        for (int J = 0; J < 3; J++) Longest = (std::max)(Longest, Length(Sub(P[(J + 1) % 3], P[J])));
-        if (Twice < 0.01 || Twice / Longest < 0.05) return false;
-        N = Mul(N, 1.0 / Twice);
-        AddSide(B, N, Dot(N, P[0]));
-        AddSide(B, Mul(N, -1), -(Dot(N, P[0]) - Thick));
-        for (int J = 0; J < 3; J++)
-        {
-            V3 E = Cross(Sub(P[(J + 1) % 3], P[J]), N);
-            E = Mul(E, 1.0 / Length(E));
-            if (Dot(E, Sub(P[(J + 2) % 3], P[J])) > 0) E = Mul(E, -1);
-            AddSide(B, E, Dot(E, P[J]));
-        }
-        return true;
-    }
-
-    // A convex polygon (counter-clockwise around N, on N . p = D) as a brush: its face, the face
-    // Thick units behind, a side per edge
-    void PolygonPrism(const std::vector<V3>& Loop, const V3& N, double D, double Thick, Brush& B)
-    {
-        AddSide(B, N, D);
-        AddSide(B, Mul(N, -1), -(D - Thick));
-        V3 Centre = { 0, 0, 0 };
-        for (const V3& P : Loop) Centre = Add(Centre, Mul(P, 1.0 / (double)Loop.size()));
-        for (size_t J = 0; J < Loop.size(); J++)
-        {
-            const V3& A = Loop[J];
-            V3 E = Cross(Sub(Loop[(J + 1) % Loop.size()], A), N);
-            E = Mul(E, 1.0 / Length(E));
-            if (Dot(E, Sub(Centre, A)) > 0) E = Mul(E, -1);
-            AddSide(B, E, Dot(E, A));
-        }
-    }
-
-    // Whether Loop (around N) turns the same way at every corner (straight allowed)
-    bool Convex(const std::vector<V3>& Loop, const V3& N)
-    {
-        for (size_t J = 0; J < Loop.size(); J++)
-        {
-            const V3& A = Loop[(J + Loop.size() - 1) % Loop.size()];
-            const V3& B = Loop[J];
-            const V3& C = Loop[(J + 1) % Loop.size()];
-            const V3 E1 = Sub(B, A), E2 = Sub(C, B);
-            if (Dot(Cross(E1, E2), N) < -1e-6 * Length(E1) * Length(E2)) return false;
-        }
-        return true;
-    }
-
-    // Loop without its straight corners (sine below 1e-5): no two sides on one plane
-    std::vector<V3> Corners(const std::vector<V3>& Loop)
-    {
-        std::vector<V3> Out;
-        for (size_t J = 0; J < Loop.size(); J++)
-        {
-            const V3& A = Loop[(J + Loop.size() - 1) % Loop.size()];
-            const V3& B = Loop[J];
-            const V3& C = Loop[(J + 1) % Loop.size()];
-            const V3 E1 = Sub(B, A), E2 = Sub(C, B);
-            if (Length(Cross(E1, E2)) > 1e-5 * Length(E1) * Length(E2)) Out.push_back(B);
-        }
-        return Out;
-    }
-
-    // Collision triangles merged plane by plane into convex polygons: each grows by the triangles
-    // across its edges (sharing both corners, facing the same way within MinDot, their third corner
-    // on its plane within Tol) while it stays convex, up to MaxCorners corners, its corners put on
-    // its plane. Each polygon its triangles' count;
-    // Dropped the triangles a prism would not take (Prism's test: too thin).
-    struct Polygon
-    {
-        std::vector<V3> Loop;
-        V3 N;
-        double D = 0;
-        size_t Triangles = 0;
-    };
-    std::vector<Polygon> CoplanarPolygons(const std::vector<std::array<V3, 3>>& Tris, size_t& Dropped, double Tol = 0.01, double MinDot = 1.0 - 1e-6)
-    {
-        constexpr size_t MaxCorners = 24;
-        using Key = std::array<int64_t, 3>;
-        const auto KeyOf = [](const V3& P) { return Key{ std::llround(P[0] * 1000.0), std::llround(P[1] * 1000.0), std::llround(P[2] * 1000.0) }; };
-        const auto EdgeOf = [&](const V3& A, const V3& B) {
-            const Key Ka = KeyOf(A), Kb = KeyOf(B);
-            return Ka < Kb ? std::make_pair(Ka, Kb) : std::make_pair(Kb, Ka);
-        };
-        std::vector<V3> Normals(Tris.size());
-        std::vector<char> Usable(Tris.size(), 0), Used(Tris.size(), 0);
-        std::map<std::pair<Key, Key>, std::vector<size_t>> Edges;
-        for (size_t T = 0; T < Tris.size(); T++)
-        {
-            const auto& P = Tris[T];
-            const V3 N = Cross(Sub(P[1], P[0]), Sub(P[2], P[0]));
-            const double Twice = Length(N);
-            double Longest = 0;
-            for (int J = 0; J < 3; J++) Longest = (std::max)(Longest, Length(Sub(P[(J + 1) % 3], P[J])));
-            if (Twice < 0.01 || Twice / Longest < 0.05) continue;
-            Normals[T] = Mul(N, 1.0 / Twice);
-            Usable[T] = 1;
-            for (int J = 0; J < 3; J++) Edges[EdgeOf(P[J], P[(J + 1) % 3])].push_back(T);
-        }
-        std::vector<Polygon> Out;
-        for (size_t T = 0; T < Tris.size(); T++)
-        {
-            if (!Usable[T])
-            {
-                Dropped++;
-                continue;
-            }
-            if (Used[T]) continue;
-            Used[T] = 1;
-            Polygon G{ { Tris[T][0], Tris[T][1], Tris[T][2] }, Normals[T], Dot(Normals[T], Tris[T][0]), 1 };
-            // the loop's corners on G's plane
-            const auto Flat = [&G](std::vector<V3> Loop) {
-                for (V3& P : Loop) P = Sub(P, Mul(G.N, Dot(G.N, P) - G.D));
-                return Loop;
-            };
-            for (bool Grew = true; Grew && G.Loop.size() < MaxCorners;)
-            {
-                Grew = false;
-                for (size_t E = 0; E < G.Loop.size() && !Grew; E++)
-                {
-                    const V3& A = G.Loop[E];
-                    const V3& B = G.Loop[(E + 1) % G.Loop.size()];
-                    const auto It = Edges.find(EdgeOf(A, B));
-                    if (It == Edges.end()) continue;
-                    for (const size_t U : It->second)
-                    {
-                        if (Used[U] || Dot(Normals[U], G.N) < MinDot) continue;
-                        const Key Ka = KeyOf(A), Kb = KeyOf(B);
-                        const V3* C = nullptr;
-                        for (const V3& Q : Tris[U])
-                            if (const Key K = KeyOf(Q); K != Ka && K != Kb) C = &Q;
-                        if (!C || std::fabs(Dot(G.N, *C) - G.D) > Tol) continue;
-                        std::vector<V3> Next = G.Loop;
-                        Next.insert(Next.begin() + (std::ptrdiff_t)E + 1, *C);
-                        if (!Convex(Flat(Next), G.N)) continue;
-                        G.Loop = std::move(Next);
-                        Used[U] = 1;
-                        G.Triangles++;
-                        Grew = true;
-                        break;
-                    }
-                }
-            }
-            G.Loop = Corners(Flat(G.Loop));
-            if (G.Loop.size() >= 3) Out.push_back(std::move(G));
-            else Dropped += G.Triangles;
-        }
-        return Out;
-    }
-
-    // Collision triangles as terrain patches: paired into quads across their longest edge (facing
-    // the same way), the quads grown into grids (a cell's right and top neighbours sharing its edges
-    // and one another's), MaxCells by MaxCells cells at most. A grid's Ctrl[x][y] (x across its
-    // rows, y along them, as the .map writes them: a patch's triangles face along (Ctrl[x + 1][y] -
-    // Ctrl[x][y]) x (Ctrl[x][y + 1] - Ctrl[x][y]), as the collision triangles do: the stock
-    // prefabs' terrain and clip patches, Black Ops III's traces) and Turned[x][y], the cell from
-    // Ctrl[x][y] split from it to Ctrl[x + 1][y + 1] ("f 1") rather than across: each cell the
-    // game's two triangles. The triangles no quad takes are left in Rest, a sliver (Sliver, below
-    // MinArea) among them.
-    struct TerrainGrid
-    {
-        std::vector<std::vector<V3>> Ctrl;
-        std::vector<std::vector<char>> Turned;
-    };
-    // a triangle cod2map drops from a patch (asserting "tot_faces == triCount", AW): under MinArea
-    // square units, or thinner than a tenth of a unit; none when MinArea is 0
-    bool Sliver(const V3& A, const V3& B, const V3& C, double MinArea)
-    {
-        if (!(MinArea > 0)) return false;
-        const double Area = Length(Cross(Sub(B, A), Sub(C, A))) / 2;
-        const double Longest = (std::max)({ Length(Sub(B, A)), Length(Sub(C, B)), Length(Sub(A, C)) });
-        return Area < MinArea || 2 * Area / Longest < 0.1;
-    }
-    std::vector<TerrainGrid> TerrainGrids(const std::vector<std::array<V3, 3>>& Tris, std::vector<std::array<V3, 3>>& Rest, double MinArea)
-    {
-        constexpr size_t MaxCells = 16;
-        using Key = std::array<int64_t, 3>;
-        const auto KeyOf = [](const V3& P) { return Key{ std::llround(P[0] * 1000.0), std::llround(P[1] * 1000.0), std::llround(P[2] * 1000.0) }; };
-        using Edge = std::pair<Key, Key>;
-        const auto EdgeOf = [](const Key& A, const Key& B) { return A < B ? Edge(A, B) : Edge(B, A); };
-        std::map<Key, V3> Points;
-        std::vector<std::array<Key, 3>> Corners(Tris.size());
-        std::vector<V3> Normals(Tris.size());
-        std::map<Edge, std::vector<size_t>> Edges;
-        for (size_t T = 0; T < Tris.size(); T++)
-        {
-            for (int J = 0; J < 3; J++)
-            {
-                Corners[T][J] = KeyOf(Tris[T][J]);
-                Points.emplace(Corners[T][J], Tris[T][J]);
-            }
-            Normals[T] = Cross(Sub(Tris[T][1], Tris[T][0]), Sub(Tris[T][2], Tris[T][0]));
-            for (int J = 0; J < 3; J++) Edges[EdgeOf(Corners[T][J], Corners[T][(J + 1) % 3])].push_back(T);
-        }
-        // the quads: each triangle, longest edge first, with an unpaired one across that edge
-        const auto Longest = [&](size_t T) {
-            int Best = 0;
-            double Len = -1;
-            for (int J = 0; J < 3; J++)
-                if (const double L = Length(Sub(Tris[T][(J + 1) % 3], Tris[T][J])); L > Len) Len = L, Best = J;
-            return std::make_pair(Len, Best);
-        };
-        std::vector<size_t> Order(Tris.size());
-        for (size_t T = 0; T < Order.size(); T++) Order[T] = T;
-        std::stable_sort(Order.begin(), Order.end(), [&](size_t A, size_t B) { return Longest(A).first > Longest(B).first; });
-        std::vector<char> Paired(Tris.size(), 0);
-        std::vector<std::array<Key, 4>> Loops;     // corners counter-clockwise as the triangles turn: p, r, q, s
-        std::vector<std::pair<Key, Key>> Diagonals;
-        for (size_t T = 0; T < Tris.size(); T++)
-            if (Sliver(Tris[T][0], Tris[T][1], Tris[T][2], MinArea)) Paired[T] = 2;   // to Rest
-        for (const size_t T : Order)
-        {
-            if (Paired[T]) continue;
-            const int J = Longest(T).second;
-            const Key P = Corners[T][J], Q = Corners[T][(J + 1) % 3], R = Corners[T][(J + 2) % 3];
-            if (P == Q || Q == R || R == P) continue;
-            for (const size_t U : Edges[EdgeOf(P, Q)])
-            {
-                if (U == T || Paired[U] || Dot(Normals[U], Normals[T]) <= 0) continue;
-                Key S{};
-                int Others = 0;
-                for (const Key& K : Corners[U])
-                    if (K != P && K != Q) S = K, Others++;
-                if (Others != 1 || S == R) continue;
-                Paired[T] = Paired[U] = 1;
-                // T turns P, Q, R and U Q, P, S: the quad turns P, S, Q, R
-                Loops.push_back({ P, S, Q, R });
-                Diagonals.push_back(EdgeOf(P, Q));
-                break;
-            }
-        }
-        for (size_t T = 0; T < Tris.size(); T++)
-            if (Paired[T] != 1) Rest.push_back(Tris[T]);
-        std::map<Edge, std::vector<size_t>> QuadEdges;
-        for (size_t Q = 0; Q < Loops.size(); Q++)
-            for (int K = 0; K < 4; K++) QuadEdges[EdgeOf(Loops[Q][K], Loops[Q][(K + 1) % 4])].push_back(Q);
-        // the cell across side 1 (right) or 2 (top) of cell (Q, K): K its bottom-left corner
-        using Cell = std::pair<size_t, int>;
-        const auto Across = [&](const Cell& C, int Side, Cell& Out) {
-            const auto& L = Loops[C.first];
-            const Key& A = L[(C.second + Side) % 4];
-            const Key& B = L[(C.second + Side + 1) % 4];
-            for (const size_t Q : QuadEdges[EdgeOf(A, B)])
-            {
-                if (Q == C.first) continue;
-                const auto& M = Loops[Q];
-                for (int K = 0; K < 4; K++)
-                    if (Side == 1 ? M[K] == A && M[(K + 3) % 4] == B : M[K] == B && M[(K + 1) % 4] == A)
-                    {
-                        Out = { Q, K };
-                        return true;
-                    }
-            }
-            return false;
-        };
-        // grids grown from the quads with the fewest neighbours (corners, edges) first, the largest
-        // of the four ways round kept
-        std::vector<size_t> Seeds(Loops.size()), Neighbours(Loops.size(), 0);
-        for (size_t Q = 0; Q < Loops.size(); Q++)
-        {
-            Seeds[Q] = Q;
-            for (int K = 0; K < 4; K++) Neighbours[Q] += QuadEdges[EdgeOf(Loops[Q][K], Loops[Q][(K + 1) % 4])].size() - 1;
-        }
-        std::stable_sort(Seeds.begin(), Seeds.end(), [&](size_t A, size_t B) { return Neighbours[A] < Neighbours[B]; });
-        std::vector<char> Used(Loops.size(), 0);
-        std::vector<TerrainGrid> Out;
-        for (const size_t Seed : Seeds)
-        {
-            if (Used[Seed]) continue;
-            std::vector<std::vector<Cell>> Best;
-            size_t BestCells = 0;
-            for (int K0 = 0; K0 < 4; K0++)
-            {
-                std::set<size_t> Taken = { Seed };
-                std::vector<std::vector<Cell>> Rows(1, { { Seed, K0 } });
-                for (Cell Next; Rows[0].size() < MaxCells && Across(Rows[0].back(), 1, Next) && !Used[Next.first] && Taken.insert(Next.first).second;)
-                    Rows[0].push_back(Next);
-                while (Rows.size() < MaxCells)
-                {
-                    std::vector<Cell> Up;
-                    std::set<size_t> Adding;
-                    bool Fits = true;
-                    for (const Cell& C : Rows.back())
-                    {
-                        Cell T;
-                        if (!Across(C, 2, T) || Used[T.first] || Taken.count(T.first) || !Adding.insert(T.first).second)
-                        {
-                            Fits = false;
-                            break;
-                        }
-                        Up.push_back(T);
-                    }
-                    for (size_t I = 0; Fits && I + 1 < Up.size(); I++)
-                    {
-                        Cell R;
-                        Fits = Across(Up[I], 1, R) && R == Up[I + 1];
-                    }
-                    if (!Fits) break;
-                    Taken.insert(Adding.begin(), Adding.end());
-                    Rows.push_back(std::move(Up));
-                }
-                if (Taken.size() > BestCells) BestCells = Taken.size(), Best = std::move(Rows);
-            }
-            // cells (i, along) of rows of cells (j, across), the .map's rows along i: Ctrl[i][j] the
-            // bottom-left corner of cell (i, j). (row 1 - row 0) x (column 1 - column 0) is then
-            // (Br - Bl) x (Tl - Bl), the way the triangles face (Ctrl[j][i], rows across, wrote
-            // every collision patch facing down: traces from above went through mp_nuked's ground)
-            const size_t Width = Best[0].size(), Height = Best.size();
-            TerrainGrid G;
-            G.Ctrl.assign(Width + 1, std::vector<V3>(Height + 1));
-            G.Turned.assign(Width + 1, std::vector<char>(Height + 1, 0));
-            for (size_t J = 0; J < Height; J++)
-                for (size_t I = 0; I < Width; I++)
-                {
-                    const auto& [Q, K] = Best[J][I];
-                    Used[Q] = 1;
-                    const auto& L = Loops[Q];
-                    const Key& Bl = L[K];
-                    const Key& Br = L[(K + 1) % 4];
-                    const Key& Tr = L[(K + 2) % 4];
-                    const Key& Tl = L[(K + 3) % 4];
-                    G.Ctrl[I][J] = Points[Bl];
-                    G.Ctrl[I + 1][J] = Points[Br];
-                    G.Ctrl[I][J + 1] = Points[Tl];
-                    G.Ctrl[I + 1][J + 1] = Points[Tr];
-                    G.Turned[I][J] = Diagonals[Q] == EdgeOf(Bl, Tr);
-                }
-            Out.push_back(std::move(G));
-        }
-        return Out;
-    }
-
-    // Boxes under floor triangles: the plane split in square cells, the triangles clipped to each;
-    // per cell and layer of floor a box two units deep, its top a unit under the layer's lowest point
-    // (a whole unit, so that flat floors give equal tops), equal tops merged into rectangles along
-    // x then y. Cells of Finest units, twice as wide until at most Most boxes; still too many at
-    // Coarsest, those farthest from play (Far) left out.
-    struct FloorBoxing
-    {
-        static constexpr double Finest = 16.0, Coarsest = 4096.0;
-        double Cell = Finest;
-        std::vector<std::array<double, 6>> Boxes;   // low corner, high corner
-        size_t LeftOut = 0;
-    };
-    FloorBoxing FloorBoxes(const std::vector<std::array<V3, 3>>& Tris, double Most, const std::function<double(const V3&)>& Far, const V3& Mid)
-    {
-        FloorBoxing R;
-        for (R.Cell = FloorBoxing::Finest;; R.Cell *= 2)
-        {
-            const double C = R.Cell;
-            std::map<std::pair<int64_t, int64_t>, std::vector<std::array<double, 3>>> Parts;   // cell -> the triangles' parts in it: lowest z, highest z, area
-            for (const auto& T : Tris)
-            {
-                double Lo[3] = { 1e300, 1e300, 1e300 }, Hi[2] = { -1e300, -1e300 };
-                for (const V3& P : T)
-                {
-                    for (int A = 0; A < 3; A++) Lo[A] = (std::min)(Lo[A], P[A]);
-                    for (int A = 0; A < 2; A++) Hi[A] = (std::max)(Hi[A], P[A]);
-                }
-                // the cells the triangle itself covers (clipped to each, xy), each its part's lowest z
-                for (int64_t X = (int64_t)std::floor(Lo[0] / C); X <= (int64_t)std::floor(Hi[0] / C); X++)
-                    for (int64_t Y = (int64_t)std::floor(Lo[1] / C); Y <= (int64_t)std::floor(Hi[1] / C); Y++)
-                    {
-                        std::vector<V3> Poly(T.begin(), T.end());
-                        const double Bound[4] = { X * C, (X + 1) * C, Y * C, (Y + 1) * C };
-                        for (int E = 0; E < 4 && Poly.size() >= 3; E++)
-                        {
-                            const int A = E / 2;
-                            const double Edge = Bound[E], Sign = E % 2 ? -1.0 : 1.0;   // keep Sign * (p[A] - Edge) >= 0
-                            std::vector<V3> Next;
-                            for (size_t I = 0; I < Poly.size(); I++)
-                            {
-                                const V3& P = Poly[I];
-                                const V3& Q = Poly[(I + 1) % Poly.size()];
-                                const double Dp = Sign * (P[A] - Edge), Dq = Sign * (Q[A] - Edge);
-                                if (Dp >= 0) Next.push_back(P);
-                                if ((Dp >= 0) != (Dq >= 0)) Next.push_back(Add(P, Mul(Sub(Q, P), Dp / (Dp - Dq))));
-                            }
-                            Poly = std::move(Next);
-                        }
-                        if (Poly.size() < 3) continue;
-                        double Area = 0, Z = 1e300, Zh = -1e300;
-                        for (size_t I = 0; I < Poly.size(); I++)
-                        {
-                            const V3& P = Poly[I];
-                            const V3& Q = Poly[(I + 1) % Poly.size()];
-                            Area += P[0] * Q[1] - Q[0] * P[1];
-                            Z = (std::min)(Z, P[2]), Zh = (std::max)(Zh, P[2]);
-                        }
-                        if (std::abs(Area) < 1e-3) continue;
-                        Parts[{ X, Y }].push_back({ Z, Zh, std::abs(Area) / 2 });
-                    }
-            }
-            // by top, then row (y), then x: runs along x, then runs stacked along y
-            std::map<int64_t, std::map<int64_t, std::vector<int64_t>>> ByTop;
-            // a cell's parts in layers (one starting more than Gap over the highest of the one under it):
-            // the lowest layer a box, a higher one only when its parts fill the cell (a box over the
-            // open edge of a raised floor would lid the floor under it)
-            constexpr double Gap = 8.0;
-            for (auto& [Cell, Of] : Parts)
-            {
-                std::sort(Of.begin(), Of.end());
-                double Low = Of[0][0], High = Of[0][1], Area = 0;
-                bool Lowest = true;
-                const auto Flush = [&]() {
-                    if (Lowest || Area >= 0.98 * C * C) ByTop[(int64_t)std::floor(Low) - 1][Cell.second].push_back(Cell.first);
-                    Lowest = false;
-                };
-                for (const auto& P : Of)
-                {
-                    if (P[0] > High + Gap)
-                    {
-                        Flush();
-                        Low = P[0], High = P[1], Area = 0;
-                    }
-                    High = (std::max)(High, P[1]);
-                    Area += P[2];
-                }
-                Flush();
-            }
-            R.Boxes.clear();
-            for (auto& [Top, Rows] : ByTop)
-            {
-                struct Run { int64_t X0, X1, Y0, Y1; };
-                std::vector<Run> Open, Done;
-                int64_t LastY = 0;
-                bool First = true;
-                for (auto& [Y, Xs] : Rows)
-                {
-                    std::sort(Xs.begin(), Xs.end());
-                    std::vector<std::pair<int64_t, int64_t>> Runs;
-                    for (const int64_t X : Xs)
-                        if (!Runs.empty() && Runs.back().second + 1 == X) Runs.back().second = X;
-                        else Runs.push_back({ X, X });
-                    std::vector<Run> Next;
-                    for (const auto& [X0, X1] : Runs)
-                    {
-                        bool Grown = false;
-                        if (!First && LastY + 1 == Y)
-                            for (auto& O : Open)
-                                if (O.X0 == X0 && O.X1 == X1 && O.Y1 == LastY)
-                                {
-                                    Next.push_back({ X0, X1, O.Y0, Y });
-                                    O.Y1 = INT64_MIN;   // taken
-                                    Grown = true;
-                                    break;
-                                }
-                        if (!Grown) Next.push_back({ X0, X1, Y, Y });
-                    }
-                    for (const Run& O : Open)
-                        if (O.Y1 != INT64_MIN) Done.push_back(O);
-                    Open = std::move(Next);
-                    LastY = Y;
-                    First = false;
-                }
-                Done.insert(Done.end(), Open.begin(), Open.end());
-                for (const Run& B : Done)
-                    R.Boxes.push_back({ B.X0 * C, B.Y0 * C, (double)Top - 2, (B.X1 + 1) * C, (B.Y1 + 1) * C, (double)Top });
-            }
-            size_t InPlay = 0;
-            for (const auto& B : R.Boxes) InPlay += Far(V3{ (B[0] + B[3]) / 2, (B[1] + B[4]) / 2, B[5] }) <= 0;
-            if ((double)InPlay <= Most || R.Cell >= FloorBoxing::Coarsest) break;
-        }
-        if ((double)R.Boxes.size() > Most)
-        {
-            const size_t Keep = Most > 0 ? (size_t)Most : 0;
-            std::vector<std::tuple<double, double, size_t>> Order;
-            for (size_t I = 0; I < R.Boxes.size(); I++)
-            {
-                const auto& B = R.Boxes[I];
-                const V3 C = { (B[0] + B[3]) / 2, (B[1] + B[4]) / 2, B[5] };
-                Order.push_back({ Far(C), Length(Sub(C, Mid)), I });
-            }
-            std::stable_sort(Order.begin(), Order.end());
-            std::vector<std::array<double, 6>> Kept;
-            for (size_t I = 0; I < Keep && I < Order.size(); I++) Kept.push_back(R.Boxes[std::get<2>(Order[I])]);
-            R.LeftOut = R.Boxes.size() - Kept.size();
-            R.Boxes = std::move(Kept);
-        }
-        return R;
-    }
 
     // The entity string as Radiant reads it: a key numbered 0 is no script string, its name
     // follows quoted (MWR: 0 "materiallayering" "1")
@@ -2131,6 +1893,67 @@ namespace
         for (const char* State : { "lightingstate1", "lightingstate2", "lightingstate3", "lightingstate4" }) E[State] = "1";
         return E;
     }
+
+    // The meshes the projected decals were made into (ProjectDecals) taken out of the scene while a map that has the
+    // decals themselves is written, and given back
+    class DecalsAside
+    {
+    public:
+        DecalsAside(const MapScene& Of, bool On) : Scene(const_cast<MapScene&>(Of))
+        {
+            if (!On) return;
+            const auto First = std::stable_partition(Scene.Objects.begin(), Scene.Objects.end(), [&](const Mesh& M) {
+                const auto Drawn = M.Surfaces.empty() ? Scene.Materials.end() : Scene.Materials.find(M.Surfaces[0].Material);
+                return Drawn == Scene.Materials.end() || !Drawn->second.Projected;
+            });
+            Held.assign(std::make_move_iterator(First), std::make_move_iterator(Scene.Objects.end()));
+            Scene.Objects.erase(First, Scene.Objects.end());
+        }
+        ~DecalsAside() { std::move(Held.begin(), Held.end(), std::back_inserter(Scene.Objects)); }
+        DecalsAside(const DecalsAside&) = delete;
+        DecalsAside& operator=(const DecalsAside&) = delete;
+
+    private:
+        MapScene& Scene;
+        std::vector<Mesh> Held;
+    };
+
+    // The assets the source's entities name: the volume decals' materials by their GDT entries, the fogs and suns
+    // (GDT entries of their own), and in a tree a fog neither it nor the map defines (a switched-off bank's, which the
+    // game's files no longer hold) as the tools' "default"
+    void NameSourceAssets(const MapSource& Source, const IRadiantTarget& Target, const MapScene& Scene, bool InTree, RadiantGdt* ForGdt, std::vector<Entity>& Ents)
+    {
+        std::set<std::string> Fogs{ "default" };
+        for (const MapSource::Asset& A : Source.Assets)
+        {
+            if (A.Gdf == "fog.gdf") Fogs.insert(A.Name);
+            if (ForGdt && !Target.Stock(A.Name, A.Gdf.c_str())) ForGdt->ModelEntries.push_back(Gdt::Entry(A.Name, A.Gdf, A.Fields, "\n"));
+        }
+        for (Entity& E : Ents)
+        {
+            const auto Class = E.find("classname");
+            if (Class == E.end()) continue;
+            if (Class->second == "misc_volume_decal" && ForGdt)
+            {
+                std::string& Name = E["modeloverridematerial"];
+                if (Target.Stock(Name, "material.gdf")) continue;
+                // (the compiler's volume variant, "vd/<name>", holds the images: in the scene the name with "_vd" after it)
+                const auto M = Scene.Materials.find(Name + "_vd");
+                if (M == Scene.Materials.end()) continue;
+                if (!Scene.Materials.count(Name))
+                {
+                    Material Own = M->second;
+                    Own.Name = Name;
+                    ForGdt->VolumeDecals.emplace(Name, std::move(Own));
+                }
+                ForGdt->Materials.insert(Name);
+                Name = MaterialGdt::PrefixedName(ForGdt->Prefix, Name);
+            }
+            else if (InTree && (Class->second == "volume_worldfog" || Class->second == "volume_litfog"))
+                for (const char* Key : { "fsi", "fsi_1", "fsi_2", "fsi_3", "fsi_4" })
+                    if (const auto V = E.find(Key); V != E.end() && !Fogs.count(V->second) && !Target.Stock(V->second, "fog.gdf")) V->second = "default";
+        }
+    }
 }
 
 bool TrianglePrism(const std::array<double, 3> P[3], double Thick, Brush& B) { return Prism(P, Thick, B); }
@@ -2156,11 +1979,11 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
     const std::unique_ptr<IRadiantTarget> Target =
         InTree ? Bo3ModToolsTarget(ExportNaming::SafeFileName(Game), Stem, std::move(Stock), Tree) : PlainTarget(Stem);
     const std::string& Map = Target->MapName();
-    const fs::path Root = InTree ? fs::path(Tree) : fs::path(MapPath).parent_path() / (Map + "_radiant");
-    // the models' folder below model_export, as the GDT names their files
-    const std::string Folder = InTree ? "graywolf/" + Map : Map;
+    const RadiantPlaces At(Map, MapPath, Tree);
+    const fs::path& Root = At.Root;
+    const std::string& Folder = At.Folder;
     const fs::path Path = InTree ? Root / "map_source" / "graywolf" / (Map + ".map") : fs::path(MapPath);
-    const fs::path GdtFile = Root / "source_data" / ((InTree ? "graywolf_" : "") + Map + ".gdt");
+    const fs::path& GdtFile = At.GdtFile;
     const fs::path ModelDir = Root / "model_export" / fs::path(Folder);
     const std::string ModelExtension = Target->ModelExtension();
     std::error_code Ec;
@@ -2172,8 +1995,13 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
     }
 
     std::vector<Entity> Ents;
-    const std::string Text = EntityText(Scene.MapEnts);
-    if (!Text.empty() && !ParseEntities(Text, Ents)) Ents.clear();
+    // the map's own Radiant source, when its game's reader reads it back: its entities in place of the entity
+    // string's, and in place of what the scene makes of its lights and of its projected decals
+    const std::shared_ptr<const MapSource> Source = Scene.SourceOf ? Scene.SourceOf() : nullptr;
+    const DecalsAside Aside(Scene, Source != nullptr);
+    const std::string Text = Source ? std::string() : EntityText(Scene.MapEnts);
+    if (Source) Ents = Source->Entities, Stats.Lights = Source->Lights, Stats.VolumeDecals = Source->Decals, Stats.VolumesLost = Source->ShapeLost;
+    else if (!Text.empty() && !ParseEntities(Text, Ents)) Ents.clear();
     std::map<std::string, std::string> Names = Scene.EntityKeys;
     InferKeys(Ents, Names);
     for (Entity& E : Ents)
@@ -2199,6 +2027,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         return Scene.Models.count(Model) ? Target->ModelName(PartName(Model, Part)) : PartName(Model, Part);
     };
     std::erase_if(Ents, [&](Entity& E) { return !Target->Admit(E, Scene, Stats); });
+    if (Source) NameSourceAssets(*Source, *Target, Scene, InTree, ForGdt, Ents);
     // the primary lights as light entities (LightEntity), but those a light entity of the map's
     // already stands for, at its origin (Black Ops' scripted lights, "pl#" their primary light;
     // CoD1 and CoD2's, which their reader takes the lights from); the sky box's cut below leaves
@@ -2212,63 +2041,14 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             const bool Held = std::any_of(Own.begin(), Own.end(), [&](const std::array<float, 3>& O) {
                 return std::fabs(O[0] - L.Origin[0]) < 1 && std::fabs(O[1] - L.Origin[1]) < 1 && std::fabs(O[2] - L.Origin[2]) < 1;
             });
-            if (L.Kind != Light::Type::Sun && !Held) Ents.push_back(LightEntity(L, Scene.GammaLights)), Stats.Lights++;
+            if (L.Kind != Light::Type::Sun && !Held && (!Source || L.Effect != 0)) Ents.push_back(LightEntity(L, Scene.GammaLights)), Stats.Lights++;
         }
     }
-    // fitting the map to Black Ops III's tools (a target that Fits, the map_fit setting): at Room of each
-    // limit ("fit" 0.85, "strict" 0.7), what a player misses least first; "off": only told
-    const bool Fitting = Target->Fits() && Fit != "off";
-    const double Room = Fit == "strict" ? 0.7 : 0.85;
-    // Radiant's 256 exploders ("This map will fail to link"): past Room of them, the exploders of
-    // the highest numbers let go (their entities kept, without "script_exploder")
-    if (const size_t Most = (size_t)(Room * Target->HardLimits().Exploders); Fitting && Most)
-    {
-        std::set<std::pair<long long, std::string>> Numbers;   // by number, then name
-        for (const Entity& E : Ents)
-            if (const auto X = E.find("script_exploder"); X != E.end()) Numbers.insert({ std::atoll(X->second.c_str()), X->second });
-        if (Numbers.size() > Most)
-        {
-            std::set<std::string> Kept;
-            for (const auto& [N, Name] : Numbers)
-                if (Kept.size() < Most) Kept.insert(Name);
-            for (Entity& E : Ents)
-                if (const auto X = E.find("script_exploder"); X != E.end() && !Kept.count(X->second)) E.erase(X);
-            Stats.ExplodersDropped = Numbers.size() - Kept.size();
-            Stats.Warnings.push_back(std::to_string(Numbers.size()) + " exploders, the " + std::to_string(Stats.ExplodersDropped) +
-                                     " of the highest numbers let go (Radiant: 256 at most or the map fails to link)");
-        }
-    }
-    // where players start (info_player_start*, mp_*spawn*), grown by the target's margins: what a
-    // crop of the collision keeps (a triangle with a corner in it)
-    struct
-    {
-        bool Found = false;
-        double Lo[3] = { 1e30, 1e30, 1e30 }, Hi[3] = { -1e30, -1e30, -1e30 };
-        bool Holds(const std::array<V3, 3>& T) const
-        {
-            for (const V3& P : T)
-                if (P[0] >= Lo[0] && P[0] <= Hi[0] && P[1] >= Lo[1] && P[1] <= Hi[1] && P[2] >= Lo[2] && P[2] <= Hi[2]) return true;
-            return false;
-        }
-    } PlayArea;
-    for (const Entity& E : Ents)
-    {
-        const auto Class = E.find("classname");
-        if (Class == E.end()) continue;
-        const std::string& C = Class->second;
-        float O[3];
-        if (!(C.rfind("info_player_start", 0) == 0 || (C.rfind("mp_", 0) == 0 && C.find("spawn") != std::string::npos)) || !EntityFloats(E, "origin", O, 3))
-            continue;
-        PlayArea.Found = true;
-        for (int A = 0; A < 3; A++) PlayArea.Lo[A] = (std::min)(PlayArea.Lo[A], (double)O[A]), PlayArea.Hi[A] = (std::max)(PlayArea.Hi[A], (double)O[A]);
-    }
-    double StartLo[3], StartHi[3];   // the starts themselves, no margin
-    for (int A = 0; A < 3; A++) StartLo[A] = PlayArea.Lo[A], StartHi[A] = PlayArea.Hi[A];
-    for (int A = 0; A < 3; A++)
-    {
-        const double Margin = A < 2 ? Target->PlayMargin().Across : Target->PlayMargin().Up;
-        PlayArea.Lo[A] -= Margin, PlayArea.Hi[A] += Margin;
-    }
+    // what the target's compiler takes of the map, and as what (MapCompile/MapFit.h)
+    MapFit Compile(*Target, Fit, Stats);
+    const bool Fitting = Compile.On();
+    Compile.Exploders(Ents);
+    const MapFit::PlayArea& Play = Compile.FindPlay(Ents);
     // a point within the target's world (WorldLimit on every axis; a coordinate not a number is
     // judged where it is used, as before)
     const double Limit = Target->WorldLimit();
@@ -2280,7 +2060,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
     // the entities standing outside it left out. The cut world is swapped into the scene and given
     // back on the way out: the scene is the export's own, written by one writer at a time, its
     // models and images too large to copy for a few triangles.
-    const SkyBound Bound = UsefulBound(Scene, Ents, PlayArea.Found, StartLo, StartHi, Limit);
+    const SkyBound Bound = UsefulBound(Scene, Ents, Play.Found, Play.StartLo, Play.StartHi, Limit);
     BoundedWorld Bounded;
     struct Swapped
     {
@@ -2332,45 +2112,58 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
 
     // worldspawn: its keys, the world's brushes
     if (!Stage("reading the drawn world")) return false;
-    const ToolNames Tools(Scene.Collision);
+    // a world whose surfaces tell what they were, written as its source held it (MapRadiantRebuild.h):
+    // its brushes without the compiler's planes, its patches' collision left to them; swapped in as the
+    // cut world is
+    std::unique_ptr<WorldRebuild> Rebuild;
+    struct Replaced
+    {
+        Collision& C;
+        std::vector<Brush> Brushes;
+        std::vector<uint32_t> Triangles, Materials;
+        bool On = false;
+        void Flip()
+        {
+            std::swap(C.Brushes, Brushes), std::swap(C.Triangles, Triangles), std::swap(C.TriangleMaterials, Materials);
+            On = !On;
+        }
+        ~Replaced()
+        {
+            if (On) Flip();
+        }
+    } CollisionAside{ const_cast<Collision&>(Scene.Collision) };
+    if (Patches && WorldRebuild::Can(Scene))
+    {
+        Rebuild = std::make_unique<WorldRebuild>(Scene);
+        CollisionAside.Brushes = Rebuild->Clean(Scene.Collision.Brushes, Stats.Rebuild);
+        CollisionAside.Triangles = Scene.Collision.Triangles, CollisionAside.Materials = Scene.Collision.TriangleMaterials;
+        CollisionAside.Flip();
+    }
+    const ToolNames Tools(Scene.Collision, Rebuild.get()), ByContents(Scene.Collision);
     const CoveredTriangles Cover(Scene);
     Stats.TrianglesCovered = Cover.Count;
-    DrawnWorld Drawn(Scene, Stats.Textures, [&Cover](size_t O, size_t Si, size_t K) { return Cover.Covered(O, Si, K); });
+    DrawnWorld Drawn(Scene, Stats.Textures, [&](size_t O, size_t Si, size_t K) {
+        if (Cover.Covered(O, Si, K)) return true;
+        const WorldSurface* Was = Rebuild ? WorldRebuild::Told(Scene, Scene.Objects[O].Surfaces[Si], K) : nullptr;
+        return Was && Was->Was != WorldSurface::Kind::BrushFace;   // no brush's
+    });
     Stats.Textures.TrianglesDrawn = Drawn.Count();
-    // a patch per triangle only for a world Radiant can hold so: each patch is an object of its own
+    // patches only for a world Radiant can hold so (its triangles counted, before they are joined)
     // (MW4's mp_rex_transit, 5.8 million triangles: a 1.3 GB .map that Radiant could not open in
-    // 32 GB; and cod2map stops at 3 072 000 drawn triangles, MAX_MAP_TRIANGLES). Past MostPatches,
+    // 32 GB; and cod2map stops at 3 072 000 drawn triangles, MAX_MAP_TRIANGLES). Past MostPatchTriangles,
     // the world's models as without patches.
-    if (Patches && Drawn.Count() > MostPatches)
+    if (Patches && !Rebuild && Drawn.Count() > MostPatchTriangles)
     {
         Stats.PatchesRefused = Drawn.Count();
-        Stats.Warnings.push_back("a patch per triangle turned down: " + std::to_string(Drawn.Count()) + " drawn triangles, " +
-                                 std::to_string(MostPatches) + " at most as patches (Radiant could not hold the .map); written as the world's models");
+        Stats.Warnings.push_back("the world as patches turned down: " + std::to_string(Drawn.Count()) + " drawn triangles, " +
+                                 std::to_string(MostPatchTriangles) + " at most as patches (Radiant could not hold the .map); written as the world's models");
         Patches = false;
     }
     // the layered materials' later layers, drawn over them when the GDT defines their materials
     const BlendLayers Layers(Scene);
     Overlaying Ov;
     if (ForGdt) Ov.Layers = &Layers;
-    // MAX_MAP_MATERIALS (11776) and the linker's 65536 assets of a fast file (a material about four:
-    // itself, its images): the materials the map may name (the world's and the models', the
-    // overlays'); past Room, the overlays (the blend layers drawn over the world) left out first
-    if (Fitting && ForGdt)
-    {
-        std::set<std::string> Named;
-        for (const Mesh& M : Scene.Objects)
-            for (const Surface& S : M.Surfaces) Named.insert(S.Material);
-        for (const auto& [Name, Model] : Scene.Models)
-            for (const Surface& S : Model.Surfaces) Named.insert(S.Material);
-        const double Most = (std::min)(Room * Target->HardLimits().Materials, Room * Target->HardLimits().Assets / 4.0);
-        if ((double)(Named.size() + Layers.Layers) > Most && Layers.Layers)
-        {
-            Ov.Layers = nullptr;
-            Stats.Warnings.push_back(std::to_string(Named.size()) + " materials and " + std::to_string(Layers.Layers) +
-                                     " blend layers: the layers left out (Black Ops III's tools: " + std::to_string(Target->HardLimits().Materials) +
-                                     " materials, " + std::to_string(Target->HardLimits().Assets) + " assets in a fast file)");
-        }
-    }
+    if (ForGdt && !Compile.RoomForLayers(Scene, Layers.Layers)) Ov.Layers = nullptr;
     Stats.Layers = Layers.Layers, Stats.LayersNoColour = Layers.LayersNoColour;
     for (const Mesh& M : Scene.Objects)
         for (const Surface& S : M.Surfaces)
@@ -2395,291 +2188,93 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         }
     Begin(World, "worldspawn");
     size_t BrushNumber = 0;
-    // the clip map's brushes, those of more sides than the target's compiler takes left out
+    // the clip map's brushes, as the compiler takes them; which of them the .map keeps, and as what
     std::vector<Brush> FewSided;
-    const std::vector<Brush>* WorldBrushes = &Scene.Collision.Brushes;
-    if (const size_t Most = Target->MaxBrushSides();
-        std::any_of(WorldBrushes->begin(), WorldBrushes->end(), [Most](const Brush& B) { return B.Sides.size() > Most; }))
+    const std::vector<Brush>* WorldBrushes = Compile.SplitBrushes(Scene.Collision.Brushes, Patches, FewSided) ? &FewSided : &Scene.Collision.Brushes;
+    const BrushPlan Plan = Compile.PlanBrushes(Scene, Ents, World, *WorldBrushes, [&Tools](const Brush& B, const BrushSide& S) { return Tools.Of(B, S); }, Patches);
+    std::vector<PatchGrid> Grids;   // the world's, put back (Rebuild)
+    std::vector<PatchLook> GridLooks;
     {
-        for (const Brush& B : *WorldBrushes)
-            if (B.Sides.size() <= Most) FewSided.push_back(B);
-            else Stats.BrushesManySided++;
-        WorldBrushes = &FewSided;
-    }
-    // ---- the brushes fitted to Black Ops III's compiler (graywolf-tools/docs/bo3-modtools-limits.md):
-    // past Room of a limit, what counts less to a player goes first, each step told in a warning
-    const IRadiantTarget::Limits Lim = Target->HardLimits();
-    // how far a point is from where players play (0 within it); without starts, from the
-    // collision's middle
-    V3 Middle = { 0, 0, 0 };
-    if (!PlayArea.Found && !Scene.Collision.Vertices.empty())
-    {
-        const auto& Cv = Scene.Collision.Vertices;
-        for (size_t I = 0; I + 2 < Cv.size(); I += 3)
-            for (int A = 0; A < 3; A++) Middle[A] += Cv[I + A] / (double)(Cv.size() / 3);
-    }
-    const auto Far = [&](const V3& P) {
-        if (!PlayArea.Found) return Length(Sub(P, Middle));
-        double D2 = 0;
-        for (int A = 0; A < 3; A++)
-        {
-            const double D = P[A] < PlayArea.Lo[A] ? PlayArea.Lo[A] - P[A] : P[A] > PlayArea.Hi[A] ? P[A] - PlayArea.Hi[A] : 0.0;
-            D2 += D * D;
-        }
-        return std::sqrt(D2);
-    };
-    // the brush models the entities name, with their brushes of few enough sides
-    std::vector<size_t> ModelsNamed;
-    {
-        std::set<size_t> Seen;
-        for (const Entity& E : Ents)
-        {
-            const auto Model = E.find("model");
-            if (&E == World || Model == E.end() || Model->second.empty() || Model->second[0] != '*') continue;
-            const size_t N = (size_t)std::strtoul(Model->second.c_str() + 1, nullptr, 10);
-            if (N < Scene.Collision.Models.size() && !Scene.Collision.Models[N].empty() && Seen.insert(N).second) ModelsNamed.push_back(N);
-        }
-    }
-    const auto FewEnough = [&](const Brush& B) { return B.Sides.size() <= Target->MaxBrushSides(); };
-    // each brush's planes as cod2map makes them (MapRadiantPlanes.h); the world's, then the models'
-    // (where they stand), then the triggers'
-    struct Pooled
-    {
-        const Brush* B = nullptr;
-        size_t Model = 0;   // 0: the world's
-        V3 Centre = { 0, 0, 0 };
-        CompilerBrush Planes;
-    };
-    std::vector<Pooled> Pool;
-    for (const Brush& B : *WorldBrushes) Pool.push_back({ &B, 0 });
-    // where each brush model stands (its entity's origin, then its axis): its brushes are counted as
-    // written there
-    std::map<size_t, std::array<float, 12>> ModelPlace;
-    for (const Entity& E : Ents)
-        if (const auto M = E.find("model"); M != E.end() && !M->second.empty() && M->second[0] == '*')
-        {
-            float O[3] = { 0, 0, 0 }, Ang[3] = { 0, 0, 0 }, Axis[9];
-            EntityFloats(E, "origin", O, 3);
-            EntityFloats(E, "angles", Ang, 3);
-            AnglesToAxis(Ang, Axis);
-            std::array<float, 12> P;
-            for (int K = 0; K < 3; K++) P[K] = O[K];
-            for (int K = 0; K < 9; K++) P[3 + K] = Axis[K];
-            ModelPlace.try_emplace((size_t)std::strtoul(M->second.c_str() + 1, nullptr, 10), P);
-        }
-    for (const size_t N : ModelsNamed)
-        for (const Brush& B : Scene.Collision.Models[N])
-            if (FewEnough(B)) Pool.push_back({ &B, N });
-    const size_t Movable = Pool.size();
-    for (const auto& Volumes : Scene.Collision.Triggers)
-        for (const Brush& B : Volumes)
-            if (FewEnough(B)) Pool.push_back({ &B, (size_t)-1 });
-    {
-        struct None {};
-        ParallelFor<None>(Pool.size(), 64, [&](size_t I, None&) {
-            Brush Moved = *Pool[I].B;
-            if (const auto At = ModelPlace.find(Pool[I].Model); Pool[I].Model && At != ModelPlace.end())
-                for (auto& S : Moved.Sides)
-                {
-                    // as PrepareBrush moves it: N' = Axis^T N, D' = D + N' . O
-                    const float* Axis = At->second.data() + 3;
-                    const float N[3] = { S.Normal[0], S.Normal[1], S.Normal[2] };
-                    for (int K = 0; K < 3; K++) S.Normal[K] = N[0] * Axis[K] + N[1] * Axis[3 + K] + N[2] * Axis[6 + K];
-                    S.Dist += S.Normal[0] * At->second[0] + S.Normal[1] * At->second[1] + S.Normal[2] * At->second[2];
-                }
-            Pool[I].Planes = CompilerPlanes(Moved);
-            const std::vector<BrushFace> Faces = BrushFaces(Moved);
-            size_t N = 0;
-            for (const BrushFace& F : Faces)
-                for (const V3& P : F.Points) Pool[I].Centre = Add(Pool[I].Centre, P), N++;
-            if (N) Pool[I].Centre = Mul(Pool[I].Centre, 1.0 / (double)N);
-        });
-    }
-    // Converted: world brushes written as collision patches instead (no plane, no node);
-    // Stripped: brush models left their drawn triangles only
-    std::vector<char> Converted(WorldBrushes->size(), 0);
-    std::set<size_t> Stripped;
-    const auto Count = [&]() {
-        // a brush model's brushes are planes twice to cod2map: as written (where it stands) and
-        // found again at its origin (0x1400a45c0)
-        std::vector<const CompilerBrush*> Kept;
-        std::vector<CompilerPlane> Again;
-        for (size_t I = 0; I < Pool.size(); I++)
-        {
-            if (I < Converted.size() ? Converted[I] : Stripped.count(Pool[I].Model) != 0) continue;
-            Kept.push_back(&Pool[I].Planes);
-            if (const auto At = ModelPlace.find(Pool[I].Model); I >= Converted.size() && At != ModelPlace.end())
-                for (const auto* List : { &Pool[I].Planes.Sides, &Pool[I].Planes.Bevels })
-                    for (CompilerPlane P : *List)
-                    {
-                        P.D -= P.N[0] * At->second[0] + P.N[1] * At->second[1] + P.N[2] * At->second[2];
-                        Again.push_back(P);
-                    }
-        }
-        return CountPlanes(Kept, Again);
-    };
-    // the count planned here runs about 6 % under the .map's (the points written on a grid, the
-    // triggers counted as they stand): planned counts taken 10 % higher
-    constexpr double Planned = 1.1;
-    const auto OverPlanes = [&](const PlaneCount& C) {
-        return Fitting && ((double)C.Slots * Planned > Room * Lim.PlaneSlots || (double)C.SidePlanes * Planned > Room * 0x20000 ||
-                           (double)C.Brushes + 6 > Room * Lim.Brushes || (double)C.CollisionSides * Planned > Room * Lim.BrushSides);
-    };
-    PlaneCount Planes = Count();
-    const PlaneCount PlanesBefore = Planes;
-    {
-        // the world's brushes by distance from play, farthest first (those outside it, then those
-        // inside), a twentieth of the world at a time; then, last, the brush models (most planes
-        // first): doors, lifts and movers keep their collision while the world can give
-        std::vector<size_t> Outside, Inside;
-        for (size_t I = 0; I < Converted.size(); I++) (Far(Pool[I].Centre) > 0 ? Outside : Inside).push_back(I);
-        const auto Farthest = [&](std::vector<size_t>& L, bool FromMiddle) {
-            const V3 Mid = PlayArea.Found ? V3{ (PlayArea.Lo[0] + PlayArea.Hi[0]) / 2, (PlayArea.Lo[1] + PlayArea.Hi[1]) / 2, (PlayArea.Lo[2] + PlayArea.Hi[2]) / 2 } : Middle;
-            std::stable_sort(L.begin(), L.end(), [&](size_t A, size_t B) {
-                const double Da = FromMiddle ? Length(Sub(Pool[A].Centre, Mid)) : Far(Pool[A].Centre);
-                const double Db = FromMiddle ? Length(Sub(Pool[B].Centre, Mid)) : Far(Pool[B].Centre);
-                return Da > Db;
-            });
-        };
-        const size_t Step = (std::max)((size_t)1, Converted.size() / 20);
-        const auto Convert = [&](std::vector<size_t>& L) {
-            for (size_t At = 0; At < L.size() && OverPlanes(Planes);)
-            {
-                for (const size_t End = (std::min)(L.size(), At + Step); At < End; At++) Converted[L[At]] = 1;
-                Planes = Count();
-            }
-        };
-        if (OverPlanes(Planes))
-        {
-            Farthest(Outside, false);
-            Convert(Outside);
-        }
-        if (OverPlanes(Planes))
-        {
-            Farthest(Inside, true);
-            Convert(Inside);
-        }
-        if (OverPlanes(Planes))
-        {
-            std::vector<std::pair<size_t, size_t>> Own;   // a model's own slots, the model
-            for (const size_t N : ModelsNamed)
-            {
-                std::vector<const CompilerBrush*> Of;
-                for (size_t I = Converted.size(); I < Movable; I++)
-                    if (Pool[I].Model == N) Of.push_back(&Pool[I].Planes);
-                Own.push_back({ CountPlanes(Of).Slots, N });
-            }
-            std::stable_sort(Own.begin(), Own.end(), [](const auto& A, const auto& B) { return A.first > B.first; });
-            for (const auto& [Taken, N] : Own)
-            {
-                if (!OverPlanes(Planes)) break;
-                Stripped.insert(N);
-                Stats.BrushesOverBudget += Scene.Collision.Models[N].size();
-                Planes = Count();
-            }
-        }
-    }    Stats.BrushesAsPatches = (size_t)std::count(Converted.begin(), Converted.end(), 1);
-    Stats.PlaneSlotsPlanned = Planes.Slots;
-    if (Stats.BrushesAsPatches || !Stripped.empty())
-        Stats.Warnings.push_back("brushes fitted to Black Ops III's cod2map: " + std::to_string(PlanesBefore.Slots) + " plane slots, " +
-                                 std::to_string(PlanesBefore.SidePlanes) + " planes written, " + std::to_string(PlanesBefore.Brushes) + " brushes -> " +
-                                 std::to_string(Planes.Slots) + ", " + std::to_string(Planes.SidePlanes) + ", " + std::to_string(Planes.Brushes) + ": " +
-                                 std::to_string(Stats.BrushesAsPatches) + " world brushes made collision patches (farthest from play first), " +
-                                 std::to_string(Stripped.size()) + " brush models left their drawn triangles (limits " + std::to_string(Lim.PlaneSlots) +
-                                 " slots, 131072 planes, " + std::to_string(Lim.Brushes) + " brushes)");
-    // the collision a converted brush keeps: its faces' triangles, as the collision triangles' patches
-    std::vector<std::array<V3, 3>> BrushCollision;
-    for (size_t I = 0; I < Converted.size(); I++)
-    {
-        if (!Converted[I]) continue;
-        const Brush& B = *Pool[I].B;
-        bool Collides = false;
-        for (const BrushSide& S : B.Sides)
-        {
-            const std::string N = Tools.Of(B, S);
-            Collides = Collides || N == "caulk" || N.rfind("clip", 0) == 0;
-        }
-        if (!Collides) continue;
-        for (const BrushFace& F : BrushFaces(B))
-            for (size_t K = 1; K + 1 < F.Points.size(); K++) BrushCollision.push_back({ F.Points[0], F.Points[K], F.Points[K + 1] });
-    }
-    // a level whose game gives no collision (MW4's clip map is not read): its world's drawn triangles
-    // collide instead (as drawn, facing their front), fitted below like the rest, nearest play first.
-    // A drawn triangle turns clockwise seen from its front, a collision one counter-clockwise (it
-    // faces along (b - a) x (c - a): the patches and prisms below): each turned round. Taken as
-    // drawn, every patch faced down and every prism stood 2 units out of its surface.
-    size_t DrawnAsCollision = 0;
-    if (Fitting && Scene.Collision.Triangles.empty() && Scene.Collision.Brushes.empty())
-        for (const Mesh& M : Scene.Objects)
-        {
-            if (DrawnWorld::Owner(M.Name)) continue;
-            for (const Surface& S : M.Surfaces)
-            {
-                if (NoSurface(Scene, S.Material)) continue;
-                for (size_t K = 0; K + 2 < S.Indices.size(); K += 3)
-                {
-                    const uint32_t* I = &S.Indices[K];
-                    if (I[0] >= S.Vertices.size() || I[1] >= S.Vertices.size() || I[2] >= S.Vertices.size()) continue;
-                    std::array<V3, 3> T;
-                    for (int J = 0; J < 3; J++) T[J] = { S.Vertices[I[J]].Pos[0], S.Vertices[I[J]].Pos[1], S.Vertices[I[J]].Pos[2] };
-                    if (!Within(T[0]) || !Within(T[1]) || !Within(T[2])) continue;
-                    std::swap(T[1], T[2]);
-                    BrushCollision.push_back(T);
-                    DrawnAsCollision++;
-                }
-            }
-        }
-    if (DrawnAsCollision)
-        Stats.Warnings.push_back("no collision read for this game: the world's " + std::to_string(DrawnAsCollision) + " drawn triangles collide instead");
-    // MAX_MAP_NODES (0x8000) and MAX_MAP_LEAFS: Black Ops III's BSP is split by the brushes' sides but
-    // clip ones (a field of clip brushes made 6 nodes where caulk ones made more than 32768). Its
-    // nodes measured against those sides: up to 1.48 a side (BO4's mp_frenetic); past Room of the
-    // limit at 1.6 a side, the brushes farthest from play keep clip sides only (Flat), untextured.
-    std::set<const Brush*> Flat;
-    {
-        constexpr double NodesPerSide = 1.6;
-        const auto Structural = [&](const Brush& B) {
-            for (const BrushSide& S : B.Sides)
-                if (Tools.Of(B, S).rfind("clip", 0) != 0) return true;
-            return false;
-        };
-        std::vector<std::pair<double, size_t>> Kept;   // distance from play, pool index
-        size_t Sides = 6 * 6;   // the sky box's
-        for (size_t I = 0; I < Pool.size(); I++)
-        {
-            if (I < Converted.size() ? Converted[I] : Stripped.count(Pool[I].Model) != 0) continue;
-            if (!Structural(*Pool[I].B)) continue;
-            Sides += Pool[I].B->Sides.size();
-            Kept.push_back({ Far(Pool[I].Centre), I });
-        }
-        const double Budget = Room * 0x8000 / NodesPerSide;
-        Stats.StructuralSides = Sides;
-        if (Fitting && (double)Sides > Budget)
-        {
-            std::stable_sort(Kept.begin(), Kept.end());
-            size_t Running = 6 * 6;
-            for (const auto& [D, I] : Kept)
-            {
-                Running += Pool[I].B->Sides.size();
-                if ((double)Running > Budget) Flat.insert(Pool[I].B);
-            }
-            Stats.BrushesFlat = Flat.size();
-            Stats.Warnings.push_back("brushes kept out of Black Ops III's BSP: " + std::to_string(Sides) + " sides would split it (MAX_MAP_NODES " +
-                                     std::to_string(0x8000) + ", 1.6 a side at most): " +
-                                     std::to_string(Flat.size()) + " brushes farthest from play made clip only, their faces drawn by the world's models");
-        }
-    }
-    {
+        const Maps::Texturing Untextured{ nullptr, ForGdt, 0, nullptr, nullptr, Fitting };
         constexpr const char* Texturing = "texturing the world's brushes";
         std::vector<const Brush*> Written;
         for (size_t I = 0; I < WorldBrushes->size(); I++)
-            if (!Converted[I]) Written.push_back(&(*WorldBrushes)[I]);
+            if (!Plan.Converted[I]) Written.push_back(&(*WorldBrushes)[I]);
         std::vector<PreparedBrush> Prepared;
         if (!Stage(Texturing, 0, Written.size()) ||
-            !PrepareBrushes(Written, Tools, Tex, Prepared, [&](size_t Done) { return Stage(Texturing, Done, Written.size()); }, Flat))
+            !PrepareBrushes(Written, Tools, Rebuild ? Untextured : Tex, Prepared, [&](size_t Done) { return Stage(Texturing, Done, Written.size()); }, Plan.Flat))
             return false;
+        const auto SkipDrawn = [&](size_t O, size_t Si, size_t K) {
+            const Surface& S = Scene.Objects[O].Surfaces[Si];
+            return Cover.Covered(O, Si, K) || NoSurface(Scene, S.Material) || FateOf(S, K) != Fate::Patch;
+        };
+        std::vector<Brush> Uncollided;   // brushes the clip map does not hold, after its own
+        const auto TextureBrushes = [&](size_t From) {
+            std::vector<WorldRebuild::Face> Faces;
+            std::vector<std::pair<size_t, size_t>> Of;   // brush, face
+            for (size_t I = From; I < Prepared.size(); I++)
+            {
+                const PreparedBrush& B = Prepared[I];
+                if (!B.Written || !WorldRebuild::Drawn(Written[I]->Contents) || Plan.Flat.count(Written[I])) continue;
+                for (size_t K = 0; K < B.Faces.size(); K++)
+                {
+                    const BrushSide& S = Written[I]->Sides[B.Faces[K].Side];
+                    const V3 N = { S.Normal[0], S.Normal[1], S.Normal[2] };
+                    const double L = Length(N);
+                    Faces.push_back({ B.Faces[K].Points, Mul(N, 1.0 / L), ReadBack(B.Points[K]), S.Dist / L });
+                    Of.emplace_back(I, K);
+                }
+            }
+            std::vector<SideTexture> Textures;
+            if (!Rebuild->Texture(Drawn, Faces, Textures, Stats.Textures, Stats.Rebuild, [&](size_t Done) { return Stage("the drawn faces of the brushes", Done, Faces.size()); }))
+                return false;
+            std::set<size_t> Any;
+            for (size_t I = 0; I < Of.size(); I++)
+                if (!Textures[I].Material.empty())
+                {
+                    PreparedBrush& B = Prepared[Of[I].first];
+                    B.Textures[Of[I].second] = std::move(Textures[I]), B.Textured[Of[I].second] = 1;
+                    Any.insert(Of[I].first);
+                }
+            for (const size_t I : Any)
+                for (size_t K = 0; K < Prepared[I].Names.size(); K++)
+                    if (!Prepared[I].Textured[K]) Prepared[I].Names[K] = "caulk";
+            Stats.Textures.Sides += Faces.size(), Stats.Textures.SidesTextured = Stats.Rebuild.FacesDrawn, Stats.Textures.BrushesTextured += Any.size();
+            return true;
+        };
+        if (Rebuild)
+        {
+            if (!TextureBrushes(0)) return false;
+            if (!Stage("the brushes nothing collides with", 0, 0)) return false;
+            // (not when the map is fitted to the compiler: their sides would split its BSP past what was planned)
+            if (!Fitting) Uncollided = Rebuild->Uncollided(SkipDrawn, Stats.Rebuild);
+            std::vector<const Brush*> More;
+            for (const Brush& B : Uncollided) More.push_back(&B);
+            std::vector<PreparedBrush> Also;
+            if (!PrepareBrushes(More, Tools, Untextured, Also, {}, Plan.Flat)) return false;
+            const size_t From = Prepared.size();
+            Written.insert(Written.end(), More.begin(), More.end());
+            Prepared.insert(Prepared.end(), std::make_move_iterator(Also.begin()), std::make_move_iterator(Also.end()));
+            if (!TextureBrushes(From)) return false;
+            Compile.Caulk(Prepared);
+        }
         for (const PreparedBrush& B : Prepared)
             if (CommitBrush(Out, B, BrushNumber, Stats, Tex)) BrushNumber++;
+        if (Patches) Stats.SidesHidden = HiddenSides(Prepared);
+        if (Rebuild)
+        {
+            if (!Rebuild->Patches(Drawn, SkipDrawn, CollisionAside.C.Triangles, CollisionAside.C.TriangleMaterials, MostPatches, Compile.Bridges(), Grids, GridLooks, Stats.Rebuild,
+                                  [&](size_t Done) { return Stage("joining the world's patches", Done, Stats.Rebuild.OnPatches + Stats.Rebuild.Cut); }))
+                return false;
+            Compile.TellBridges();
+            if (Grids.size() > MostPatches)
+            {
+                Stats.PatchesRefused = Grids.size();
+                Stats.Warnings.push_back("the world's patches turned down: " + std::to_string(Grids.size()) + " of them, " + std::to_string(MostPatches) +
+                                         " at most (Radiant could not hold the .map); what no brush draws written as the world's models");
+                Grids.clear();
+            }
+        }
     }
     // an outer sky box around everything the level holds (cut to its bound above, the entities
     // too): Black Ops III's compiler seals the level with sky brushes alone (a source sealed by
@@ -2708,6 +2303,11 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             constexpr double Margin = 1024, Thick = 64;
             for (int A = 0; A < 3; A++) Lo[A] = std::floor(Lo[A] - Margin), Hi[A] = std::ceil(Hi[A] + Margin);
             Stats.SkyBoxSize = (size_t)(std::max)({ Hi[0] - Lo[0], Hi[1] - Lo[1], Hi[2] - Lo[2] });
+            const auto Box = [&](const double* From, const double* To, uint32_t Contents, const char* Material) {
+                if (!WriteBrush(Out, BoxBrush(From, To, Contents, Material), BrushNumber, nullptr, nullptr, Tools, Material, Stats)) return;
+                BrushNumber++;
+                Stats.Brushes--, Stats.SkyboxBrushes++;   // not the clip map's
+            };
             // a slab per side of the box, each the box's full size across, Thick deep outside it
             for (int A = 0; A < 3; A++)
                 for (int Far = 0; Far < 2; Far++)
@@ -2716,24 +2316,18 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
                     for (int K = 0; K < 3; K++) SLo[K] = Lo[K] - Thick, SHi[K] = Hi[K] + Thick;
                     if (Far) SLo[A] = Hi[A];
                     else SHi[A] = Lo[A];
-                    Brush Slab;
-                    Slab.Contents = 0x800;   // sky
-                    for (int K = 0; K < 3; K++)
-                        for (int Sign = -1; Sign <= 1; Sign += 2)
-                        {
-                            BrushSide S;
-                            S.Normal[0] = S.Normal[1] = S.Normal[2] = 0;
-                            S.Normal[K] = (float)Sign;
-                            S.Dist = (float)(Sign > 0 ? SHi[K] : -SLo[K]);
-                            S.Material = "sky";
-                            Slab.Sides.push_back(S);
-                        }
-                    if (WriteBrush(Out, Slab, BrushNumber, nullptr, nullptr, Tools, "sky", Stats))
-                    {
-                        BrushNumber++;
-                        Stats.Brushes--, Stats.SkyboxBrushes++;   // not the clip map's
-                    }
+                    Box(SLo, SHi, 0x800, "sky");
                 }
+            // the game's own source has a brush of it round the level (its zone keeps the entity without a
+            // shape): with one, cod2map splits the BSP by the sky's sides alone ("restricting BSP to sky
+            // brushes"), 31 nodes for zm_factory; without it the world's brushes pass MAX_MAP_NODES
+            if (Patches)
+            {
+                constexpr double Inside = 32;
+                double From[3], To[3];
+                for (int K = 0; K < 3; K++) From[K] = Lo[K] + Inside, To[K] = Hi[K] - Inside;
+                Box(From, To, 0x1, "umbra_volume");
+            }
         }
     }
     Out += "}\n";
@@ -2745,11 +2339,8 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
     constexpr double Thick = 2.0;   // how deep a prism is
     const auto& Tv = Scene.Collision.Vertices;
     bool Stopped = false;   // cancelled within Prisms
-    // the patches' collision corners, once each (to a thousandth of a unit): MAX_MAP_COLLISIONVERTS's count
-    std::set<std::array<int64_t, 3>> CollisionCorners;
-    const auto Corner3 = [&CollisionCorners](const V3& P) {
-        CollisionCorners.insert({ std::llround(P[0] * 1000.0), std::llround(P[1] * 1000.0), std::llround(P[2] * 1000.0) });
-    };
+    CornerSet CollisionCorners;
+    const auto Corner3 = [&CollisionCorners](const V3& P) { CollisionCorners.insert(CornerKey(P)); };
     const auto Prisms = [&](const std::vector<uint32_t>& Tris, size_t& Number) {
         std::map<std::array<float, 9>, size_t> Seen;   // corners, sorted -> the triangle written
         std::vector<char> Kept(Tris.size() / 3, 1);
@@ -2789,9 +2380,6 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         // a wall written as one turns into a lid at its top (a ring of walls round shipment's yard
         // roofed it at 272): the steep triangles go straight to the prisms.
         constexpr double Steep = 0.5;   // |normal z| below this (60 degrees from up): a wall
-        // the triangles (the converted brushes' faces after the collision's), within Room of
-        // cod2map's collision triangles (its indices, three a triangle: 0xc0000) and vertices
-        // (0x40000): past it, those farthest from play left out (no player reaches them)
         // Each triangle's tool: what Black Ops III's tools give its material's content flags, as a
         // brush's (ToolNames), when the game's reader names the triangles' materials (the clip
         // map's AABB tree). A surface the player stood on (solid) clip_full; one that only stopped
@@ -2813,7 +2401,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
                 // for leaves its flags make weaponClip (0x2080), and the flags are what the game used
                 Brush B;
                 B.Contents = Scene.Collision.Materials[Tm[T]].second;
-                std::string N = Tools.Of(B, BrushSide());
+                std::string N = ByContents.Of(B, BrushSide());
                 // a triangle no bit of which stops anything (Ghosts' water sheets and grass cards)
                 // collides with nothing
                 if (!Collision::Stops(B.Contents)) N = "nodraw_notsolid";
@@ -2843,89 +2431,9 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             Tris3.push_back({ Corner(T, 0), Corner(T, 1), Corner(T, 2) });
             Tool3.push_back(Tool);
         }
-        Tris3.insert(Tris3.end(), BrushCollision.begin(), BrushCollision.end());
+        Tris3.insert(Tris3.end(), Plan.Collision.begin(), Plan.Collision.end());
         Tool3.resize(Tris3.size(), 0);
-        {
-            const double MostTris = Room * (std::min)((double)Lim.CollisionTriangles, 0xc0000 / 3.0), MostCorners = Room * Lim.CollisionVertices;
-            std::set<std::array<int64_t, 3>> Corners;
-            const auto Key = [](const V3& P) { return std::array<int64_t, 3>{ std::llround(P[0] * 1000.0), std::llround(P[1] * 1000.0), std::llround(P[2] * 1000.0) }; };
-            for (const auto& T : Tris3)
-                for (const V3& P : T) Corners.insert(Key(P));
-            if (Fitting && (double)Tris3.size() > MostTris || (double)Corners.size() > MostCorners)
-            {
-                std::vector<std::pair<double, size_t>> Order;
-                for (size_t I = 0; I < Tris3.size(); I++)
-                {
-                    const auto& T = Tris3[I];
-                    Order.push_back({ (std::min)({ Far(T[0]), Far(T[1]), Far(T[2]) }), I });
-                }
-                std::stable_sort(Order.begin(), Order.end());
-                std::vector<std::array<V3, 3>> Fit;
-                std::vector<int> FitTool;
-                Corners.clear();
-                for (const auto& [D, I] : Order)
-                {
-                    size_t New = 0;
-                    for (const V3& P : Tris3[I]) New += !Corners.count(Key(P));
-                    if ((double)Fit.size() + 1 > MostTris || (double)(Corners.size() + New) > MostCorners) break;
-                    for (const V3& P : Tris3[I]) Corners.insert(Key(P));
-                    Fit.push_back(Tris3[I]);
-                    FitTool.push_back(Tool3[I]);
-                }
-                Tool3 = std::move(FitTool);
-                Stats.CollisionFitted = Tris3.size() - Fit.size();
-                Stats.CollisionOutsidePlay = Stats.CollisionFitted;
-                Stats.Warnings.push_back("collision fitted to Black Ops III's cod2map: " + std::to_string(Tris3.size()) + " triangles -> " +
-                                         std::to_string(Fit.size()) + ", those farthest from play left out (" + std::to_string((size_t)MostTris) +
-                                         " triangles, " + std::to_string((size_t)MostCorners) + " vertices at most)");
-                Tris3 = std::move(Fit);
-            }
-        }
-        // the triangles of one plane and one tool: cod2map merges them into concave windings as a
-        // group of at most 32768 (MAX_WINDINGS_PER_CONCAVE_GROUP, "Try -blocksize 0", its fragments
-        // counted), the compile ending past it. A level's flat ground in one mesh crosses it (MW4
-        // shipment's Havok ground at z 0: 26000 patches over 6700 by 6700 units): past half of it,
-        // those farthest from play left out.
-        if (Fitting)
-        {
-            constexpr size_t MostCoplanar = 16384;
-            using PlaneKey = std::tuple<int, int64_t, int64_t, int64_t, int64_t>;   // tool, normal, distance
-            std::map<PlaneKey, std::vector<size_t>> OnPlane;
-            for (size_t I = 0; I < Tris3.size(); I++)
-            {
-                const auto& T = Tris3[I];
-                V3 N = Cross(Sub(T[1], T[0]), Sub(T[2], T[0]));
-                const double L = Length(N);
-                if (!(L > 0)) continue;
-                N = Mul(N, 1.0 / L);
-                // a plane either way round: the same plane to cod2map
-                if (N[2] < 0 || (N[2] == 0 && (N[1] < 0 || (N[1] == 0 && N[0] < 0)))) N = Mul(N, -1.0);
-                OnPlane[{ Tool3[I], std::llround(N[0] * 100.0), std::llround(N[1] * 100.0), std::llround(N[2] * 100.0), std::llround(Dot(N, T[0])) }]
-                    .push_back(I);
-            }
-            std::vector<char> Drop(Tris3.size(), 0);
-            size_t Dropped = 0;
-            for (auto& [Key, Of] : OnPlane)
-            {
-                if (Of.size() <= MostCoplanar) continue;
-                std::vector<std::pair<double, size_t>> Order;
-                for (const size_t I : Of) Order.push_back({ (std::min)({ Far(Tris3[I][0]), Far(Tris3[I][1]), Far(Tris3[I][2]) }), I });
-                std::stable_sort(Order.begin(), Order.end());
-                for (size_t K = MostCoplanar; K < Order.size(); K++) Drop[Order[K].second] = 1, Dropped++;
-            }
-            if (Dropped)
-            {
-                std::vector<std::array<V3, 3>> Kept;
-                std::vector<int> KeptTool;
-                for (size_t I = 0; I < Tris3.size(); I++)
-                    if (!Drop[I]) Kept.push_back(Tris3[I]), KeptTool.push_back(Tool3[I]);
-                Stats.CollisionCoplanarLeftOut = Dropped;
-                Stats.Warnings.push_back("collision fitted to Black Ops III's cod2map: " + std::to_string(Dropped) + " triangles left out of planes holding over " +
-                                         std::to_string(MostCoplanar) + " of one tool (those farthest from play; its concave windings stop at 32768 a plane)");
-                Tris3 = std::move(Kept);
-                Tool3 = std::move(KeptTool);
-            }
-        }
+        Compile.Collision(Tris3, Tool3);
         // a tool's triangles apart from another's: a grid or a polygon of one tool
         const auto Blocks = [](const std::string& Tool) {
             return Tool == "clip_full" || Tool == "clip" || Tool == "clip_player" || Tool == "clip_player_vehicle" || Tool == "clip_nosight";
@@ -2984,38 +2492,13 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             PolygonTool.insert(PolygonTool.end(), Of.size(), K);
             Polygons.insert(Polygons.end(), std::make_move_iterator(Of.begin()), std::make_move_iterator(Of.end()));
         }
-        // Past the target's budget of plane slots (the prisms' with the clip map's brushes', as
-        // cod2map makes them: MapRadiantPlanes.h), the polygons as patches instead, a triangle
-        // each (a fan of the polygon), which take no plane: cod2map ends at MAX_MAP_PLANES (131072)
-        // for Ghosts' and AW's collision, at MAX_MAP_PLANES_COMPILE for BO2's zm_transit. A patch
-        // of one triangle cannot roof anything as a grid of walls did.
-        const double Budget = Target->CollisionPlaneBudget();
-        bool AsPatches = !Polygons.empty() && Budget <= 0;
-        if (!Polygons.empty() && Budget > 0 && std::isfinite(Budget))
-        {
-            std::vector<CompilerBrush> Of(Scene.Collision.Brushes.size() + Polygons.size());
-            struct None {};
-            ParallelFor<None>(Of.size(), 64, [&](size_t I, None&) {
-                if (I < Scene.Collision.Brushes.size())
-                    Of[I] = CompilerPlanes(Scene.Collision.Brushes[I]);
-                else
-                {
-                    const Polygon& G = Polygons[I - Scene.Collision.Brushes.size()];
-                    Brush B;
-                    PolygonPrism(G.Loop, G.N, G.D, Thick, B);
-                    Of[I] = CompilerPlanes(B);
-                }
-            });
-            std::vector<const CompilerBrush*> All;
-            for (const CompilerBrush& B : Of) All.push_back(&B);
-            Stats.PrismPlaneSlots = CountPlanes(All).Slots;
-            AsPatches = (double)Stats.PrismPlaneSlots > Budget;
-            if (AsPatches)
-                Stats.Warnings.push_back("collision as patches, not prisms: " + std::to_string(Polygons.size()) + " prisms would take " +
-                                         std::to_string(Stats.PrismPlaneSlots) + " plane slots with the brushes (Black Ops III's cod2map: " +
-                                         std::to_string(0xa0000) + ")");
-        }
-        if (AsPatches)
+        // past the target's budget of plane slots, the polygons as patches instead, a triangle each (a fan of the
+        // polygon), which take no plane. A patch of one triangle cannot roof anything as a grid of walls did.
+        if (Compile.PrismsPastPlanes(Scene.Collision.Brushes, Polygons.size(), [&](size_t I) {
+                Brush B;
+                PolygonPrism(Polygons[I].Loop, Polygons[I].N, Polygons[I].D, Thick, B);
+                return B;
+            }))
         {
             std::vector<std::pair<std::array<const V3*, 3>, size_t>> Fan;   // a triangle, its tool
             for (size_t Gi = 0; Gi < Polygons.size(); Gi++)
@@ -3072,7 +2555,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             }
         }
     };
-    if (!Scene.Collision.Triangles.empty() || !BrushCollision.empty())
+    if (!Scene.Collision.Triangles.empty() || !Plan.Collision.empty())
     {
         Begin(nullptr, "func_group");
         BrushNumber = 0;
@@ -3085,9 +2568,6 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
     // the other entities; a brush entity's brushes moved to where it stands. Named: the models
     // they and the placements name, written as files below
     std::set<std::string> Named;
-    // cod2map's 1024 brush models that do not move (MAX non dyn entity brush models; which move is
-    // not known here, so every one counted): past Room of it, the later brush entities let go,
-    // kept as points, their drawn triangles the world's
     // the brush models whose drawn triangles are in their own space (IW's mp_flip: a rotating
     // object's at 0, its entity at 12242 -26537 -6906), not where their entity stands: their
     // patches and models moved there (a patch left at the origin, with the entity's brushes, made
@@ -3150,25 +2630,18 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         }
         Stats.BrushModelsPlaced = Local.size();
     }
-    std::set<const Entity*> LetGo;
+    std::vector<const Entity*> Brushy;   // the entities that hold brushes or a brush model's drawn triangles
+    for (const Entity& E : Ents)
     {
-        size_t Held = 0;
-        for (const Entity& E : Ents)
-        {
-            const auto Model = E.find("model");
-            if (&E == World || Model == E.end() || Model->second.empty() || (Model->second[0] != '*' && Model->second[0] != '?')) continue;
-            const size_t N = (size_t)std::strtoul(Model->second.c_str() + 1, nullptr, 10);
-            const bool Brushy = Model->second[0] == '?' ? N < Scene.Collision.Triggers.size() && !Scene.Collision.Triggers[N].empty()
-                                                         : (N < Scene.Collision.Models.size() && !Scene.Collision.Models[N].empty() && !Stripped.count(N)) ||
-                                                               (N > 0 && Owners.count((uint32_t)N));
-            if (!Brushy) continue;
-            if ((double)++Held > Room * Lim.BrushModels && Fitting) LetGo.insert(&E);
-        }
-        Stats.BrushEntitiesDropped = LetGo.size();
-        if (!LetGo.empty())
-            Stats.Warnings.push_back(std::to_string(Held) + " brush entities, " + std::to_string(LetGo.size()) + " let go (kept as points) under cod2map's " +
-                                     std::to_string(Lim.BrushModels) + " brush models that do not move");
+        const auto Model = E.find("model");
+        if (&E == World || Model == E.end() || Model->second.empty() || (Model->second[0] != '*' && Model->second[0] != '?')) continue;
+        const size_t N = (size_t)std::strtoul(Model->second.c_str() + 1, nullptr, 10);
+        if (Model->second[0] == '?' ? N < Scene.Collision.Triggers.size() && !Scene.Collision.Triggers[N].empty()
+                                    : (N < Scene.Collision.Models.size() && !Scene.Collision.Models[N].empty() && !Plan.Stripped.count(N)) ||
+                                          (N > 0 && Owners.count((uint32_t)N)))
+            Brushy.push_back(&E);
     }
+    const std::set<const Entity*> LetGo = Compile.BrushEntities(Brushy);
     for (const Entity& E : Ents)
     {
         if (!Stage("the entities", (size_t)(&E - Ents.data()), Ents.size())) return false;
@@ -3177,15 +2650,16 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         // to where the entity stands
         const auto Model = E.find("model");
         const char Kind = Model != E.end() && !Model->second.empty() ? Model->second[0] : 0;
-        const bool BrushEntity = Kind == '*' || Kind == '?';
-        const std::vector<std::vector<Brush>>& From = Kind == '?' ? Scene.Collision.Triggers : Scene.Collision.Models;
+        const bool Volume = Kind == '!' && Source;   // a volume of its source's
+        const bool BrushEntity = Kind == '*' || Kind == '?' || Volume;
+        const std::vector<std::vector<Brush>>& From = Volume ? Source->Volumes : Kind == '?' ? Scene.Collision.Triggers : Scene.Collision.Models;
         size_t N = 0;
         if (BrushEntity)
         {
             N = (size_t)std::strtoul(Model->second.c_str() + 1, nullptr, 10);
             // a brush model without brushes still holds its drawn triangles' patches
             const bool HasDrawn = Kind == '*' && N > 0 && Owners.count((uint32_t)N);
-            if (((N >= From.size() || From[N].empty() || (Kind == '*' && Stripped.count(N))) && !HasDrawn) || LetGo.count(&E))
+            if (((N >= From.size() || From[N].empty() || (Kind == '*' && Plan.Stripped.count(N))) && !HasDrawn) || LetGo.count(&E))
             {
                 // no brush to give it: kept without its "*N", which would name a brush model the
                 // compiler never makes (it skips an entity without brushes) and BO3 reads past its
@@ -3220,20 +2694,24 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             // a trigger's brushes are its volume, whatever the clip map gives them
             const auto Class = E.find("classname");
             const bool Trigger = Kind == '?' || (Class != E.end() && Class->second.rfind("trigger", 0) == 0);
+            // a script's zone (BO3's own maps: "volume", seen through in its Radiant; caulk hid the ground
+            // of zm_factory's yard from outside its zones)
+            const bool Zone = Class != E.end() && Class->second == "info_volume" && (Patches || Target->Fits());
             size_t Number = 0;
             // a brush model's brushes take the materials its drawn triangles give them, the others patches
             const Texturing Own{ Kind == '*' ? Tex.Drawn : nullptr, ForGdt, (uint32_t)N, &Stats.EntityTextures, &Hidden, Fitting };
-            if (N < From.size() && !(Kind == '*' && Stripped.count(N)))
+            if (N < From.size() && !(Kind == '*' && Plan.Stripped.count(N)))
                 for (const Brush& B : From[N])
-                    if (FewEnough(B) && WriteBrush(Out, B, Number, Origin, Axis, Tools, Trigger ? "trigger" : "", Stats, Own, Flat.count(&B) != 0))
+                    if (Compile.FewEnough(B) && WriteBrush(Out, B, Number, Origin, Axis, Tools, Trigger ? "trigger" : Zone ? "volume" : Volume ? B.Sides[0].Material : "", Stats, Own, Plan.Flat.count(&B) != 0))
                     {
                         Number++;
+                        if (Volume) Stats.Brushes--;
                         if (Kind == '?') Stats.Brushes--, Stats.TriggerBrushes++;   // not the clip map's
                     }
             if (Kind == '*' && N > 0 && Patched.insert((uint32_t)N).second)
             {
                 const auto L = Local.find((uint32_t)N);
-                WritePatches(Out, Scene, Drawn, (uint32_t)N, ForGdt, Stats, Number, Ov, Cover, L == Local.end() ? nullptr : L->second.Place);
+                WritePatches(Out, Scene, Drawn, (uint32_t)N, ForGdt, Stats, Number, Ov, Cover, L == Local.end() ? nullptr : L->second.Place, false, nullptr, nullptr, Patches);
             }
             if (Number == 0)
             {
@@ -3273,20 +2751,10 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
                     V3 C = { 0, 0, 0 };
                     for (int J = 0; J < 3; J++)
                         for (int A = 0; A < 3; A++) C[A] += S.Vertices[S.Indices[K + J]].Pos[A] / 3.0;
-                    All.push_back({ Far(C), TriangleKey(Oi, Si, K / 3) });
+                    All.push_back({ Compile.Far(C), TriangleKey(Oi, Si, K / 3) });
                 }
             }
-        // and, fitted, half the draw surfaces at most (cod2map's MAX_MAP_DRAW_SURFS), the other half
-        // left to the brushes and the floors' occluder (a prism or a box under them, DrawSurfaces)
-        const size_t Most = Fitting ? (std::min)(MostPatches, (size_t)(Room * Lim.DrawSurfaces / 2)) : MostPatches;
-        if (All.size() > Most)
-        {
-            std::nth_element(All.begin(), All.begin() + Most, All.end());
-            for (size_t I = Most; I < All.size(); I++) FloorsInModels.insert(All[I].second);
-            Stats.FloorsInModels = FloorsInModels.size();
-            Stats.Warnings.push_back("floors as patches fitted: " + std::to_string(All.size()) + " floor triangles, the " + std::to_string(Most) +
-                                     " nearest play as patches, " + std::to_string(FloorsInModels.size()) + " left in the world's models");
-        }
+        FloorsInModels = Compile.Floors(All, MostPatches);
     }
     if (Patches || FloorPatches)
     {
@@ -3296,120 +2764,21 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         std::vector<std::array<V3, 3>> Floors;
         const std::string Under = FloorPatches ? Target->FloorOccluder() : std::string();
         std::vector<std::array<V3, 3>>* Into = Under.empty() ? nullptr : &Floors;
-        WritePatches(Group, Scene, Drawn, 0, ForGdt, Stats, Number, Ov, Cover, nullptr, FloorPatches, Into, &FloorsInModels);
+        if (!Grids.empty()) WriteGrids(Group, Grids, GridLooks, ForGdt, Stats, Number, CollisionCorners), Stats.PatchCollisionVertices = CollisionCorners.size();
+        if (!Rebuild) WritePatches(Group, Scene, Drawn, 0, ForGdt, Stats, Number, Ov, Cover, nullptr, FloorPatches, Into, &FloorsInModels, Patches, Patches ? Compile.Bridges() : BridgeRoom{});
+        if (!Rebuild) Compile.TellBridges();
         for (const uint32_t O : Owners)
             if (!Patched.count(O))
             {
                 const auto L = Local.find(O);
-                WritePatches(Group, Scene, Drawn, O, ForGdt, Stats, Number, Ov, Cover, L == Local.end() ? nullptr : L->second.Place, FloorPatches, Into, &FloorsInModels);
+                WritePatches(Group, Scene, Drawn, O, ForGdt, Stats, Number, Ov, Cover, L == Local.end() ? nullptr : L->second.Place, FloorPatches, Into, &FloorsInModels, Patches);
             }
-        // under the floors (patches: cod2map makes a patch an Umbra target, never an occluder, a
-        // caulk patch included) the target's occluder as brushes: without it Umbra had no ground
-        // where the floors were patches, and a camera near it fell in view cells that culled
-        // everything (BO1's mp_nuked). The floor's own planes, a unit lower, merged plane by plane,
-        // each polygon a caulk prism two units thick (exact: what fixed mp_nuked in game), when the
-        // map has room for them; else a heightfield of boxes (FloorBoxes), a unit under the lowest
-        // floor of each cell, as fine as the brushes left to the map allow
-        bool Prisms = false;
-        // the share of cod2map's caulk corners ("layered geometry") our caulk may take: on MW4's
-        // mp_rex_rm_shipment it counted some 170000 to 200000 more than the caulk we write
-        constexpr double CaulkShare = 0.7;
-        if (!Floors.empty())
-        {
-            std::vector<std::array<V3, 3>> Lowered = Floors;
-            for (auto& T : Lowered)
-                for (V3& P : T) P[2] -= 1.0;
-            const IRadiantTarget::Merge M = Target->CollisionMerge();
-            size_t Dropped = 0;
-            const std::vector<Polygon> Polygons = CoplanarPolygons(Lowered, Dropped, M.Distance, M.MinDot);
-            // a prism of n corners: n + 2 sides (draw surfaces), 6n caulk corners
-            double Sides = 0, Corners = 0;
-            for (const Polygon& G : Polygons) Sides += (double)G.Loop.size() + 2, Corners += 6.0 * (double)G.Loop.size();
-            Prisms = !Fitting || ((double)Polygons.size() <= Room * Lim.Brushes - (double)Stats.Brushes - 64.0 &&
-                                  Sides <= Room * Lim.BrushSides - (double)Stats.Faces && Sides <= Room * Lim.DrawSurfaces - (double)DrawSurfaces(Stats) &&
-                                  Corners <= CaulkShare * Room * Lim.CaulkVertices - (double)Stats.CaulkVertices);
-            const auto Write = [&](const Polygon& G) {
-                Brush B;
-                PolygonPrism(G.Loop, G.N, G.D, 2.0, B);
-                if (WriteBrush(Group, B, Number, nullptr, nullptr, Tools, Under, Stats))
-                {
-                    Number++;
-                    Stats.Brushes--, Stats.FloorOccluderBrushes++;   // not the clip map's
-                }
-            };
-            if (Prisms)
-                for (const Polygon& G : Polygons) Write(G);
-            else if (Fitting)
-            {
-                // too many: the largest polygons in play as prisms within a third of what is left
-                // (a raised floor's edges, which the heightfield's cells leave open), the boxes after
-                std::vector<std::pair<double, size_t>> InPlay;
-                for (size_t I = 0; I < Polygons.size(); I++)
-                {
-                    const Polygon& G = Polygons[I];
-                    V3 C = { 0, 0, 0 };
-                    double Area = 0;
-                    for (size_t K = 0; K < G.Loop.size(); K++)
-                    {
-                        C = Add(C, Mul(G.Loop[K], 1.0 / (double)G.Loop.size()));
-                        if (K >= 2) Area += Length(Cross(Sub(G.Loop[K - 1], G.Loop[0]), Sub(G.Loop[K], G.Loop[0]))) / 2;
-                    }
-                    if (Far(C) <= 0 && Area >= 1024.0) InPlay.push_back({ -Area, I });
-                }
-                std::sort(InPlay.begin(), InPlay.end());
-                const double Third = 1.0 / 3.0;
-                const double MostBrushes = Third * (Room * Lim.Brushes - (double)Stats.Brushes - 64.0),
-                             MostSides = Third * (std::min)(Room * Lim.BrushSides - (double)Stats.Faces, Room * Lim.DrawSurfaces - (double)DrawSurfaces(Stats)),
-                             MostCorners = Third * (CaulkShare * Room * Lim.CaulkVertices - (double)Stats.CaulkVertices);
-                double Brushes = 0, Taken = 0, Caulk = 0;
-                for (const auto& [Area, I] : InPlay)
-                {
-                    const double N = (double)Polygons[I].Loop.size();
-                    if (Brushes + 1 > MostBrushes || Taken + N + 2 > MostSides || Caulk + 6 * N > MostCorners) break;
-                    Brushes += 1, Taken += N + 2, Caulk += 6 * N;
-                    Write(Polygons[I]);
-                }
-            }
-        }
-        if (!Floors.empty() && !Prisms)
-        {
-            // a box: one brush, six sides, six draw surfaces (cod2map makes one of every brush side
-            // and patch: MAX_MAP_DRAW_SURFS), 24 caulk corners (all caulk: with clip_full sides, its
-            // caulk top never reached Umbra's scene)
-            const double MostBoxes =
-                Fitting ? (std::min)({ Room * Lim.Brushes - (double)Stats.Brushes - 64.0, (Room * Lim.BrushSides - (double)Stats.Faces) / 6.0,
-                                       (Room * Lim.DrawSurfaces - (double)DrawSurfaces(Stats)) / 6.0,
-                                       (CaulkShare * Room * Lim.CaulkVertices - (double)Stats.CaulkVertices) / 24.0 })
-                        : std::numeric_limits<double>::infinity();
-            const V3 Mid = PlayArea.Found ? V3{ (PlayArea.Lo[0] + PlayArea.Hi[0]) / 2, (PlayArea.Lo[1] + PlayArea.Hi[1]) / 2, (PlayArea.Lo[2] + PlayArea.Hi[2]) / 2 } : Middle;
-            const FloorBoxing Boxes = FloorBoxes(Floors, MostBoxes, Far, Mid);
-            Stats.FloorOccluderCell = (size_t)Boxes.Cell;
-            Stats.FloorOccluderLeftOut = Boxes.LeftOut;
-            for (const auto& Box : Boxes.Boxes)
-            {
-                Brush B;
-                for (int A = 0; A < 3; A++)
-                    for (int Sign = -1; Sign <= 1; Sign += 2)
-                    {
-                        BrushSide S;
-                        S.Normal[0] = S.Normal[1] = S.Normal[2] = 0;
-                        S.Normal[A] = (float)Sign;
-                        S.Dist = (float)(Sign > 0 ? Box[A + 3] : -Box[A]);
-                        S.Material = Under;
-                        B.Sides.push_back(S);
-                    }
-                if (WriteBrush(Group, B, Number, nullptr, nullptr, Tools, "", Stats))
-                {
-                    Number++;
-                    Stats.Brushes--, Stats.FloorOccluderBrushes++;   // not the clip map's
-                }
-            }
-            if (Boxes.Cell > FloorBoxing::Finest || Boxes.LeftOut)
-                Stats.Warnings.push_back("floor occluder fitted to Black Ops III's cod2map: cells of " + std::to_string((int)Boxes.Cell) + " units, " +
-                                         std::to_string(Boxes.Boxes.size()) + " boxes" +
-                                         (Boxes.LeftOut ? ", " + std::to_string(Boxes.LeftOut) + " farthest from play left out" : std::string()) +
-                                         " (" + std::to_string((size_t)(std::max)(0.0, MostBoxes)) + " brushes left)");
-        }
+        // under the floors the target's occluder as brushes (MapCompile/MapFit.h)
+        Compile.OccludeFloors(Floors, Under, [&](const Brush& B, const std::string& Only) {
+            if (!WriteBrush(Group, B, Number, nullptr, nullptr, Tools, Only, Stats)) return false;
+            Number++;
+            return true;
+        });
         if (!Group.empty())
         {
             Begin(nullptr, "func_group");
@@ -3434,13 +2803,28 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         return It->second;
     };
     const auto Place = [&](const Instance& I) {
+        // what the map's source gives this placement (its class, its bones' pose), and the model as that class names it
+        std::string Class = "misc_model", More, Dynamic;
+        if (const MapSource::Keys* Given = Source ? Source->Of(I.Name) : nullptr)
+        {
+            const bool Moves = Given->count("classname") != 0;
+            if (Moves && Parts(I.Model).size() < 2) Dynamic = Target->DynamicModel(I.Model, Class);
+            if (Class == "misc_model") Dynamic.clear();
+            else Stats.DynamicModels++;
+            if (!Moves || Class == "dyn_model")
+                for (const auto& [K, V] : *Given)
+                    if (K != "classname") More += Quote(K, V);
+        }
+        const auto Stand = [&](const std::string& Called) {
+            Out += "// entity " + std::to_string(EntityNumber++) + "\n{\n";
+            Out += Quote("classname", Class) + Quote("model", Dynamic.empty() ? Called : Dynamic) + Quote("origin", Vec(I.Origin)) + Quote("angles", Angles(I.Axis));
+            if (std::fabs(I.Scale - 1.0f) > 1e-4f) Out += Quote("modelscale", Num(I.Scale));
+            Out += More + "}\n";
+        };
         // the tools' own model, whole and as it is: no file of it (nor of its parts) written
         if (Target->Stock(I.Model, "xmodel.gdf"))
         {
-            Out += "// entity " + std::to_string(EntityNumber++) + "\n{\n";
-            Out += Quote("classname", "misc_model") + Quote("model", I.Model) + Quote("origin", Vec(I.Origin)) + Quote("angles", Angles(I.Axis));
-            if (std::fabs(I.Scale - 1.0f) > 1e-4f) Out += Quote("modelscale", Num(I.Scale));
-            Out += "}\n";
+            Stand(I.Model);
             Stats.Placements++;
             Stats.StockModels++;
             return;
@@ -3450,21 +2834,12 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             Stats.ModelsLeftOut++;
             return;
         }
-        for (size_t P = 0; P < (std::max)(size_t(1), Parts(I.Model).size()); P++)
-        {
-            Out += "// entity " + std::to_string(EntityNumber++) + "\n{\n";
-            Out += Quote("classname", "misc_model") + Quote("model", ModelName(I.Model, P)) + Quote("origin", Vec(I.Origin)) +
-                   Quote("angles", Angles(I.Axis));
-            if (std::fabs(I.Scale - 1.0f) > 1e-4f) Out += Quote("modelscale", Num(I.Scale));
-            Out += "}\n";
-        }
+        for (size_t P = 0; P < (std::max)(size_t(1), Parts(I.Model).size()); P++) Stand(ModelName(I.Model, P));
         Stats.Placements++;
         Named.insert(I.Model);
     };
     if (!Stage("the placements")) return false;
-    // map_props: foliage left out, then the small props (a model's largest side, scaled). Past
-    // Room of cod2map's static models (each misc_model, a model's part each) or entities, with
-    // room for the world's tiles, the next setting, then the smallest props, until they fit.
+    // map_props: foliage left out, then the small props (a model's largest side, scaled)
     std::map<std::string, std::pair<bool, double>> PropOf;   // model -> (foliage, its largest side)
     const auto PropInfo = [&](const std::string& Model) -> const std::pair<bool, double>& {
         auto [It, New] = PropOf.try_emplace(Model);
@@ -3484,14 +2859,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         }
         return It->second;
     };
-    struct Candidate
-    {
-        const Instance* I;
-        size_t Entries;   // the misc_models it writes
-        bool Foliage;
-        double Size;      // its largest side, scaled
-    };
-    std::vector<Candidate> Candidates;
+    std::vector<Placement> Candidates;
     for (const auto* List : { &Scene.StaticInstances, &Scene.DynamicInstances, &Scene.SplinedInstances })
         for (const Instance& I : *List)
         {
@@ -3512,62 +2880,16 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
                 Candidates.push_back({ &I, Stock ? 1 : (std::max)(size_t(1), Parts(I.Model).size()), Foliage, Side * std::fabs(I.Scale) });
             }
         }
-    int Level = Props == "large" ? 2 : Props == "no_foliage" ? 1 : 0;
-    double Least = 0;   // the smallest prop kept past the settings
-    const auto Keeps = [&](const Candidate& C) { return !(Level >= 1 && C.Foliage) && !(Level >= 2 && C.Size < SmallProp) && !(C.Size < Least); };
-    const auto MiscModels = [&]() {
-        size_t N = 0;
-        for (const Candidate& C : Candidates) N += Keeps(C) ? C.Entries : 0;
-        return N;
-    };
+    const PlacementRule Rule = Compile.Placements(Candidates, Props == "large" ? 2 : Props == "no_foliage" ? 1 : 0, EntityNumber, Patches);
+    for (const Placement& C : Candidates)
     {
-        constexpr double TileRoom = 2048;   // the world's tiles, written after
-        const double Most = (std::min)(Room * Lim.StaticModels, Room * Lim.Entities - (double)EntityNumber) - TileRoom;
-        const size_t Before = MiscModels();
-        const int Asked = Level;
-        while (Fitting && (double)MiscModels() > Most && Level < 2) Level++;
-        if (Fitting && (double)MiscModels() > Most)
-        {
-            std::vector<std::pair<double, size_t>> BySize;   // size, entries of the kept ones
-            for (const Candidate& C : Candidates)
-                if (Keeps(C)) BySize.push_back({ C.Size, C.Entries });
-            std::sort(BySize.begin(), BySize.end());
-            double N = (double)MiscModels();
-            for (size_t K = 0; K < BySize.size() && N > Most;)
-            {
-                const double Size = BySize[K].first;
-                for (; K < BySize.size() && BySize[K].first == Size; K++) N -= (double)BySize[K].second;
-                Least = std::nextafter(Size, 1e300);
-            }
-        }
-        if (Level != Asked || Least > 0)
-        {
-            size_t Gone = 0;
-            for (const Candidate& C : Candidates)
-            {
-                const int Was = Level;
-                const double WasLeast = Least;
-                Level = Asked, Least = 0;
-                const bool Before = Keeps(C);
-                Level = Was, Least = WasLeast;
-                Gone += Before && !Keeps(C);
-            }
-            Stats.PlacementsFitted = Gone;
-            Stats.Warnings.push_back("placements fitted to Black Ops III's cod2map: " + std::to_string(Before) + " misc_models -> " + std::to_string(MiscModels()) +
-                                     " (" + std::to_string(Lim.StaticModels) + " static models at most, room kept for the world's tiles): " +
-                                     (Level == 2 ? "foliage and props under " + std::to_string((int)SmallProp) + " units left out" : "foliage left out") +
-                                     (Least > 0 ? ", then props under " + std::to_string((long long)std::ceil(Least)) + " units" : std::string()));
-        }
-    }
-    for (const Candidate& C : Candidates)
-    {
-        if (Keeps(C))
+        if (Rule.Keeps(C))
         {
             Place(*C.I);
             continue;
         }
-        if (Level >= 1 && C.Foliage) Stats.FoliageLeftOut++;
-        else if (Level >= 2 && C.Size < SmallProp) Stats.SmallLeftOut++;
+        if (Rule.Level >= 1 && C.Foliage) Stats.FoliageLeftOut++;
+        else if (Rule.Level >= 2 && C.Size < SmallProp) Stats.SmallLeftOut++;
     }
     // the GDT listing them, LF as it has always been written
     std::vector<std::string> Entries;
@@ -3575,26 +2897,6 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
     const auto Listed = [&](const std::string& Name, const std::string& File) {
         EntryNames[Name]++;
         Entries.push_back(Gdt::Entry(Name, "xmodel.gdf", { { "filename", Gdt::Path(Folder + "/" + File) }, { "type", "rigid" } }, "\n"));
-    };
-    // the target's hard limits checked on what goes out (RadiantTarget.h): each one passed is a
-    // line of <map>.limits.txt, which stops a usermap build before its tools run
-    const IRadiantTarget::Limits Hard = Target->HardLimits();
-    std::vector<std::string> Over;
-    const auto Check = [&](const std::vector<XmodelJob>& Of, const std::function<std::string(const XmodelJob&)>& Entry) {
-        for (const XmodelJob& J : Of)
-        {
-            const std::string Name = Entry(J);
-            if (Hard.NameLength && Name.size() > Hard.NameLength)
-                Over.push_back("model " + Name + ": a name of " + std::to_string(Name.size()) + " characters (" + std::to_string(Hard.NameLength) + " at most)");
-            std::map<std::string, size_t> Held;
-            for (const Surface* S : J.Surfaces) Held[S->Material] += S->Indices.size();
-            if (Hard.ModelSurfaces && Held.size() > Hard.ModelSurfaces)
-                Over.push_back("model " + Name + ": " + std::to_string(Held.size()) + " materials (" + std::to_string(Hard.ModelSurfaces) + " at most)");
-            for (const auto& [Material, Corners] : Held)
-                if (Hard.MaterialVertices && Corners > Hard.MaterialVertices)
-                    Over.push_back("model " + Name + ": " + std::to_string(Corners) + " vertices of " + Material + " (" +
-                                   std::to_string(Hard.MaterialVertices) + " at most)");
-        }
     };
     std::vector<XmodelJob> Jobs;
     for (const std::string& Name : Named)
@@ -3614,7 +2916,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             J.Path = ModelDir / (ExportNaming::SafeFileName(J.Name) + ModelExtension);
         }
     }
-    Check(Jobs, [](const XmodelJob& J) { return J.Entry; });
+    for (const XmodelJob& J : Jobs) Compile.CheckModel(J.Entry, J.Surfaces);
     std::vector<char> Placed;
     if (!WriteXmodels(Jobs, Scene, ForGdt, Placed, [&](size_t Done) { return Stage("writing the placed models", Done, Jobs.size()); })) return false;
     for (size_t I = 0; I < Jobs.size(); I++)
@@ -3642,7 +2944,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         const bool IsWorld = M.Name == "world" || M.Name.compare(0, 11, "brushmodel_") != 0;
         // without Patches, the triangles patches would draw too, but for a brush model's an entity
         // holds (they move with it)
-        const bool Merged = !Patches && !Patched.count(DrawnWorld::Owner(M.Name));
+        const bool Merged = (!Patches || (Rebuild && !DrawnWorld::Owner(M.Name))) && !Patched.count(DrawnWorld::Owner(M.Name));
         for (size_t Si = 0; Si < M.Surfaces.size(); Si++)
         {
             const Surface& S = M.Surfaces[Si];
@@ -3724,6 +3026,13 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
                         TexelMaterials.insert(Ly.Material);
                         Into(Piece, Ly.Material, Tri, [&](uint32_t I) { return TexelCorner(S, I, Ly); });
                     }
+                    else if (const int Level = Rebuild ? Rebuild->Heaped(Oi, Si, K / 3) : 0; Level > 0)
+                        Into(Piece, DecalMaterial(Scene, S, K / 3, ForGdt), Tri, [&](uint32_t I) {
+                            Vertex V = S.Vertices[I];
+                            const double L = Length(V3{ V.Normal[0], V.Normal[1], V.Normal[2] });
+                            for (int A = 0; A < 3 && L > 1e-6; A++) V.Pos[A] += (float)(V.Normal[A] / L * DecalLift(Level));
+                            return V;
+                        });
                     else
                         Into(Piece, S.Material, Tri, [&](uint32_t I) { return S.Vertices[I]; });
                 }
@@ -3769,7 +3078,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             J.Path = ModelDir / (J.Name + ModelExtension);
         }
     }
-    Check(Jobs, [](const XmodelJob& J) { return J.Entry; });
+    for (const XmodelJob& J : Jobs) Compile.CheckModel(J.Entry, J.Surfaces);
     std::vector<char> Tiles;
     if (!WriteXmodels(Jobs, Scene, ForGdt, Tiles, [&](size_t Done) { return Stage("writing the world's models", Done, Jobs.size()); })) return false;
     for (size_t I = 0; I < Jobs.size(); I++)
@@ -3813,69 +3122,10 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
             Out += Group + "}\n";
         }
     }
-    if (InTree)
-        for (const auto& [Name, Count] : EntryNames)
-            if (Count > 1) Over.push_back("model " + Name + ": " + std::to_string(Count) + " GDT entries of that name (gdtdb refuses the tree)");
-    // cod2map's counts of the whole map: its entities, its static models (each misc_model), its
-    // materials (the GDT's), its world's drawn triangles (a patch's one); the planes, brushes and
-    // brush sides it makes of the brushes as written (MapRadiantPlanes.h), the patches' collision
-    {
-        const PlaneCount Pc = CountPlanes(Out);
-        Stats.PlaneSlots = Pc.Slots, Stats.PlaneSidePlanes = Pc.SidePlanes;
-        Stats.BoxBevels = Pc.BoxBevels, Stats.EdgeBevels = Pc.EdgeBevels, Stats.CollisionBrushSides = Pc.CollisionSides;
-        if (Hard.PlaneSlots && Pc.Slots > Hard.PlaneSlots)
-            Over.push_back(std::to_string(Pc.Slots) + " plane slots, about (cod2map's MAX_MAP_PLANES_COMPILE: " + std::to_string(Hard.PlaneSlots) + "; " +
-                           std::to_string(Pc.Brushes) + " brushes, " + std::to_string(Pc.Sides) + " sides, " +
-                           std::to_string(Pc.BoxBevels + Pc.EdgeBevels) + " bevels)");
-        if (Hard.Brushes && Pc.Brushes > Hard.Brushes)
-            Over.push_back(std::to_string(Pc.Brushes) + " brushes (cod2map's MAX_MAP_BRUSHES: " + std::to_string(Hard.Brushes) + ")");
-        if (Hard.BrushSides && Pc.CollisionSides > Hard.BrushSides)
-            Over.push_back(std::to_string(Pc.CollisionSides) + " brush sides with their bevels, about (cod2map's MAX_MAP_BRUSHSIDES: " +
-                           std::to_string(Hard.BrushSides) + ")");
-        if (Hard.CollisionTriangles && Stats.PatchCollisionTriangles > Hard.CollisionTriangles)
-            Over.push_back(std::to_string(Stats.PatchCollisionTriangles) + " collision triangles of patches (cod2map's MAX_MAP_COLLISIONTRIS: " +
-                           std::to_string(Hard.CollisionTriangles) + ")");
-        if (Hard.CollisionVertices && Stats.PatchCollisionVertices > Hard.CollisionVertices)
-            Over.push_back(std::to_string(Stats.PatchCollisionVertices) + " collision vertices of patches (cod2map's MAX_MAP_COLLISIONVERTS: " +
-                           std::to_string(Hard.CollisionVertices) + ")");
-        // Radiant counts the exploders by their number (script_exploder)
-        std::set<std::string> Exploders;
-        const std::string Key = "\"script_exploder\" \"";
-        for (size_t At = Out.find(Key); At != std::string::npos; At = Out.find(Key, At + Key.size()))
-        {
-            const size_t From = At + Key.size(), To = Out.find('"', From);
-            if (To != std::string::npos && To > From) Exploders.insert(Out.substr(From, To - From));
-        }
-        if (Hard.Exploders && Exploders.size() > Hard.Exploders)
-            Over.push_back(std::to_string(Exploders.size()) + " exploders (Radiant: \"" + std::to_string(Hard.Exploders) + "... will fail to link\")");
-        if (Hard.BrushModels && Stats.BrushEntities > Hard.BrushModels)
-            Stats.Warnings.push_back(std::to_string(Stats.BrushEntities) + " brush entities: cod2map takes " + std::to_string(Hard.BrushModels) +
-                                     " that do not move (MAX non dyn entity brush models)");
-    }
-    {
-        size_t MiscModels = 0;
-        const std::string Misc = "\"classname\" \"misc_model\"";
-        for (size_t At = Out.find(Misc); At != std::string::npos; At = Out.find(Misc, At + Misc.size())) MiscModels++;
-        const size_t Named = ForGdt ? ForGdt->Materials.size() + ForGdt->StockNamed.size() : 0;
-        const size_t Drawn = Stats.Patches + Stats.OverlayPatches[0] + Stats.OverlayPatches[1] + Stats.OverlayPatches[2];
-        if (Hard.Entities && EntityNumber > Hard.Entities)
-            Over.push_back(std::to_string(EntityNumber) + " entities (cod2map's MAX_MAP_ENTITIES: " + std::to_string(Hard.Entities) + ")");
-        if (Hard.StaticModels && MiscModels > Hard.StaticModels)
-            Over.push_back(std::to_string(MiscModels) + " misc_models (cod2map: \"Exceeded " + std::to_string(Hard.StaticModels) + " static map models\")");
-        if (Hard.Materials && Named > Hard.Materials)
-            Over.push_back(std::to_string(Named) + " materials (cod2map's MAX_MAP_MATERIALS: " + std::to_string(Hard.Materials) + ")");
-        // the linker's fast file: its xmodels, materials and their images (three a material, about)
-        if (const size_t Assets = Stats.ModelFiles + Stats.WorldModels + 4 * Named; Hard.Assets && Assets > Hard.Assets)
-            Over.push_back(std::to_string(Assets) + " assets, about (the linker's \"More than " + std::to_string(Hard.Assets) + " assets in fast file\")");
-        if (Hard.DrawSurfaces && DrawSurfaces(Stats) > Hard.DrawSurfaces)
-            Over.push_back(std::to_string(DrawSurfaces(Stats)) + " draw surfaces, about: a patch or a brush side each (cod2map's MAX_MAP_DRAW_SURFS: " + std::to_string(Hard.DrawSurfaces) + ")");
-        if (Hard.CaulkVertices && Stats.CaulkVertices > Hard.CaulkVertices)
-            Over.push_back(std::to_string(Stats.CaulkVertices) + " corners of caulk sides (cod2map's \"Temp vertex limit (" + std::to_string(Hard.CaulkVertices) + ") exceeded for layered geometry\")");
-        if (Hard.WorldTriangles && Drawn > Hard.WorldTriangles)
-            Over.push_back(std::to_string(Drawn) + " patches (cod2map's MAX_MAP_TRIANGLES: " + std::to_string(Hard.WorldTriangles) + " drawn triangles)");
-    }
-    Stats.LimitsOver = Over.size();
-    for (const std::string& Line : Over) Stats.Warnings.push_back("over a Black Ops III limit: " + Line);
+    // what goes out against the target's hard limits: each one passed is a line of <map>.limits.txt,
+    // which stops a usermap build before its tools run
+    const std::vector<std::string>& Over =
+        Compile.Check(Out, EntityNumber, ForGdt ? ForGdt->Materials.size() + ForGdt->StockNamed.size() : 0, InTree ? EntryNames : std::map<std::string, size_t>());
     if (Ov.Layers)
     {
         Stats.LayersCarried = Ov.Carried.size();
@@ -3918,7 +3168,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
         ForGdt->Map = Folder;
         ForGdt->GdtFile = GdtFile;
         ForGdt->InTree = InTree;
-        ForGdt->ModelEntries = std::move(Entries);
+        ForGdt->ModelEntries.insert(ForGdt->ModelEntries.end(), std::make_move_iterator(Entries.begin()), std::make_move_iterator(Entries.end()));
         Stats.StockMaterials = ForGdt->StockNamed.size();
         return Ok;
     }
@@ -3931,6 +3181,12 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
     }
     else if (!InTree) std::ofstream(GdtFile, std::ios::binary) << Gdt::Document(Entries, "\n");
     return Ok;
+}
+
+bool RadiantMaterials(const MapScene& Scene, const std::string& MapPath, const std::string& Tree, const std::string& Game,
+                      const Materials::IAdapter& Adapter, SceneWriteResult& Result, std::string& Error)
+{
+    return RadiantSceneWriter::Again(Scene, MapPath, Tree, Game, Adapter, Result, Error);
 }
 
 std::unique_ptr<ISceneWriter> RadiantWriter(bool Materials, const std::string& Tree, bool Patches, const std::string& Game, const std::string& Props,

@@ -42,6 +42,9 @@ namespace ModToolsTree
     // model_export/, the stock ones and those a user or another export added), but Except: an entry
     // of the same name in a GDT GrayWolf writes is a duplicate APE and the linker refuse
     std::unordered_set<std::string> DefinedAssets(const std::filesystem::path& Root, const std::filesystem::path& Except);
+    // The models (lower case) the game's shared zones give every level of Map's mode (zm_, mp_ or
+    // cp_; another name: any mode): zone_source/all/assetlist/*.csv. The linker takes them without a GDT.
+    std::unordered_set<std::string> SharedModels(const std::filesystem::path& Root, const std::string& Map);
     // The same names with their entries' GDF (lower case: "xmodel.gdf", "material.gdf"; "" for an
     // entry derived from another). StockOnly: the tree's own GDTs alone, GrayWolf's left out
     // (source_data/graywolf_*.gdt, model_export/graywolf/): what the mod tools ship or a user made

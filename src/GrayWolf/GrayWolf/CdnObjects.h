@@ -2,10 +2,10 @@
 
 // The image mips a game streams from its CDN and does not install (MW2019, MWIII, BO6, BO7), and
 // Modern Warfare 4's cosmetic zones only its CDN holds (PackedZones.h), the films' pieces only the CDN
-// holds (ZonekitZone::ExportsMovies), kept in
-// %LOCALAPPDATA%\GrayWolf\cdn. Setting cdn_images: "ask" (default: the GUI asks at the first
-// download and saves the answer; no GUI means off), "on", "off". GRAYWOLF_OFFLINE_IMAGES=1: no
-// CDN, no xpak_cache.
+// holds (ZonekitZone::ExportsMovies), kept in the folder of the setting cdn_dir (empty:
+// %LOCALAPPDATA%\GrayWolf\cdn; --cdn-dir for a run). Setting cdn_images: "ask" (default: the GUI
+// asks at the first download and saves the answer; no GUI means off), "on", "off".
+// GRAYWOLF_OFFLINE_IMAGES=1: no CDN, no xpak_cache.
 
 #include <cstdint>
 #include <filesystem>
@@ -35,7 +35,8 @@ namespace CdnObjects
     std::string TransientDirInExe(const std::filesystem::path& Exe);
     std::string TransientDirOf(const std::filesystem::path& Folder);
     // whether an object may be fetched now (Ask: the session's answer, asked of the GUI once; a
-    // worker waits for it, the GUI's own thread does not and gets false until it is answered)
+    // worker waits for it, the GUI's own thread does not and gets false until it is answered);
+    // false also when the downloads folder cannot be written (DirHindered)
     bool Allowed();
     // an object the CDN holds and this run did not fetch (counted once per key)
     void NoteSkipped(uint64_t Key);
@@ -44,7 +45,26 @@ namespace CdnObjects
     void NoteFilmSkipped(const std::string& Name);
     size_t FilmsSkipped();
 
-    // whether Key from Base was fetched before (kept in %LOCALAPPDATA%\GrayWolf\cdn)
+    // The downloads folder in use, UTF-8 (the setting cdn_dir), and whether it is the default one.
+    // Objects are written there alone; those an earlier folder or the default one holds are read
+    // where they are (nothing is moved, deleted or downloaded again).
+    std::string Dir();
+    bool DefaultDir();
+    // The user's choice, saved (empty: the default); the folder used until now joins the earlier ones
+    void ChooseDir(const std::string& Utf8Dir);
+    // --cdn-dir: for this run (from the working directory when relative)
+    void UseDirThisRun(const std::filesystem::path& Dir);
+    // why the folder cannot be written (no such drive, no rights), a sentence; empty: it can. Looks
+    // at the disk, at most every 2 s: not for the GUI's thread
+    std::string DirProblem();
+    // that sentence when this run left a download out for it; empty: none
+    std::string DirHindered();
+    // the same, once for each folder: the GUI's notice
+    std::string TakeDirNotice();
+    // what would have the skipped objects downloaded: the setting, or another folder
+    std::string HowToDownload();
+
+    // whether Key from Base was fetched before (kept in one of those folders)
     bool IsKept(const std::string& Base, uint64_t Key);
 
     // The object Key at Base + Path (as the game names it), its bytes as stored there: the kept

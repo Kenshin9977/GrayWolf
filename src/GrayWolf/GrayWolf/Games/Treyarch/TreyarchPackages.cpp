@@ -4,6 +4,7 @@
 
 #include "CoDFileSystem.h"
 #include "CoDPackageCache.h"
+#include "KeptFiles.h"
 
 #include <wolff/Packages.h>
 
@@ -19,6 +20,16 @@ namespace TreyarchPackages
         CoDFileSystem* FileSystemOf(CoDPackageCache* Packages)
         {
             return Packages != nullptr ? Packages->GetFileSystem() : nullptr;
+        }
+
+        // the fast files pulled (or found) in a cache folder, each with its patch: used now
+        void MarkUsed(const std::vector<std::string>& Files, const char* PatchExtension)
+        {
+            for (const std::string& F : Files)
+            {
+                KeptFiles::Used(F);
+                KeptFiles::Used(std::filesystem::path(F).replace_extension(PatchExtension));
+            }
         }
 
         // A title's folder of a Call of Duty HQ install (cod24, cod26, sp26...) whose packages are
@@ -44,13 +55,17 @@ namespace TreyarchPackages
     std::vector<std::string> ExtractFastFiles(CoDPackageCache* Packages, const std::string& Pattern,
                                               const std::string& CacheDir, std::string& Error, const char* PatchExtension)
     {
-        return wolff::Packages::ExtractFastFiles(FileSystemOf(Packages), Pattern, CacheDir, Error, PatchExtension);
+        auto Out = wolff::Packages::ExtractFastFiles(FileSystemOf(Packages), Pattern, CacheDir, Error, PatchExtension);
+        MarkUsed(Out, PatchExtension);
+        return Out;
     }
 
     bool ExtractZones(CoDPackageCache* Packages, const std::string& Install, const std::vector<std::string>& Names,
                       const std::string& CacheDir, std::vector<std::string>& Out, std::string& Error, const char* PatchExtension)
     {
-        return wolff::Packages::ExtractZones(FileSystemOf(Packages), Install, Names, CacheDir, Out, Error, PatchExtension);
+        const bool Ok = wolff::Packages::ExtractZones(FileSystemOf(Packages), Install, Names, CacheDir, Out, Error, PatchExtension);
+        MarkUsed(Out, PatchExtension);
+        return Ok;
     }
 
     std::string CommonZoneFile(const std::string& Zone, const std::string& Name, CoDPackageCache* Packages, const std::string& CacheDir)

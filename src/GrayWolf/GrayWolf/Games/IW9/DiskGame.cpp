@@ -143,6 +143,7 @@ namespace
                 const auto Index = Owner != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Install) : nullptr;
                 IwCamoItems::Describe(Camos, CamoItems(), MWIIIFamily::HashMask, nullptr, Index.get(), Out);
             };
+            L.ItemAt = [this](int64_t Camo) { return IwCamoItems::PlaceOf(CamoItems(), At<uint64_t>(Image(), Camo) & MWIIIFamily::HashMask); };
             ExportsCamos(std::move(L));
         }
 
@@ -248,6 +249,7 @@ namespace
                 const int64_t Entries = Off(PointerAt(I.Pos + 0x28)), Texts = Off(PointerAt(I.Pos + 0x18)), Size = At<int32_t>(Img, I.Pos + 0x10);
                 if (Entries < 0 || Texts < 0 || Size <= 0 || Entries + (int64_t)Count * 0x30 > (int64_t)Img.size() || Texts + Size > (int64_t)Img.size()) continue;
                 BundleItem B;
+                B.Pos = I.Pos;
                 for (uint32_t K = 0; K < Count; K++)
                 {
                     const int64_t P = Entries + (int64_t)K * 0x30;

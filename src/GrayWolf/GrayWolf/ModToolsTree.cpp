@@ -251,6 +251,23 @@ std::unordered_set<std::string> DefinedAssets(const fs::path& Root, const fs::pa
     return Names;
 }
 
+std::unordered_set<std::string> SharedModels(const fs::path& Root, const std::string& Map)
+{
+    const std::string Mode = ExportNaming::Lower(Map.substr(0, 3));
+    const bool Known = Mode == "zm_" || Mode == "mp_" || Mode == "cp_";
+    std::unordered_set<std::string> Names;
+    std::error_code Ec;
+    for (fs::directory_iterator It(Root / "zone_source" / "all" / "assetlist", Ec), End; !Ec && It != End; It.increment(Ec))
+    {
+        const std::string File = ExportNaming::Lower(It->path().filename().string());
+        if (!File.ends_with(".csv") || (Known && !File.starts_with("core_") && !File.starts_with(Mode))) continue;
+        std::ifstream In(It->path(), std::ios::binary);
+        for (std::string Line; std::getline(In, Line);)   // xmodel,<name>
+            if (Line.starts_with("xmodel,")) Names.insert(ExportNaming::Lower(Line.substr(7, Line.find_first_of(",\r", 7) - 7)));
+    }
+    return Names;
+}
+
 size_t LeaveOutDefined(const fs::path& Gdt, std::vector<std::string>& Entries)
 {
     const auto Defined = DefinedAssets(Gdt.parent_path().parent_path(), Gdt);

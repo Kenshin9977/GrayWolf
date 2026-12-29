@@ -261,8 +261,9 @@ namespace
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", "Modern Warfare 2019, III, Black Ops 6 and 7 install only an image's low mips (often 256 or 512 pixels):\n"
                                         "the game downloads the others from its own server while it plays. Ticked, GrayWolf fetches them the\n"
-                                        "same way (kept in %LOCALAPPDATA%\\GrayWolf\\cdn). The game's own cache (xpak_cache) is read either way.\n"
+                                        "same way and keeps them in the folder below. The game's own cache (xpak_cache) is read either way.\n"
                                         "Modern Warfare 4's Warzone cosmetic zones marked CDN in the zone list are downloaded the same way.");
+            CdnFolderRow();
         }
         if (Sounds)
             FormatRow("Sound format", "Also in Settings > Sounds", "##fmtsound", ExportFormats::SoundSetting, ExportFormats::SoundDefault,
@@ -957,8 +958,8 @@ void LoadGamePanel::DrawZoneTable(std::vector<uint32_t>& Visible)
                 {
                     ImGui::TextDisabled("CDN");
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        ImGui::SetTooltip("%s", "Only on the game's server: downloaded when exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
-                                                "if \"Full-size images from the game's server\" allows it (asked once). Not in the install index.");
+                        ImGui::SetTooltip("Only on the game's server: downloaded when exported (kept in %s),\n"
+                                                "if \"Full-size images from the game's server\" allows it (asked once). Not in the install index.", CdnObjects::Dir().c_str());
                 }
                 ImGui::PopID();
             }

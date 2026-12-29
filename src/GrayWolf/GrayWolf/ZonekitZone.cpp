@@ -489,7 +489,7 @@ bool ZonekitZone::OpenSteps(std::string& Error)
     Lap("fixups");
     // the resume index a later partial open reads (one of an older format written again, one
     // without the heads its game keeps now, or one that did not list an asset the zone defines)
-    if (Resumes && (ResumeStale || DefinesAny(Unlisted)))
+    if (Resumes && (ResumeStale || NoCamoItems || DefinesAny(Unlisted)))
     {
         WriteResume(ResumeFile);
         Lap("resume_index");
@@ -528,6 +528,17 @@ bool ZonekitZone::OpenPartially(const DiskGame::Selection& Want, const std::stri
         Counters["partial_not_indexed"] += Unlisted.size();
         return ReadWhole("partial_fell_back_asset_unlisted");
     }
+    // a camo's item walked with it, which names it (CamoLayout::ItemAt); an index without them is written again
+    std::set<size_t> Items;
+    if (CamoItemAt && std::any_of(Want.begin(), Want.end(), [](const auto& A) { return A.K == DiskGame::Kind::Camo; }))
+    {
+        const std::string& Bundles = Types[(size_t)DiskGame::Kind::ScriptBundles];
+        NoCamoItems = Z.Find(Types, Bundles, CamoItemKey("")) == SIZE_MAX;
+        if (NoCamoItems) return ReadWhole("partial_fell_back_no_camo_items");
+        for (const auto& A : Want)
+            if (A.K == DiskGame::Kind::Camo)
+                if (const size_t P = Z.Find(Types, Bundles, CamoItemKey(A.Name)); P != SIZE_MAX) Items.insert(P);
+    }
     if (Targets.empty() || Targets.size() > Limits.Walks) return ReadWhole("partial_fell_back_too_many");
     ZoneTables::StreamRules Rs = Loaded->Profile.Rules;
     Rs.StartOffset = LayoutOffset();
@@ -547,6 +558,18 @@ bool ZonekitZone::OpenPartially(const DiskGame::Selection& Want, const std::stri
         PW.UseKeys(H.Keyed());
         PW.AddAssetHashes(Z.ByHash);
         std::set<size_t> Seen;
+        // an item, and what it points at, no further (its links reach most of the zone's bundles: 3 600 assets for one
+        // of Modern Warfare 4's)
+        if (!Items.empty())
+        {
+            for (const size_t P : Items) Ok = Ok && PW.Walk(P) != nullptr;
+            if (!Ok) return;
+            for (const size_t P : MissingOwners(PW.Merged(&Items), Rs, PW, H)) Ok = Ok && PW.Walk(P) != nullptr;
+            if (!Ok) return;
+            // (an owner a walk took on demand included)
+            for (const auto& [P, Result] : PW.Walked()) Seen.insert(P);
+            for (const size_t P : Targets) Seen.erase(P);
+        }
         Ok = WalkReached(PW, Targets, Rs, H, Seen, Counters["partial_rounds"], AtMost);
         if (Ok)
         {
@@ -630,7 +653,18 @@ void ZonekitZone::WriteResume(const std::string& File) const
     DefinesAt(Named);
     std::vector<ResumeIndex::Named> Assets;
     Assets.reserve(Named.size());
-    for (const auto& [A, Pos] : Named) Assets.push_back({ Types[(size_t)A.K], A.Name, Pos });
+    bool Camos = false;
+    for (const auto& [A, Pos] : Named)
+    {
+        Assets.push_back({ Types[(size_t)A.K], A.Name, Pos });
+        if (A.K != DiskGame::Kind::Camo || !CamoItemAt) continue;
+        const std::string& Bundles = Types[(size_t)DiskGame::Kind::ScriptBundles];
+        if (!std::exchange(Camos, true)) Assets.push_back({ Bundles, CamoItemKey(""), Pos });
+        if (const int64_t Item = CamoItemAt(Pos); Item >= 0) Assets.push_back({ Bundles, CamoItemKey(A.Name), Item });
+    }
+    // nothing a run may ask of this zone: a partial open would never find its asset there (two in three
+    // of the small files kept were these). A zone beside writes its own (IwBeside::Set::Load)
+    if (Assets.empty()) return;
     ResumeIndex::Save(File, ResumeIndex::FromWalk(R, Bytes, Rules(), Assets, Types, Ranked()));
     // the images an export reads in their record alone (and the data it points at), as served;
     // as loaded with their own reads after them (Spec.Reads)
@@ -1546,6 +1580,8 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
     if (!ReadMap(Scene, Models) || !C.Wants(Kind::Map, Scene.Name)) return;
     Stage("read");
     if (DiskGame::MapContent.Of(C.Settings) == "terrain") Maps::KeepTerrain(Scene, Models);
+    // the materials of an earlier export alone: the models are read for theirs, nothing is bent, laid or lit
+    const bool MaterialsAgain = DiskGame::MapContent.Of(C.Settings) == "materials";
     Maps::KeepEffects(Scene, DiskGame::MapEffects.Of(C.Settings));
     Kt.Seen++;
     const Materials::IAdapter& Adapter = Materials::AdapterFor(LiveGame().Engine());
@@ -1563,7 +1599,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
         const int64_t Pos = Live().Contains(Address) ? (int64_t)(Address - Live().Origin()) : -1;
         if (Pos < 0 || IsReference(Kind::Model, AssetName(Kind::Model, Pos), Pos))
         {
-            C.Needs(Kind::Model, Name);
+            if (!MaterialsAgain) C.Needs(Kind::Model, Name);
             Counter("map_models_elsewhere")++;
             Elsewhere.insert(Name);
             continue;
@@ -1588,7 +1624,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
     Stage("models");
     AddModelsElsewhere(Scene, std::move(Elsewhere));
     Stage("models_elsewhere");
-    if (const size_t Unplaced = Maps::BendSplines(Scene, Counters))
+    if (const size_t Unplaced = MaterialsAgain ? 0 : Maps::BendSplines(Scene, Counters))
         T.Warnings.push_back(ZoneName + ": map " + Scene.Name + ": " + std::to_string(Unplaced) +
                              " models laid along splines not placed (how the game bends them is not read): hidden, under splines_unplaced");
     Stage("splines");
@@ -1599,6 +1635,10 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
         Counter("map_projected_decals") += Scene.Decals.size();
         for (const auto& D : Scene.Decals)
             if (const auto M = Scene.Materials.find(D.Material); M != Scene.Materials.end()) M->second.Projected = true;
+        if (MaterialsAgain) Scene.Decals.clear();
+    }
+    if (!Scene.Decals.empty())
+    {
         // (one that writes no colour changes the normals and the gloss under it: drawn as nothing here)
         const size_t All = Scene.Decals.size();
         std::erase_if(Scene.Decals, [&](const Maps::DecalBox& D) {
@@ -1634,7 +1674,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
             {
                 if (!Mat.Textures.empty()) continue;
                 XMaterial_t X(0);
-                X.MaterialName = MatName, X.AssetName = Mat.AssetName, X.TechsetName = Mat.Techset, X.Constants = Mat.Constants, X.SortKey = Mat.SortKey;
+                X.MaterialName = MatName, X.AssetName = Mat.AssetName, X.TechsetName = Mat.Techset, X.Constants = Mat.Constants, X.SortKey = Mat.SortKey, X.LiesOnOthers = Mat.LiesOnOthers;
                 Fill(X);
                 if (!MaterialDrawn(X)) Undrawn.insert(MatName);
                 else if (!X.Images.empty()) Filled.push_back(std::move(X));
@@ -1649,6 +1689,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
         }
 
     CompleteMapMaterials(Scene);
+    Stage("materials");
 
     // a sky model drawing a cube toward the view (Black Ops II): the cube is the sky's image too
     if (Scene.Sky.Image.empty()) Scene.Sky.Image = Maps::SkyCubeOfModel(Scene, Scene.Sky.Look);
@@ -1678,7 +1719,13 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
         Scene.Sky.Panorama = Maps::SkyPanoramaFile(C.KindDir(Kind::Map), Scene.Sky.Image).string();
         Maps::WatchSky(FileOf(Scene.Sky.Image), Scene.Sky.Panorama, Scene.Sky.Look);
     }
-    if (ExporterOf(Kind::Image) != nullptr && !Names.empty()) ExportTextures(Names, C, T);
+    std::set<std::string> ToWrite = Names;
+    if (MaterialsAgain)   // those the earlier export left
+        std::erase_if(ToWrite, [&](const std::string& Name) {
+            std::error_code Ec;
+            return std::filesystem::is_regular_file(FileOf(Name), Ec);
+        });
+    if (ExporterOf(Kind::Image) != nullptr && !ToWrite.empty()) ExportTextures(ToWrite, C, T);
 
     // the files the image kind wrote, then the scene in every enabled format (MapSceneExport.h)
     for (auto& Probe : Scene.Probes) Probe.Image = Renamed[Probe.Image];

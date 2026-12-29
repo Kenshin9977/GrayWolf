@@ -23,6 +23,11 @@ namespace Bo3MapLook
         std::function<bool(int64_t Field, std::string& Material, std::string& Image, uint32_t& Width, uint32_t& Height, std::vector<uint32_t>& Texels)> Table;
     };
 
+    // The Mod Tools' GDT entries of the fogs (fog.gdf, their colours sRGB) and suns (ssi.gdf) the entities' volumes name, from
+    // the values the zone keeps of them: what an unticked box hid is not kept, and is the tools' default
+    std::vector<Maps::MapSource::Asset> GdtEntries(ByteView Img, const std::function<int64_t(int64_t Field)>& Follow, int64_t World,
+                                                   const std::vector<std::map<std::string, std::string>>& Ents);
+
     // Scene.Look (all but the probes) and Scene.Fog for lighting state State of the GfxWorld at World. Scene has its
     // entities and placed models. Images: the colour table's texels too.
     void Read(const Source& Src, int64_t World, int State, Maps::MapScene& Scene, bool Images);

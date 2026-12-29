@@ -2,6 +2,7 @@
 
 #include "MapRadiantLayers.h"
 
+#include "MapMaterials.h"
 #include "MaterialGdt.h"
 
 #include <algorithm>
@@ -105,6 +106,48 @@ const BlendLayer* BlendLayers::Find(const std::string& Overlay) const
     return It == ByName.end() ? nullptr : &It->second;
 }
 
+template <typename F> void FadedDecals::Each(F Do)
+{
+    const auto Mesh = [&](Maps::Mesh& M) {
+        for (Surface& S : M.Surfaces)
+            if (const auto Of = Weighed.find(S.Material); Of != Weighed.end())
+                for (Vertex& V : S.Vertices) Do(V, Of->second);
+    };
+    for (Maps::Mesh& M : Scene.Objects) Mesh(M);
+    for (auto& [Name, M] : Scene.Models) Mesh(M);
+}
+
+FadedDecals::FadedDecals(const MapScene& Of, const Materials::IAdapter& Adapter) : Scene(const_cast<MapScene&>(Of))
+{
+    for (const auto& [Name, M] : Scene.Materials)
+    {
+        if (M.Colors != VertexColors::LayerWeights) continue;
+        const Materials::Description D = DescribeMaterial(Scene, M, Adapter, {}).second;
+        // (a composite of old: its further layers are laid over it by the same weights, BlendLayers)
+        const bool Composite = std::any_of(M.Textures.begin(), M.Textures.end(), [](const Texture& T) {
+            return std::find(std::begin(LayerColor), std::end(LayerColor), T.Semantic) != std::end(LayerColor);
+        });
+        if (!D.Decal || Composite) continue;
+        int Channel = -1;
+        if (!D.Stack.Empty()) Channel = D.Stack.Layers.front().Weight == Materials::StackLayer::VertexAlpha ? 3 : D.Stack.Layers.front().Weight;
+        else if (D.Layers.empty() && (D.VertexAlpha || D.MultiplyFades || D.AlphaMap.Fades)) Channel = 3;
+        if (Channel >= 0 && Channel < 4) Weighed.emplace(Name, Channel);
+    }
+    if (Weighed.empty()) return;
+    Each([&](Vertex& V, int Channel) {
+        Was.push_back({ V.Color[0], V.Color[1], V.Color[2], V.Color[3] });
+        V.Color[3] = V.Color[Channel], V.Color[0] = V.Color[1] = V.Color[2] = 255;
+    });
+    for (const auto& [Name, Channel] : Weighed) Scene.Materials[Name].Colors = VertexColors::Tint;
+}
+
+FadedDecals::~FadedDecals()
+{
+    size_t At = 0;
+    if (!Weighed.empty()) Each([&](Vertex& V, int) { std::copy_n(Was[At++].data(), 4, V.Color); });
+    for (const auto& [Name, Channel] : Weighed) Scene.Materials[Name].Colors = VertexColors::LayerWeights;
+}
+
 char LayerOp(const std::string& Techset, int Layer)
 {
     const char Number = (char)('0' + Layer - 1);
@@ -131,7 +174,7 @@ void LayerUv(const Surface& S, uint32_t I, int Layer, float Uv[2])
 const char* LayerSort(int Layer)
 {
     // material.awi's decal layers run top first: Mud above Dirt above Grunge
-    return Layer >= 4 ? "Mud" : Layer == 3 ? "Dirt" : "Grunge";
+    return Layer >= 4 ? "Mud" : Layer == 3 ? "Dirt" : MaterialGdt::LowestDecalLayer;
 }
 
 std::map<std::string, std::string> SharedFirstLayers(const MapScene& Scene)

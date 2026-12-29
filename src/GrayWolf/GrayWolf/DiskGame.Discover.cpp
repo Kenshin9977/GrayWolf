@@ -120,6 +120,7 @@ const std::vector<SearchSynonym>& SearchSynonyms()
         { "alias aliases csv", { "sound_aliases" }, "" },
         { "normal roughness gloss specular occlusion nog packed", { "split_maps" }, "" },
         { "terrain", { "map_content" }, "" },
+        { "materials only again refresh gdt", { "map_content" }, "" },
         { "foliage grass props", { "map_props" }, "" },
         { "limits fit", { "map_fit" }, "" },
         { "head heads body", { "char_heads" }, "" },

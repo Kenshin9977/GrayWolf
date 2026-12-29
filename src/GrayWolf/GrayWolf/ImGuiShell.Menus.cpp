@@ -10,6 +10,7 @@
 #include "ImGuiUpdates.h"      // Settings > Updates, the new-version banner
 #include "ImGuiBlender.h"      // Settings > Blender
 #include "CdnObjects.h"         // the full-size images' question
+#include "ImGuiDialogs.h"      // the downloads folder
 #include "ProjectLinks.h"      // GitHub, Discord, Ko-fi at the bar's right end
 
 #include "imgui.h"
@@ -141,6 +142,8 @@ namespace ShellUi
     {
         static const bool Attached = (CdnObjects::AttachAsker(), true);
         (void)Attached;
+        TakePickedCdnFolder();   // (also picked under the export formats)
+        if (const std::string Problem = CdnObjects::TakeDirNotice(); !Problem.empty()) UiAsync::Notify("Not downloaded: " + Problem, true);
         std::string Host;
         const bool Asked = CdnObjects::Question(Host);
         if (Asked && !ImGui::IsPopupOpen("Full-size images")) ImGui::OpenPopup("Full-size images");
@@ -148,15 +151,18 @@ namespace ShellUi
         if (!ImGui::BeginPopupModal("Full-size images", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
         ImGui::TextUnformatted("Full-size images (or zones and films the lists mark CDN) for this game are not on your disk.");
         ImGui::Text("The game downloads them from its own server (%s) while you play.", Host.c_str());
-        ImGui::TextUnformatted("Download them now? They are kept in %LOCALAPPDATA%\\GrayWolf\\cdn.");
+        ImGui::TextUnformatted("Download them now? They are kept in this folder:");
+        const bool Writable = CdnFolderRow();
         ImGui::Spacing();
-        ImGui::TextDisabled("This choice is saved; the export formats' \"Full-size images\" box changes it.");
+        ImGui::TextDisabled("These choices are saved; the export formats' \"Full-size images\" box and the button under it change them.");
         ImGui::Spacing();
         const auto Close = [](bool Download) {
             CdnObjects::Answer(Download);
             ImGui::CloseCurrentPopup();
         };
+        ImGui::BeginDisabled(!Writable);
         if (ImGui::Button("Download", ImVec2(140, 0))) Close(true);
+        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Don't download", ImVec2(140, 0))) Close(false);
         // answered elsewhere (none pending any more): nothing left to ask

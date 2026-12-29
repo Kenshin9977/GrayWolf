@@ -118,6 +118,9 @@ private:
     // the zone neither read nor walked; false otherwise
     bool OpenFromHeads(const DiskGame::Selection& Want, const std::string& File, const std::function<void(const char*)>& Lap);
     void WriteResume(const std::string& File) const;
+    // the names the resume index keeps the camos' items by (CamoLayout::ItemAt), of the script bundles' type (which
+    // lists no other): "camo:<camo>", and "camo:" alone, there in every index written since they are kept
+    static std::string CamoItemKey(const std::string& Camo) { return "camo:" + Camo; }
     // the resume index's types: one per kind at its place in DiskGame::Kinds (the ids its files
     // keep), named by the zone's type of it (ModelType, AnimType, ImageType, the materials'), else
     // by the kind's name (a kind no single type of the zone holds)
@@ -129,6 +132,7 @@ private:
     // every asset asked is among those the zone defines (DefinesAt)
     bool DefinesAll(const DiskGame::Selection& Assets) const;
     std::vector<DiskGame::AssetId> Unlisted;   // asked of a partial open, not in its resume index
+    bool NoCamoItems = false;                  // a camo asked, its resume index from before the camos' items were kept
     bool BetterAgain = false;                  // OpensBetterAgain
     const char* FellBack = nullptr;            // why a partial open was read whole (its step's name)
 
@@ -564,6 +568,10 @@ protected:
         std::function<std::pair<uint32_t, uint32_t>(int64_t Image)> FullSize;
         // what else the camo holds, written into its JSON
         std::function<void(int64_t Camo, nlohmann::ordered_json& Out)> Extra;
+        // the asset that says the camo's name and what Describe tells (its camo item, a script bundle), which no
+        // pointer of the camo reaches: where it is in the zone, -1 for none. A partial open of a camo walks it too
+        // (the resume index keeps it); without it the camo is camo_<hash> there, and nothing asked by its name is found
+        std::function<int64_t(int64_t Camo)> ItemAt;
     };
     void ExportsCamos(CamoLayout L);
     // The video kind (ZonekitZone.Movies.cpp), for Modern Warfare II, III and 4, Black Ops 6 and 7: each
@@ -652,8 +660,9 @@ protected:
     void ExportsAssetRefs(std::function<std::string(const std::string&)> Decrypt = nullptr, std::set<std::string, std::less<>> Kept = {});
     // The techsets kind (Exports(Kind::Techsets, ...), Techsets.h), for Modern Warfare III, Black
     // Ops 6 and 7: the zone's techsets, their shaders (bytecode from the zone or the install's
-    // packages) and its materials' bindings, read by the game's Format
-    void ExportsTechsets(std::shared_ptr<const Techsets::Format> F);
+    // packages) and its materials' bindings, read by the game's Format. Names: an asset's name from
+    // the u64 at its start (Vanguard's: a string pointer), in place of the known hashes'
+    void ExportsTechsets(std::shared_ptr<const Techsets::Format> F, std::function<std::string(uint64_t)> Names = nullptr);
     // The script bundles kind (Exports(Kind::ScriptBundles, ...), ZonekitZone.Bundles.cpp), for Black
     // Ops 6 and 7: a scriptbundle {hash 0, settings type hash, key/value table}; a table {keys'
     // FNV-1a 64 (sorted), script identifier hashes (var_<hash>), entries {u8 type, value at 8}, u32
@@ -697,6 +706,7 @@ public:
             std::vector<std::string> Args;
         };
         std::string Bundle;
+        int64_t Pos = -1;   // the bundle in the zone
         std::map<uint64_t, std::string> Strings;
         std::map<uint64_t, uint64_t> Hashes;
         std::vector<Label> Labels;
@@ -891,6 +901,7 @@ protected:
     // the classic Infinity Ward vector fields (vectorfields/<name>), which effects of other zones name
     const char* EffectFieldType = nullptr;
 private:
+    std::function<int64_t(int64_t)> CamoItemAt;   // CamoLayout::ItemAt
     const char* CamoType = nullptr;       // ExportsCamos' type: Defines lists those camos
     const char* MovieType = nullptr;      // ExportsMovies' type: Defines lists those films
     std::optional<MovieLayout> Movie;      // ExportsMovies' layout: Weighs tells each film's size and place

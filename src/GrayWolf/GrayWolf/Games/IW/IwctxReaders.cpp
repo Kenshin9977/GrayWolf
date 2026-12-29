@@ -175,6 +175,20 @@ namespace
     thread_local std::vector<uint8_t> SoundAdm3;
     // this thread's last ReadXSound gave an impulse response (ImpulseResponse.h)
     thread_local bool SoundWasIr = false;
+
+    // a seek table of Bytes at At, its packets after it: the first entry 0, the second the end of the first packet {u16 size, packet}
+    bool SeekTableAt(const uint8_t* Data, size_t Size, size_t At, size_t Bytes)
+    {
+        if (Bytes < 4 || At > Size || Bytes + 3 > Size - At) return false;
+        uint32_t First = 0, Second = 0;
+        uint16_t Packet = 0;
+        std::memcpy(&First, Data + At, 4);
+        std::memcpy(&Packet, Data + At + Bytes, 2);
+        if (First != 0 || Packet == 0 || Packet + size_t(2) > Size - At - Bytes) return false;
+        if (Bytes < 8) return true;
+        std::memcpy(&Second, Data + At + 4, 4);
+        return Second == Packet + 2u;
+    }
 }
 
 std::unique_ptr<XSound> IwctxReaders::ReadXSound(const CoDSound_t* Sound, const SoundLayout& L)
@@ -210,7 +224,13 @@ std::unique_ptr<XSound> IwctxReaders::ReadXSound(const CoDSound_t* Sound, const 
         }
         uint64_t Tag = 0;
         if (Got >= 16) std::memcpy(&Tag, Data.get() + 8, 8);
-        const size_t Header = Tag == 0xFFFFFFFFFFFFFFFCull ? 32 : 0, Skip = Header + (size_t)Seek;
+        const size_t Header = Tag == 0xFFFFFFFFFFFFFFFCull ? 32 : 0;
+        // Modern Warfare 4's primed sounds: a PCM start of the sound between the header and the seek
+        // table (its bytes at SoundPrimed), taken only where the table and the first packet agree there
+        const size_t Primed = Header != 0 ? Read<uint32_t>(At + SoundPrimed) : 0;
+        const size_t Table = Primed != 0 && !SeekTableAt(Data.get(), Got, Header, Seek) && SeekTableAt(Data.get(), Got, Header + Primed, Seek)
+            ? Header + Primed : Header;
+        const size_t Skip = Table + (size_t)Seek;
         // a few objects hold no Opus but an "ADM3" engine model (one frame, seek table 0; Black Ops
         // 6's zombies, Modern Warfare 4's vehicles): written by ExportSounds (Adm3.h)
         if (Got >= Header + 4 && std::memcmp(Data.get() + Header, "ADM3", 4) == 0)

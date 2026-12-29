@@ -29,6 +29,7 @@ namespace IwCamoItems
     struct Item
     {
         std::string Bundle;   // the bundle's name as the script bundles kind gives it
+        int64_t Pos = -1;     // the bundle in the zone (ZonekitZone::CamoLayout::ItemAt)
         std::string Ref;      // the camo's name
         std::string Weapon;   // its weaponref, "" for none
         uint64_t Name = 0;    // its display name's localize hash
@@ -38,6 +39,13 @@ namespace IwCamoItems
     // those whose ref hashes (Hash: the game's asset name hash) to one of Camos, by camo hash
     std::map<uint64_t, Item> Find(const std::vector<ZonekitZone::BundleItem>& Bundles, const std::set<uint64_t>& Camos,
                                   const std::function<uint64_t(const std::string&)>& Hash);
+
+    // a camo's item in the zone by the camo's hash, -1 for none
+    inline int64_t PlaceOf(const std::map<uint64_t, Item>& Items, uint64_t Camo)
+    {
+        const auto It = Items.find(Camo);
+        return It != Items.end() ? It->second.Pos : -1;
+    }
 
     // What the install index looks up for a camo of zone Zone (its file name without extension):
     // "name" its display name, "weapon" its weapon's (WeaponKeys: the localize keys a weapon name

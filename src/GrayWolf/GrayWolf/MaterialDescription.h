@@ -381,6 +381,19 @@ namespace Materials
         bool Empty() const { return Albedo.Empty() || BreakUp.Empty(); }
     };
 
+    // The material as the Black Ops III Mod Tools' own: its game's material type (materialType, a techsetdef of
+    // the tools), the image each of its slots names and its other fields, none of them guessed (Black Ops III:
+    // Games/T7/ToolsMaterial.h). The GDT writes it as it is (MaterialGdt.h)
+    struct ToolsMaterial
+    {
+        struct Slot { std::string Field; Map Image; std::string Semantic; };   // colorMap01, its file, image.gdf's semantic
+        std::string Type, Category;      // Type empty: none
+        bool Decal = false;              // the type lies on what it marks
+        std::vector<Slot> Slots;
+        std::vector<std::pair<std::string, std::string>> Values;
+        bool Empty() const { return Type.empty(); }
+    };
+
     struct Description
     {
         std::string Name;
@@ -556,6 +569,7 @@ namespace Materials
         float BaseColor[3] = { -1, -1, -1 };   // without a colour map: its flat colour (linear); < 0: not known
         float RoughnessValue = 0.6f;    // without a roughness map
         float MetalnessValue = 0.0f;    // without a metalness or specular map
+        ToolsMaterial Tools;            // empty: not a material of the Mod Tools' game
     };
 
     // What an exporter or a model file knows about one material: the input of an adapter.
@@ -792,6 +806,10 @@ namespace Materials
     // image whose format is not known yet (a model's textures the run writes after its sidecar).
     // Out: S's copy, when it changed; the sidecar to write, S or Out.
     const Sidecar& WithColourAlpha(const Sidecar& S, const std::string& Path, Sidecar& Out, bool* Unknown = nullptr);
+    // What an earlier export measured of its images as it wrote them (a normal map's variance, a colour map's alpha),
+    // from the sidecar at Path it left, told again for the descriptions of the same materials written over it
+    // (ExportWriters::NoteImageVariance, NoteImageAlpha): no image is read
+    void KeepMeasures(const Sidecar& Before, const Sidecar& Now, const std::string& Path);
     bool WriteSidecar(const std::string& Path, const Sidecar& S);   // a file already holding it is left alone
     bool SidecarHolds(const std::string& Path, const Sidecar& S);   // the file holds exactly what WriteSidecar writes
     // The sidecars WriteSidecar wrote while an image of theirs was not written yet, done again now

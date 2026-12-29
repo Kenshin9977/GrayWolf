@@ -11,6 +11,7 @@
 #include "WraithNameIndex.h"
 #include "Encryption.h"
 #include "FileSystems.h"
+#include "KeptFiles.h"
 
 #include "CoDAssets.h"
 #include "ICoDGame.h"
@@ -674,6 +675,7 @@ std::string SABSupport::BankDataFile(const std::string& FilePath)
                                ExportNaming::Hex16(ExportNaming::Fnv1a(ExportNaming::Lower(fs::absolute(FilePath, Ec).string()) + "\n" +
                                                                        std::to_string(Size) + "\n" + std::to_string(Time)))))
                 .string();
+        KeptFiles::Used(Decrypted);
         // The bank is read from its decrypted copy
         if (!fs::is_regular_file(Decrypted, Ec))
         {

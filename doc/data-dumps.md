@@ -5,7 +5,7 @@
 
 Kinds for naming hashed assets or reading the game's numbers rather than for its assets, each
 exported only when named in `--type` (in the GUI, under **Data dumps**). One file per zone, or
-per asset under its zone. Vanguard has none of them yet.
+per asset under its zone. Vanguard has `techsets` alone yet.
 
 | `--type` | What | CoD | CoD 2 | CoD4 | WaW | MW2 | Black Ops | MW3 | Black Ops II | Ghosts | AW | CoD Online | Black Ops III | MWR | IW | WWII | MW2019 | MWIII | Black Ops 4 | Cold War | Black Ops 6 | Black Ops 7 | MW4 |
 |---|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
@@ -55,6 +55,8 @@ Notes:
 - **MW2019**: multiplayer only; ADS, raise and sprint times are left out until its exe confirms them.
   MW2019 and MWIII include hit multipliers; MWIII also has its damage table.
 - **Black Ops 7**: an animation time the game marks as absent is an empty cell.
+- **Each weapon's animations** (`weapon_anims.csv`: weapon, animation id, animation): Black Ops 7 and
+  Modern Warfare 4 (its zones: [Games](games.md)).
 - **Zombies**: Black Ops 6 and Black Ops 7 add the Pack-a-Punch tiers and rarity multipliers. MWIII
   has no such data.
 - **Black Ops 4 and Cold War**: `mapinfo` is their map tables, `aitypes` their AI types (no settings

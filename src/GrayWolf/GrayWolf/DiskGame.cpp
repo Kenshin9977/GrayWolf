@@ -128,7 +128,7 @@ const Setting MapCast{ "map_cast", "Map scene", { { "off", ".glb (Blender)" }, {
 const Setting MapRadiant{ "map_radiant", "Map source", { { "off", "None" }, { "on", "+ Radiant .map (mod tools)" } },
                           "off", { Kind::Map } };
 
-const Setting MapSurfaces{ "map_surfaces", "Radiant surfaces", { { "models", "As models (fast in Radiant)" }, { "patches", "A patch per triangle (small maps only)" } },
+const Setting MapSurfaces{ "map_surfaces", "Radiant surfaces", { { "models", "As models (fast in Radiant)" }, { "patches", "As brushes and patches (BO3; others: small maps)" } },
                            "models", { Kind::Map } };
 const Setting MapProps{ "map_props", "Radiant placements",
                         { { "all", "All" }, { "no_foliage", "All but foliage" }, { "large", "No foliage, no small props" } }, "all", { Kind::Map } };
@@ -166,7 +166,7 @@ const Setting MapEffects{ "map_effects", "Map effects",
                           { { "off", "None" }, { "on", "+ placed effects' lights" }, { "scripted", "+ lights and the scripted state (screens)" } },
                           "on", { Kind::Map } };
 
-const Setting MapContent{ "map_content", "Map content", { { "all", "Everything" }, { "terrain", "Terrain only" } },
+const Setting MapContent{ "map_content", "Map content", { { "all", "Everything" }, { "terrain", "Terrain only" }, { "materials", "Materials again (of an earlier export)" } },
                           "all", { Kind::Map } };
 
 const Setting ScriptDecompile{ "decompile", "Compiled scripts and Lua", { { "off", "Bytecode" }, { "on", "Decompiled" } },
@@ -727,18 +727,20 @@ std::string Report(const Totals& T)
     for (Kind K : T.Unsupported) Os << "unsupported=" << KindFolder(K) << "\n";
     for (const auto& [Name, N] : T.Counters) Os << Name << "=" << N << "\n";
     if (const auto It = T.Counters.find(WmaSounds::NoFfmpegCounter); It != T.Counters.end()) Os << "warning " << WmaSounds::NoFfmpegMessage(It->second) << "\n";
+    // downloads left out, or not kept, because their folder cannot be written
+    if (const std::string Problem = CdnObjects::DirHindered(); !Problem.empty()) Os << "cdn_dir_problem=" << Problem << "\nwarning " << Problem << "\n";
     // the image mips only the game's CDN holds, not fetched (CdnObjects)
     if (const size_t Skipped = CdnObjects::Skipped())
         Os << "cdn_images_skipped=" << Skipped << "\nwarning " << Skipped
-           << " image mips are only on the game's CDN: --cdn-images (or the setting cdn_images=on) downloads them\n";
+           << " image mips are only on the game's CDN: " << CdnObjects::HowToDownload() << "\n";
     // the films only the game's CDN holds, not fetched (ZonekitZone::ExportsMovies)
     if (const size_t Films = CdnObjects::FilmsSkipped())
         Os << "films_not_downloaded=" << Films << "\nwarning " << Films << (Films == 1 ? " film is" : " films are")
-           << " only on the game's CDN and need a download: --cdn-images (or the setting cdn_images=on) downloads them\n";
+           << " only on the game's CDN and need a download: " << CdnObjects::HowToDownload() << "\n";
     // the zones only the game's CDN holds, not fetched (PackedZones: Warzone's cosmetic zones)
     if (const size_t Zones = PackedZones::NotDownloaded())
         Os << "zones_not_downloaded=" << Zones << "\nwarning " << Zones << (Zones == 1 ? " zone is" : " zones are")
-           << " only on the game's CDN and need a download: --cdn-images (or the setting cdn_images=on) downloads them\n";
+           << " only on the game's CDN and need a download: " << CdnObjects::HowToDownload() << "\n";
     if (const std::string Packages = CoDPackageCache::LastOpened(); !Packages.empty()) Os << "packages=" << Packages << "\n";
     Os << "failures=" << T.Failures.size() << "\n";
     for (const auto& F : T.Failures) Os << "failure " << F << "\n";
@@ -1854,6 +1856,19 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         WriteAnimOwners(Game, Options, AnimZones, L.Exported, Run, T, Mon);
         Mon.AddTime("anim_owners", Seconds(Start));
     }
+    // assets asked by name of a kind that met none and wrote nothing: said, an export of nothing must not pass for done
+    if (C.Only && !T.Cancelled && T.ZonesFailed == 0 && T.Failures.empty() && T.Unresolved.empty())
+        for (const auto& [K, V] : T.Kinds)
+        {
+            if (V.Seen + V.Written + V.Known != 0 || T.Unsupported.count(K)) continue;
+            size_t N = 0;
+            std::string First;
+            for (const auto& A : *C.Only)
+                if (A.K == K && !L.Exported.count(A) && N++ == 0) First = A.Name;
+            if (N != 0)
+                T.Fail(Zones.size() == 1 ? Stem(Zones.front()) : std::string(), K, First,
+                       (N > 1 ? "and " + std::to_string(N - 1) + " more: " : std::string()) + "not found under that name in the zone" + (Zones.size() == 1 ? "" : "s read"));
+        }
     // the asset index, once per run, of what the data kinds wrote
     if (!T.Indexed.empty() && !WriteIndex(C.OutRoot, T.Indexed)) T.Fail("", T.Indexed.front().K, "asset_index.csv", "write failed");
     // the passes below are the run's, no zone's or kind's (what the progress and a stall name)

@@ -139,6 +139,7 @@ std::vector<Materials::Source> ZonekitZone::MaterialsOf(const std::string& Model
 void ZonekitZone::ExportsCamos(CamoLayout L)
 {
     CamoType = L.Type;
+    CamoItemAt = L.ItemAt;
     Exports(DiskGame::Kind::Camo, [this, L = std::move(L)](const DiskGame::Context& C, DiskGame::Totals& T) {
         using DiskGame::Kind;
         using Json = nlohmann::ordered_json;

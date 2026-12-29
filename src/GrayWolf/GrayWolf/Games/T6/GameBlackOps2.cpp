@@ -81,14 +81,22 @@ const XMaterial_t GameBlackOps2::ReadXMaterial(uint64_t MaterialPointer)
                                                       [](uint64_t Image) { return GameReaders::ImageNameAt<uint32_t>(Image, sizeof(BO2GfxImage) - 8); }, UsageOf);
 
     GameBlackOps::AddBlendMode(Result, MaterialData.StateBitsTablePtr, MaterialData.StateBitsCount);
+    bool Mixes = false;   // with what lies behind it: a destination factor over ZERO 1 and ONE 2
     if (MaterialData.StateBitsTablePtr && MaterialData.StateBitsCount)
     {
         // the colour pass' state, the table's first: D3DBLEND source and destination (ONE 2, SRCALPHA
         // 5, INVSRCALPHA 6), the alpha test on at 0x1000 (0x800: off)
         const uint32_t Bits = CoDAssets::GameInstance->Read<uint32_t>(MaterialData.StateBitsTablePtr);
         Result.AddsTarget = (Bits & 0xff) == 0x22, Result.BlendsTarget = (Bits & 0xff) == 0x65;
-        Result.AlphaTested = (Bits & 0x1800) == 0x1000;
+        Result.AlphaTested = (Bits & 0x1800) == 0x1000, Mixes = ((Bits >> 4) & 0xf) > 2;
     }
+    // MaterialInfo::sortKey: 4 opaque, 9 to 13 decals (9 the alpha-tested too), 14 foliage and hair, 15 decals and
+    // hair, 16 waters, 24 bullet marks, 29 mixed, 30 and 31 puddles, graffiti and fillets, but on models overlays and
+    // smoke, 38 to 40 glass (a quarter of all zones). A decal mixes with what it lies on (the key itself is not kept,
+    // as in Games/IW4/Iw4Readers.cpp)
+    const int Key = CoDAssets::GameInstance->Read<uint8_t>(MaterialPointer + 9);
+    const bool World = Result.TechsetName.rfind("wpc_", 0) == 0 || Result.TechsetName.rfind("wc_", 0) == 0;
+    Result.LiesOnOthers = (Mixes || Result.MultipliesTarget) && ((Key >= 9 && Key <= 13) || (World && (Key == 15 || Key == 30 || Key == 31)));
     // a sky box's constants (skyBoxRotation, skyColorParm: how its cube is turned and decoded, for a
     // map's sky panorama, MapSky.h), a water's (its colours and waves, Games/T6/Water.h), a
     // composite's reveals (Games/Treyarch/CompositeLayers.h) and an unlit one's (its brightness, its

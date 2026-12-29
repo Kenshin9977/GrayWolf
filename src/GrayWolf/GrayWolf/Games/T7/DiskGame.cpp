@@ -9,6 +9,7 @@
 // snd/<locale> banks (Bo3ExportZoneSounds, zm_genesis' Salsa20 bank included).
 
 #include "Bo3AnimOwners.h"
+#include "Bo3MapEntities.h"
 #include "Bo3MapLook.h"
 #include "Bo3SlotStrings.h"
 #include "Bo3SoundAliases.h"
@@ -75,6 +76,22 @@ namespace
         return Why;
     }
 
+    // The install's own zone folder, for a zone outside it (a usermap's or a mod's,
+    // usermaps/<name>/zone): its linker writes only what the game's packages do not hold, so most
+    // of the stock models' meshes stay in those. Empty for the game's own zones. The install is the one
+    // named, else the folder above that has a zone folder with base.xpak.
+    std::string GameZoneFolder(const fs::path& Folder, const std::string& Install)
+    {
+        std::error_code Ec;
+        std::vector<fs::path> Roots;
+        if (!Install.empty()) Roots.push_back(Install);
+        for (fs::path P = Folder; P.has_relative_path(); P = P.parent_path()) Roots.push_back(P.parent_path());
+        for (const fs::path& Root : Roots)
+            if (fs::is_regular_file(Root / "zone" / "base.xpak", Ec))
+                return fs::equivalent(Root / "zone", Folder, Ec) ? std::string() : (Root / "zone").string();
+        return std::string();
+    }
+
     // The packages beside a zone, loaded once per folder for the run: a BO3 zone folder holds
     // dozens of .xpak files and indexing them is the slow part. A Game Pass copy splits the zone
     // folder across its packages (the MP maps' DLC holds no base.xpak): the same folder in the
@@ -82,7 +99,7 @@ namespace
     // Shared: a zone of another folder opened meanwhile (the install index built, a material book
     // read while a model is exported) or on another thread replaces the folder's packages, and
     // whoever still reads the previous ones keeps them alive until done.
-    std::shared_ptr<XPAKCache> PackagesFor(const std::string& FastFilePath)
+    std::shared_ptr<XPAKCache> PackagesFor(const std::string& FastFilePath, const std::string& Install = std::string())
     {
         static std::mutex Lock;
         static std::string Dir;
@@ -94,6 +111,7 @@ namespace
             Cache = std::make_shared<XPAKCache>();
             Cache->LoadPackagesIn(Want);
             for (const auto& Other : XboxPackages::SameFolderInGame(Want)) Cache->LoadPackagesIn(Other);
+            if (const std::string Game = GameZoneFolder(Want, Install); !Game.empty()) Cache->LoadPackagesIn(Game);
             Dir = Want;
         }
         return Cache;
@@ -222,7 +240,7 @@ namespace
         mutable std::shared_ptr<XPAKCache> HeldPackages;
         XPAKCache& Packages() const
         {
-            if (!HeldPackages) HeldPackages = PackagesFor(FastFilePath());
+            if (!HeldPackages) HeldPackages = PackagesFor(FastFilePath(), Options.Install);
             return *HeldPackages;
         }
         void ExportImages(const DiskGame::Context& C, DiskGame::Totals& T);
@@ -1021,6 +1039,24 @@ namespace
         return true;
     }
 
+    // What the source held each surface as, by its flags (+0x50) and decal layer (+0x51, its number + 1).
+    // Measured on zm_factory's triangles that are a triangle of the mod tools' zm_giant.map (251 441):
+    // 0x08 and 0x10 a brush's side or a mesh, 0x10 alone a decal, 0x80 a mesh or a brush that collides.
+    static void SourceSurfaces(ByteView Img, const Maps::WorldLayout& L, std::vector<Maps::WorldSurface>& Out)
+    {
+        using Kind = Maps::WorldSurface::Kind;
+        if (L.Surfaces < 0) return;
+        Out.resize(L.SurfaceCount);
+        for (uint32_t S = 0; S < L.SurfaceCount; S++)
+        {
+            const int64_t At0 = L.Surfaces + (int64_t)S * L.SurfaceSize;
+            const uint8_t Flags = ExportNaming::At<uint8_t>(Img, At0 + 0x50), Sort = ExportNaming::At<uint8_t>(Img, At0 + 0x51);
+            Out[S].Was = (Flags & 0x18) == 0x18 ? Kind::BrushFace : (Flags & 0x10) || Sort ? Kind::Decal : Kind::Patch;
+            Out[S].Collides = (Flags & 0x80) != 0;
+            Treyarch::SetDecalLayer(Out[S], Sort);
+        }
+    }
+
     bool T7Zone::ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models)
     {
         const int64_t World = Root("gfx_map");
@@ -1058,6 +1094,8 @@ namespace
         const auto Undrawn = Treyarch::UndrawnSurfaces(L, [&](uint64_t Address) { return Off(Address) < 0 || MaterialDrawn(GameBlackOps3::ReadXMaterial(Address)); });
         if (!Undrawn.empty()) Counter("map_surfaces_undrawn") += Undrawn.size();
         L.Skip = &Undrawn;
+        L.Sources = true;
+        SourceSurfaces(Img, L, Scene.WorldSurfaces);
         if (const size_t Bad = Maps::AddWorld(Scene, L, Treyarch::WorldVertices(Img, Positions, Data, VertexCount), MaterialOf))
             Counter("map_triangles_unread") += Bad;
 
@@ -1153,6 +1191,16 @@ namespace
             if (Shown != LightState) Treyarch::ProbeLight::Sun(Treyarch::ProbeLight::BlackOps3, Light, World, Shown, To.Sky);
             Bo3MapLook::Read(LookFrom, World, Shown, To, Images);
             if (Lighting) Lighting->Reflections(To.Look.Probes, Images);
+        };
+        // ---- its Radiant source's entities, for a .map
+        Scene.SourceOf = [this, World, Ents = Scene.MapEnts]() {
+            const ByteView& From = Image();
+            const auto Follow = [this](int64_t Field) { return Off(PointerAt(Field)); };
+            const auto Material = [this](int64_t Field) {
+                const uint64_t Address = PointerAt(Field);
+                return Off(Address) < 0 ? std::string() : GameBlackOps3::ReadXMaterial(Address).MaterialName;
+            };
+            return Bo3MapEntities::Read({ From, Follow, Material, &Slots }, World, Root("com_map"), Root("col_map"), Ents);
         };
         if (Scene.Lighting) Scene.Images["$env_brdf_generic"];   // the table the game's reflections are weighed by (core_gfx's)
         Treyarch::Decals(Img, World, { .Count = 0x5c8, .List = 0x5d0, .Size = 0xb8, .Axis = 0, .Half = 0x60, .Feather = 0x6c, .Reveal = 0x78, .Uv = 0x88, .Placed = true,

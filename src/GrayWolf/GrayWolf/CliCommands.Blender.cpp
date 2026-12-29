@@ -6,7 +6,9 @@
 
 #include "BlenderLauncher.h"
 #include "CliCommands.h"
-#include "MapRadiantPlanes.h"
+#include "MapCompile/MapRadiantCheck.h"
+#include "MapCompile/MapRadiantPlanes.h"
+#include "ModToolsTree.h"
 
 #include <fstream>
 #include <iterator>
@@ -53,7 +55,8 @@ int RunOpenMap(const CliOptions& Options)
 }
 
 // map-limits <file.map>: what Black Ops III's cod2map makes of a Radiant .map's brushes
-// (MapRadiantPlanes.h), its plane slots against MAX_MAP_PLANES_COMPILE, before a build
+// (MapRadiantPlanes.h) and each of its limits the map meets (MapRadiantCheck.h), before a build;
+// exit code 1: it would refuse the map
 int RunMapLimits(const CliOptions& Options)
 {
     std::ifstream In(std::filesystem::path(Options.MapLimits), std::ios::binary);
@@ -64,11 +67,31 @@ int RunMapLimits(const CliOptions& Options)
     }
     const std::string Text((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     const Maps::PlaneCount C = Maps::CountPlanes(Text);
-    CliReport(Options, "result=ok\nbrushes=" + std::to_string(C.Brushes) + "\nsides=" + std::to_string(C.Sides) +
+    // check.<name>=<ok|warning|error> <count> of <limit>[: what the compiler says (where)]
+    std::string Checks;
+    bool Refused = false;
+    std::vector<Maps::MapCheck> Found = Maps::CheckMap(Text);
+    std::string NoTree;
+    const std::string Tree = ModToolsTree::Resolve(Options.ModToolsRoot, NoTree);
+    if (!Tree.empty())
+    {
+        std::unordered_set<std::string> Known = ModToolsTree::DefinedAssets(Tree, {});
+        Known.merge(ModToolsTree::SharedModels(Tree, std::filesystem::path(Options.MapLimits).stem().string()));
+        Found.push_back(Maps::CheckModels(Text, Known));
+    }
+    for (const Maps::MapCheck& K : Found)
+    {
+        Refused = Refused || K.State == Maps::MapCheck::Level::Error;
+        const char* State = K.State == Maps::MapCheck::Level::Ok ? "ok " : K.State == Maps::MapCheck::Level::Warning ? "warning " : "error ";
+        Checks += "check." + K.Name + "=" + State + std::to_string(K.Count) + " of " + std::to_string(K.Limit) +
+                  (K.Message.empty() ? "" : ": " + K.Message) + (K.Where.empty() ? "" : " (" + K.Where + ")") + "\n";
+    }
+    CliReport(Options, std::string(Refused ? "result=refused" : "result=ok") + "\nbrushes=" + std::to_string(C.Brushes) + "\nsides=" + std::to_string(C.Sides) +
                            "\nbox_bevels=" + std::to_string(C.BoxBevels) + "\nedge_bevels=" + std::to_string(C.EdgeBevels) +
                            "\nplane_slots=" + std::to_string(C.Slots) + "\nplane_slots_limit=" + std::to_string(0xa0000) +
-                           "\nside_planes=" + std::to_string(C.SidePlanes) + "\ncollision_brush_sides=" + std::to_string(C.CollisionSides) + "\n");
-    return 0;
+                           "\nside_planes=" + std::to_string(C.SidePlanes) + "\ncollision_brush_sides=" + std::to_string(C.CollisionSides) + "\nmod_tools_root=" +
+                           (Tree.empty() ? "none: models_missing not checked: " + NoTree : Tree) + "\n" + Checks);
+    return Refused ? 1 : 0;
 }
 
 // ---- the subcommands (CliCommands.h)
@@ -88,8 +111,8 @@ void AddBlenderCommands(CliCommandBuilders& B)
             ->check(CLI::IsMember({ "fast", "objects" }));
     };
     B["map-limits"] = [](CLI::App& App, CliOptions& Options) {
-        auto* Sub = App.add_subcommand("map-limits", "Count what Black Ops III's cod2map makes of a Radiant .map's brushes: plane slots "
-                                                     "(MAX_MAP_PLANES_COMPILE, 655360), bevels, brush sides (an estimate, a little high)");
+        auto* Sub = App.add_subcommand("map-limits", "Check a Radiant .map against the limits of Black Ops III's compiler (cod2map) without "
+                                                     "compiling it: planes, brushes, patches, collision, sky, models, decals; exit code 1 when it would be refused");
         Sub->add_option("file", Options.MapLimits, "The .map")->required()->check(CLI::ExistingFile);
     };
 }

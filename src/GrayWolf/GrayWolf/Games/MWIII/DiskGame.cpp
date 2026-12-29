@@ -140,6 +140,7 @@ namespace
                     const auto Index = Owner != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Install) : nullptr;
                     IwCamoItems::Describe(Camos, CamoItems(), HashMask, ExporterOf(Kind::ScriptBundles), Index.get(), Out);
                 };
+                L.ItemAt = [this](int64_t Camo) { return IwCamoItems::PlaceOf(CamoItems(), At<uint64_t>(Image(), Camo) & HashMask); };
                 ExportsCamos(std::move(L));
             }
             // the weapon assets as struct dumps: a weapon's name at 8, its definition inline behind 0x20

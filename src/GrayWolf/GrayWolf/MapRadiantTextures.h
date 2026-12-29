@@ -92,7 +92,29 @@ namespace Maps
 
         // whether triangle K (indices 3K..3K+2) of Scene.Objects[Object].Surfaces[Surf] is drawn by a brush
         bool Removed(size_t Object, size_t Surf, size_t K) const;
+        // triangle K of that surface written otherwise (MapRadiantRebuild.h): Removed from then on
+        void Take(size_t Object, size_t Surf, size_t K) { Gone[Object][Surf][K] = 1; }
         size_t Count() const { return Tris.size(); }
+
+        // Every material and mapping the drawn triangles on a face have (Texture takes the one
+        // covering most of it), each fitted: the part of the face it covers, its triangles
+        struct SideFit
+        {
+            SideTexture Texture;
+            double Share = 0;
+            std::vector<uint32_t> Triangles;   // by number (Triangle)
+            // the other triangles on the face, or so near its plane that a compiler takes them for it: number, area
+            std::vector<std::pair<uint32_t, double>> Beside;
+        };
+        std::vector<SideFit> Fits(const std::vector<V3>& Face, const V3& N, double D, const V3& Written, uint32_t Owner,
+                                  RadiantTextureStats& Stats, Scratch& Mine) const;
+        // triangle Number's place in the scene, its corners
+        struct Place
+        {
+            uint32_t Object, Surf, K;
+            const V3* P;
+        };
+        Place Triangle(uint32_t Number) const { return { Tris[Number].Object, Tris[Number].Surf, Tris[Number].K, Tris[Number].P }; }
 
     private:
         struct Tri
@@ -103,6 +125,24 @@ namespace Maps
             double Area;
             uint32_t Material, Object, Surf, K, Owner;
         };
+        // a triangle on a face's plane overlapping it: its area inside it, whole or not
+        struct Hit
+        {
+            uint32_t Tri;
+            double Inside;
+            bool Whole;
+        };
+        std::vector<Hit> Meet(const std::vector<V3>& Face, const V3& N, double D, uint32_t Whose, Scratch& Sc, RadiantTextureStats& Stats,
+                              double Off) const;   // Off: how far from the plane
+        // u = A x + B y + U, v = C x + E y + V on a plane's base axes
+        struct UvMap
+        {
+            double A, B, C, E, U, V;   // U, V: at the face's centre, whole repeats aside
+            double Area;
+        };
+        std::vector<UvMap> GroupMaps(const std::vector<V3>& Face, const std::vector<Hit>& Hits, uint32_t Material, int Sv, int Tv,
+                                     std::vector<int>& GroupOf) const;
+        bool FitMap(const std::vector<Hit>& Hits, const std::vector<int>& GroupOf, int Main, int Sv, int Tv, SideTexture& Out) const;
         std::vector<Tri> Tris;
         std::vector<std::string> Names;
         std::vector<std::vector<std::vector<char>>> Gone;   // per object, surface, triangle

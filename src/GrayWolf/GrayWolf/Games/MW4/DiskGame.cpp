@@ -94,8 +94,8 @@ namespace
         // disk (Warzone's, named by global_stream_cfwd_mp), the language ones (fra_common26_tr: named
         // by fra_global_stream_mp), then wz26_tr_cdn's 46 066 (Xbox: wz26_tr_cdn_stub) only on the
         // CDN, downloaded when exported (PackedZones.h), never indexed. Not the HQ root's
-        // cod26_shared_tr (2 470 fast files no zone of cod26 names, whose walk with these tables
-        // stops at once: zone_800228e9822abd8b's xmodel)
+        // cod26_shared_tr (2 470 fast files of an older build, named by no zone found so far: these
+        // tables stop at once, mw4sp's walk all of them; models, images, materials, no anim)
         S.PackedPackages = { "cod26\\common26_tr.xpak", "cod26\\wz26_tr.xpak", "cod26\\*_tr.xpak", "cod26\\*_tr_cdn.xpak", "cod26\\*_tr_cdn_stub.xpak" };
         S.PackedNamers = { "global_stream_mp", "global_stream_cfwd_mp", "???_global_stream_mp", "???_global_stream_cfwd_mp" };
         return S;

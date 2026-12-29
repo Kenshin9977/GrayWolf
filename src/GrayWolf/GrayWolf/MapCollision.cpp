@@ -219,7 +219,8 @@ bool ReadCollision(Collision& Out, const ClipSource& Src, int64_t ClipMap, const
     Out = Collision();
     Out.Triggers = std::move(Triggers);
     Out.ClipBrushes = World.BrushCount;
-    for (size_t K = 0; K < World.Materials.size(); K++) Out.Materials.emplace_back(World.Materials[K], World.MaterialFlags[K].second);
+    for (size_t K = 0; K < World.Materials.size(); K++)
+        Out.Materials.emplace_back(World.Materials[K], World.MaterialFlags[K].second), Out.MaterialSurfaces.push_back(World.MaterialFlags[K].first);
 
     // the brush models: their own tables, or the brushes their leaf's node tree reaches
     const uint32_t ModelCount = L.ModelCount >= 0 ? At<uint32_t>(Img, ClipMap + L.ModelCount) : 0;

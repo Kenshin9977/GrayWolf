@@ -52,7 +52,8 @@ The server changes none of your settings but one, and only with your answer: ful
 For Modern Warfare 2019, Modern Warfare II, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4, an export follows
 the `cdn_images` setting the GUI uses ([Updates and network](updates-and-network.md#full-size-images-from-the-games-cdn)).
 When it is `ask`, the server asks you once, through your client, before the export; your answer
-is saved as `cdn_images`, and neither the GUI nor the server asks again. With a client that cannot
+is saved as `cdn_images`, and neither the GUI nor the server asks again. They are kept in the folder of the
+`cdn_dir` setting (or `--cdn-dir <folder>`, given to the server). With a client that cannot
 ask questions nothing is downloaded, and the export's result says how many images stayed at a
 lower size and how to turn the download on. A string table may be downloaded once per game build
 ([Updates and network](updates-and-network.md#string-tables)).

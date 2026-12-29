@@ -503,6 +503,8 @@ namespace
             // material file's byte 44, 0x22); the first carry the lightmap, their alpha unread
             D.AdditiveLit = M.Techset.rfind("phong_add", 0) == 0;
             if (D.AdditiveLit || M.Techset.rfind("effect_add", 0) == 0) D.Additive = D.Decal = true;
+            // CoD2's materials that say so, cut out or mixing with what is under them
+            if (M.LiesOnOthers && D.Alpha != Materials::AlphaMode::Opaque) D.Decal = true;
             // CoD1's shaders with polygonOffset lie on another surface
             if (M.Techset.rfind("shader_", 0) == 0 && M.Techset.find("_decal") != std::string::npos) D.Decal = true;
             // no specular map, no highlight: CoD2's shaders without one add 0 (lib/phong.hlsl,
@@ -992,6 +994,7 @@ namespace
         {
             std::string Name;                                    // as the model file names it
             std::string Techset;                                 // CoD2's (its material file); CoD1: "shader_<blend word>"
+            bool OnOthers = false;   // CoD2: MaterialFile::OnOthers
             bool NoDraw = false, Sky = false;                    // CoD1: what its shader script says
             uint8_t AtlasRows = 1, AtlasCols = 1;                // CoD2: its images' atlas grid
             std::vector<std::pair<Materials::Role, std::string>> Images;   // role, install path
@@ -1104,6 +1107,7 @@ namespace
                 return false;
             }
             M.Techset = It->second.first.Techset;
+            M.OnOthers = It->second.first.OnOthers;
             M.AtlasRows = It->second.first.AtlasRows;
             M.AtlasCols = It->second.first.AtlasCols;
             for (const auto& [Constant, Value] : It->second.first.Constants)
@@ -1400,6 +1404,7 @@ namespace
                 Materials::Source Src;
                 Src.Name = Wm.MaterialName;
                 Src.Techset = B.Images[Mi].Techset;
+                Src.LiesOnOthers = B.Images[Mi].OnOthers;
                 if (!B.Images[Mi].DetailScale.empty()) Src.Constants = { B.Images[Mi].DetailScale };
                 const std::string Folder = ModelImages::MaterialRelative(Relative, MaterialFolders, Wm.MaterialName);
                 for (const auto& [Role, Path] : B.Images[Mi].Images)
@@ -1621,6 +1626,7 @@ namespace
             Maps::Material& Out = Scene.Materials[Name];
             Out.Name = Name;
             Out.Techset = M.Techset;
+            Out.LiesOnOthers = M.OnOthers;
             if (!M.DetailScale.empty()) Out.Constants = { M.DetailScale };
             for (const auto& [Role, Path] : M.Images)
             {

@@ -30,6 +30,14 @@ namespace Treyarch
     // (IDiskZone's MaterialDrawn, as the placed models' surfaces). For Maps::WorldLayout::Skip.
     std::unordered_set<uint32_t> UndrawnSurfaces(const Maps::WorldLayout& L, const std::function<bool(uint64_t)>& Drawn);
 
+    // The decal layer of a surface's sort (0: none), its number + 1 in the tools' list (deffiles/material.awi,
+    // layerSortDecal; Snow 4, Grunge 14); Black Ops III sorts decals of one layer lying on another further, past the last one too
+    void SetDecalLayer(Maps::WorldSurface& S, uint8_t Sort);
+    // What the source held each of a Black Ops 4 or Cold War world's surfaces as: the surface's flags +0x54 (0x18 the
+    // gbuffer's opaque, a brush's side or a mesh as Black Ops III's; 0x10 alone its decals; others drawn forward), its draw
+    // list +0x55 (2 the decals), its sort +0x58. Whether a surface collides is not told: all but the decals are said to
+    void SourceDecals(ByteView Image, const Maps::WorldLayout& L, std::vector<Maps::WorldSurface>& Out);
+
     // The map's spline models: their instances and their segments, each a buffer record (its bytes 0, a record's size
     // u32 8, their count u32 0xc) at Models and Segments. InstanceSize: Black Ops 4's 48, Cold War's 100
     Maps::SplineBuffers SplineBuffers(ByteView Image, int64_t Models, int64_t Segments, const std::function<int64_t(uint64_t)>& Off, int64_t InstanceSize = 48);

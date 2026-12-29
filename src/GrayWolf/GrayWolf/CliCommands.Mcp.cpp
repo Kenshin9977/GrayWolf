@@ -109,6 +109,7 @@ namespace
 
     fs::path g_Exe;           // this exe: every tool runs it
     fs::path g_OutRoot;       // every export writes under it
+    std::string g_CdnDir;     // --cdn-dir as given to the server, for its children (empty: they read the setting)
     HANDLE g_Job = nullptr;   // the children; closing it (or this process dying) kills them
 
     const std::vector<std::string> kKinds = { "model", "anim", "image", "sound", "rawfile", "data", "localize", "map", "script", "material", "fx" };
@@ -181,6 +182,7 @@ namespace
 
         std::wstring Cmd = Quote(g_Exe.wstring());
         for (const auto& A : Args) Cmd += L" " + Quote(Wide(A));
+        if (!g_CdnDir.empty()) Cmd += L" --cdn-dir " + Quote(Wide(g_CdnDir));
         Cmd += L" --report " + Quote(ReportPath);
 
         SECURITY_ATTRIBUTES Sa{ sizeof(Sa), nullptr, TRUE };
@@ -562,13 +564,21 @@ namespace
             S["unresolved_dependencies"] = Unresolved;
             // the image mips only the game's CDN holds, not downloaded (DiskGame::Report)
             long long CdnSkipped = 0;
-            for (const auto& R : Reports) CdnSkipped += ToInt(R.Get("cdn_images_skipped", "0"));
+            std::string CdnFolder;   // the downloads folder cannot be written: why
+            for (const auto& R : Reports)
+            {
+                CdnSkipped += ToInt(R.Get("cdn_images_skipped", "0"));
+                if (CdnFolder.empty()) CdnFolder = R.Get("cdn_dir_problem", "");
+            }
+            if (!CdnFolder.empty()) S["cdn_dir_problem"] = CdnFolder;
             if (CdnSkipped > 0)
             {
                 S["cdn_images_skipped"] = CdnSkipped;
                 S["cdn_images_note"] = std::format("{} image mips only on the game's CDN were not downloaded, their images written at a "
                                                    "lower size than the game's full one{}", CdnSkipped,
-                                                   J.CdnNote.empty() ? std::string(" (the CDN did not give them)") : ": " + J.CdnNote);
+                                                   !CdnFolder.empty()  ? ": " + CdnFolder
+                                                   : J.CdnNote.empty() ? std::string(" (the CDN did not give them)")
+                                                                       : ": " + J.CdnNote);
             }
         }
         if (State == "done" && fs::exists(J.Out, Ec))
@@ -722,9 +732,10 @@ namespace
                               { "properties", { { "download", { { "type", "boolean" }, { "title", "Download full-size images" },
                                                                 { "description", "Download them from the game's server, now and for every later export" } } } } },
                               { "required", Json::array({ "download" }) } };
+        SettingsManager::SavedSetting("cdn_dir", "");   // as the file holds it now: the GUI may have changed it
         const std::string Message = Info.value("title", Game) +
             " installs only the small sizes of its images; the game downloads the full-size ones from its own server while it is "
-            "played. Download them for this export? They are kept in %LOCALAPPDATA%\\GrayWolf\\cdn. The answer is saved "
+            "played. Download them for this export? They are kept in " + CdnObjects::Dir() + " (cdn_dir in graywolf.json). The answer is saved "
             "(cdn_images in graywolf.json): GrayWolf's GUI and this server will not ask again.";
         const auto A = C.Ask(Message, Schema);
         if (A && A->value("action", "") == "accept" && A->contains("content") && (*A)["content"].is_object() &&
@@ -1670,6 +1681,7 @@ int RunMcp(const CliOptions& Options)
     GetModuleFileNameW(nullptr, Self.data(), (DWORD)Self.size());
     g_Exe = fs::path(std::wstring(Self.data()));
     g_OutRoot = PickOutRoot(Options);
+    if (!Options.CdnDir.empty()) g_CdnDir = CdnObjects::Dir();
     std::error_code Ec;
     fs::create_directories(g_OutRoot, Ec);
 

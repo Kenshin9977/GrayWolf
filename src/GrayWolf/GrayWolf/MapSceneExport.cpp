@@ -4,6 +4,7 @@
 
 #include "ExportNaming.h"
 #include "ExportWriters.h"
+#include "MapMaterials.h"
 #include "MapSceneWriter.h"
 #include "MapSky.h"
 #include "MaterialDescription.h"
@@ -312,12 +313,57 @@ namespace
     }
 }
 
+namespace
+{
+    // map_content materials: the .materials.json and the material GDT of an earlier export of the map, its
+    // materials described again under the names they have there; no other file of it is touched
+    bool WriteMapMaterials(MapScene& Scene, const std::set<std::string>& Names, const std::function<std::string(const std::string&)>& FileOf,
+                           const std::string& Stem, const Materials::IAdapter& Adapter, const std::string& Zone, const DiskGame::Context& C,
+                           DiskGame::Totals& T, std::map<std::string, size_t>& Counters)
+    {
+        const auto Fail = [&](const std::string& Why) {
+            T.Fail(Zone, DiskGame::Kind::Map, Scene.Name, "materials again: " + Why);
+            return false;
+        };
+        const std::string File = Stem + ".materials.json";
+        Materials::Sidecar Was, Side;
+        if (Names.empty()) return Fail("no texture to describe them with (map_textures none?)");
+        if (!Materials::ReadSidecar(File, Was)) return Fail("no earlier export of the map here (" + File + ")");
+        const std::filesystem::path MapDir = C.KindDir(DiskGame::Kind::Map);
+        std::map<std::string, Maps::Image> Images;
+        for (const std::string& Name : Names) Images[Name].File = FileOf(Name);
+        for (const auto& [Name, I] : Scene.Images)   // those the reader made
+            if (!I.Png.empty()) Images[Name].File = (MapDir / "textures" / (ExportNaming::SafeFileName(Name) + ".png")).string();
+        Scene.Images = std::move(Images);
+        Side.Game = Scene.Game, Side.Adapter = Adapter.Name();
+        for (const Materials::Description& Before : Was.Materials)
+        {
+            if (!Scene.Materials.count(Before.Name)) continue;
+            auto [Src, D] = DescribeMaterial(Scene, Before.Name, Adapter, std::filesystem::path(Stem).parent_path());
+            Side.Materials.push_back(std::move(D)), Side.Sources.push_back(std::move(Src));
+        }
+        Counters["map_materials_again"] += Side.Materials.size();
+        Counters["map_materials_gone"] += Was.Materials.size() - Side.Materials.size();
+        Materials::KeepMeasures(Was, Side, File);
+        if (!Materials::WriteSidecar(File, Side)) return Fail("cannot write " + File);
+        if (DiskGame::MapRadiant.Of(C.Settings) != "on" || DiskGame::GdtMaterials.Of(C.Settings) != "on") return true;
+        Maps::SceneWriteResult Result;
+        std::string Error;
+        if (!Maps::RadiantMaterials(Scene, Stem + ".map", ModToolsTree::RootOf(C), std::filesystem::path(C.OutRoot).filename().string(), Adapter, Result, Error))
+            return Fail(Error);
+        for (const auto& [Key, V] : Result.Counters) Counters[Key] += V;
+        C.After([Later = Result.LaterCounters, &T]() { Later(T.Counters); }, Result.LaterWhat);
+        return true;
+    }
+}
+
 bool WriteMapFiles(MapScene& Scene, const std::set<std::string>& Names,
                    const std::function<std::string(const std::string&)>& FileOf, const std::string& Ext,
                    const std::string& Stem, const Materials::IAdapter& Adapter, const std::string& Zone,
                    const DiskGame::Context& C, DiskGame::Totals& T, std::map<std::string, size_t>& Counters)
 {
     using DiskGame::Kind;
+    if (DiskGame::MapContent.Of(C.Settings) == "materials") return WriteMapMaterials(Scene, Names, FileOf, Stem, Adapter, Zone, C, T, Counters);
     // map_textures none: the geometry alone. No image is named, made or copied; the materials keep
     // their names (untextured, grey), so no sidecar is written
     const bool Geometry = DiskGame::MapTextures.Of(C.Settings) == "none";

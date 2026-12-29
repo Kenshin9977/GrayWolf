@@ -5,6 +5,7 @@
 #include "AnimOwners.h"
 #include "ExportNaming.h"
 #include "Games/IW/IwctxReaders.h"
+#include "KeptFiles.h"
 #include "Strings.h"
 
 #include <algorithm>
@@ -454,6 +455,7 @@ namespace IwctxAnimOwners
                 if (const auto It = Cache.find(Key); It != Cache.end() && It->second.Size == Size && It->second.When == When) return It->second.F;
             }
             const fs::path File = KeptFacts(Game, Options, Zone, Size, When, ReaderKey);
+            KeptFiles::Used(File);
             {
                 std::ifstream In(File, std::ios::binary);
                 if (In)

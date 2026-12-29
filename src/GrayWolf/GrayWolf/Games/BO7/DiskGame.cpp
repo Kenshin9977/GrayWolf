@@ -2467,6 +2467,7 @@ namespace
             const auto Index = Owner != nullptr && !Install.empty() ? DiskGame::ZoneIndex::Kept(*Owner, Options, Install) : nullptr;
             IwCamoItems::Describe(Camos, CamoItems(), 0x7FFFFFFFFFFFFFFFull, ExporterOf(DiskGame::Kind::ScriptBundles), Index.get(), Out);
         };
+        L.ItemAt = [this](int64_t Camo) { return IwCamoItems::PlaceOf(CamoItems(), At<uint64_t>(Image(), Camo) & 0x7FFFFFFFFFFFFFFFull); };
         return L;
     }
 

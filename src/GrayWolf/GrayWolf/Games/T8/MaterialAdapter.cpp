@@ -82,6 +82,7 @@ namespace
     protected:
         void Refine(const Materials::Source& M, Materials::Description& D, bool) const override
         {
+            if (M.LiesOnOthers) D.Decal = true;     // by its draw region, whatever its name says
             const Materials::Recipe* R = M.Techset.empty() ? nullptr : Materials::ShadingRecipe("bo4", "0x" + M.Techset);
             if (R != nullptr && !M.Constants.empty() && TreyarchMaterials::DescribeWater(*R, M.Constants[0], M, D)) return;
             DescribeTint(M, D);

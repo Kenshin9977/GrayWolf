@@ -115,6 +115,9 @@ namespace IW12
     {
         std::string Name, Techset;
         uint8_t AtlasRows = 1, AtlasCols = 1;
+        // 0x18, a bit of 8: laid on others (336 blended, multiplied and added stains and grounds, 14 cut-out rugs and
+        // papers, 10 opaque tiles and cliffs of the install's materials; no foliage, no glass)
+        bool OnOthers = false;
         uint8_t Blend = 0;   // 0x2c: the frame's factor, the colour's (0x12 opaque, 0x65 by the alpha)
         std::vector<std::pair<std::string, std::string>> Textures;   // sampler, image name
         std::vector<std::pair<std::string, std::array<float, 4>>> Constants;

@@ -60,6 +60,11 @@ namespace Maps
     // the fitting of a mod tools level to BO3's tools' limits (the map_fit setting: "fit", "strict", "off")
     std::unique_ptr<ISceneWriter> RadiantWriter(bool Materials, const std::string& Tree, bool Patches, const std::string& Game,
                                                 const std::string& Props = "all", const std::string& Fit = "fit");
+    // The material GDT of an earlier Radiant export of the map (the same Tree and Game; MapPath: <map>.map beside
+    // which it went without Tree) written again from the scene's materials: its models and its materials' names and
+    // decal layers are the earlier GDT's, no geometry is read. False: no earlier export, or it does not read (Error)
+    bool RadiantMaterials(const MapScene& Scene, const std::string& MapPath, const std::string& Tree, const std::string& Game,
+                          const Materials::IAdapter& Adapter, SceneWriteResult& Result, std::string& Error);
     const ISceneWriter& CollisionWriter();   // MapCollisionWriter.cpp: the clip map's collision as JSON
     const ISceneWriter& NavmeshWriter();     // MapNavmeshWriter.cpp: the AI navigation mesh as JSON
     const ISceneWriter& LightsWriter();      // MapLightsWriter.cpp: the primary lights as JSON (<map>_lights.json)

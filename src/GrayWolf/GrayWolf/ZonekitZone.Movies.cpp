@@ -297,6 +297,8 @@ void ZonekitZone::ExportsMovies(MovieLayout L)
                     CdnObjects::NoteFilmSkipped(Name);
                     T.Lacks(ZoneName, Kind::Video, Name,
                             CdnObjects::Offline() ? "only on the game's CDN: offline (GRAYWOLF_OFFLINE_IMAGES=1)"
+                            : !CdnObjects::DirHindered().empty()
+                                                  ? "only on the game's CDN: not downloaded, " + CdnObjects::DirHindered()
                                                   : std::format("only on the game's CDN ({}): not downloaded, cdn_images does not allow it", DiskGame::Sizes::Text(Whole->Size)));
                     continue;
                 }
@@ -311,7 +313,8 @@ void ZonekitZone::ExportsMovies(MovieLayout L)
                     const size_t Got = (size_t)std::count_if(Remote.begin(), Remote.end(), [&](uint64_t K) { return Held->FetchedFromCdn(K); });
                     if (Got != Remote.size())
                     {
-                        T.Fail(ZoneName, Kind::Video, Name, std::format("only on the game's CDN: {} of its {} pieces not downloaded", Remote.size() - Got, Remote.size()));
+                        T.Fail(ZoneName, Kind::Video, Name, std::format("only on the game's CDN: {} of its {} pieces not downloaded{}", Remote.size() - Got, Remote.size(),
+                                                                      CdnObjects::DirHindered().empty() ? "" : ", " + CdnObjects::DirHindered()));
                         continue;
                     }
                     Counter("videos_downloaded")++;

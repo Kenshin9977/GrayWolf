@@ -83,6 +83,7 @@ struct CliOptions
     std::string ImageCache;  // --image-cache <dir>: images shared by exports of one game (setting image_cache)
     bool KeepImages = false; // --keep-images: an image file already there is neither written nor pulled again
     bool CdnImages = false;  // --cdn-images: the high mips only the game's CDN holds fetched from it (setting cdn_images)
+    std::string CdnDir;      // --cdn-dir <dir>: where they are kept, this run (setting cdn_dir)
     std::string UiRes;       // --ui-res: 4k|1080|all, which BO4 UI resolution zones to read (4k)
     std::string MapPng;      // --map-png: on|off, PNG copies of map textures for glTF tools (off)
     std::string MapCast;     // --map-cast: on|off, the map also as a Cast scene (off)
@@ -95,7 +96,7 @@ struct CliOptions
     std::string Camo;        // --camo: the camo the exported weapon models wear, by name (none)
     std::string ModToolsRoot;  // --mod-tools-root: that tree (default: the BO3 install found with the mod tools)
     std::string SoundAliases;  // --sound-aliases: on|off, the sound kind also writes the zone's aliases as a BO3 mod tools CSV (off)
-    std::string MapContent;  // --map-content: all|terrain, the map's terrain alone (all)
+    std::string MapContent;  // --map-content: all|terrain|materials, the map's terrain alone, an earlier export's materials again (all)
     std::string MapCollision;// --map-collision: on|off, the map's collision also as <map>_collision.json (off)
     std::string VideosHdr;   // --video-hdr: sdr|hdr, MW4's HDR films: the game's SDR version and SDR MP4 (sdr), or as stored and an HDR10 MP4
     std::string VideosAsMp4; // --video-mp4: on|off, disk-export's films also as MP4 beside their Bink file (off)

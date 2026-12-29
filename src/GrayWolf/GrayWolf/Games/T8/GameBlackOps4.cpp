@@ -616,6 +616,7 @@ const XMaterial_t GameBlackOps4::ReadXMaterial(uint64_t MaterialPointer)
     }
     // gameFlags (0x1c): shadow casters, nodraw_decal, global_invisible, the materials whose draw region (0x134) is 0x1d
     Result.NoDraw = GameReaders::NoDrawGameFlags(CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + GameFlags));
+    Result.LiesOnOthers = CoDAssets::GameInstance->Read<uint8_t>(MaterialPointer + DrawRegion) == Treyarch::DecalRegion;
     // the technique set's name hash (+0x30 -> its header) and the constant blob (+0x90: size at
     // +0x90, bytes at +0x98), which the adapter reads through shading.txt
     uint64_t Techset = CoDAssets::GameInstance->Read<uint64_t>(MaterialPointer + 0x30);
@@ -631,7 +632,7 @@ const XMaterial_t GameBlackOps4::ReadXMaterial(uint64_t MaterialPointer)
     if (MaterialData.ImageCount == 0 && ImagesElsewhere && ImagesElsewhere(MaterialData.NamePtr, Elsewhere))
     {
         for (const auto& [Hash, Semantic] : Elsewhere.Images) Slots.push_back({ ExportWriters::ImageElsewhere, Semantic, Hash });
-        Result.NoDraw = Elsewhere.NoDraw;
+        Result.NoDraw = Elsewhere.NoDraw, Result.LiesOnOthers = Elsewhere.LiesOnOthers;
         if (Elsewhere.Techset != 0) Result.TechsetName = std::format("{:x}", Elsewhere.Techset);
         if (!Elsewhere.Constants.empty())
         {

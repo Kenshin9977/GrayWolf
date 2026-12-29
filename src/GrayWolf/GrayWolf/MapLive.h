@@ -89,6 +89,8 @@ namespace Maps
         // Surface::Lightmaps, its UV in LightmapUvs (triangles stay grouped by material)
         // Probe: the reflection probe its surface names (< 0: not read), each vertex's in Surface::Probes
         bool Triangle(const std::string& Material, uint32_t A, uint32_t B, uint32_t C, int Lightmap = -1, int Probe = -1);
+        // the game's surface the triangles added from now on are of (Surface::Sources)
+        void From(uint32_t Surface) { Source = Surface; }
         size_t Triangles() const { return Count; }
         Mesh Take() { return std::move(Out); }
 
@@ -101,6 +103,7 @@ namespace Maps
         std::unordered_map<std::string, size_t> Group;                  // material -> surface
         std::vector<std::unordered_map<uint32_t, uint32_t>> Remap;      // per surface
         size_t Count = 0;
+        uint32_t Source = UINT32_MAX;   // none told
     };
 
     // A world's brush models as meshes: "world" (model 0, the level) and "brushmodel_<n>" (its
@@ -129,6 +132,7 @@ namespace Maps
         int BrushFieldBytes = 4;   // the two brush fields' width: 4, or 2 (IW4/IW5: u16, 0xffff none)
         // surfaces left out (the sky's, which the import script draws from its texture instead)
         const std::unordered_set<uint32_t>* Skip = nullptr;
+        bool Sources = false;   // each triangle's surface kept by its number (Surface::Sources; the reader fills WorldSurfaces)
         // added to a surface's first vertex, by the surface's position (a level whose vertices are in
         // several transient zones: where that surface's zone starts in the vertex space Read reads)
         std::function<uint32_t(int64_t Surface)> VertexBase;

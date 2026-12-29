@@ -34,9 +34,14 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
     App.add_option("--image-format", Options.ImageFormat, "png|tga|dds")->group("Shared options");
     App.add_flag("--cdn-images", Options.CdnImages,
                  "Modern Warfare III, Black Ops 6 and 7: fetch the image mips (and any streamed object) that only the "
-                 "game's CDN holds, its installed files keeping the low ones; kept in %LOCALAPPDATA%\\GrayWolf\\cdn "
+                 "game's CDN holds, its installed files keeping the low ones; kept in --cdn-dir "
                  "(setting cdn_images: ask, on, off; without --cdn-images a run downloads nothing and the report says "
                  "how many objects it skipped; the game's own xpak_cache is read either way)")
+        ->group("Shared options");
+    App.add_option("--cdn-dir", Options.CdnDir,
+                   "The folder the objects --cdn-images downloads are kept in, made when missing (setting cdn_dir; by default "
+                   "%LOCALAPPDATA%\\GrayWolf\\cdn). Those already in the default folder or in one used before are read from there, "
+                   "not downloaded again; a folder that cannot be written downloads nothing and the report says so")
         ->group("Shared options");
     App.add_option("--image-cache", Options.ImageCache,
                    "a folder of image files shared by exports of one game (a sweep over its maps): an image an earlier export "
@@ -118,8 +123,9 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
         ->check(CLI::ExistingDirectory)->group("Shared options");
     App.add_option("--map-surfaces", Options.MapSurfaces,
                    "models|patches: with --map-radiant, the drawn world no brush draws as models, tiles of the world "
-                   "(the default: few objects for Radiant), or a patch per triangle (small maps only: Radiant holds each "
-                   "patch as an object; past 250000 drawn triangles the models are written instead, with a warning)")
+                   "(the default: few objects for Radiant), or as patches: for Black Ops III the world as its source held it, "
+                   "textured brushes and mesh patches; for the other games its triangles joined into mesh patches (small maps only). Radiant "
+                   "holds each patch as an object: past 2600000 drawn triangles the models are written instead, with a warning")
         ->group("Shared options");
     App.add_option("--map-props", Options.MapProps,
                    "all|no_foliage|large: with --map-radiant, the placements the .map keeps: all (the default), all but "
@@ -128,7 +134,8 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
     App.add_option("--map-fit", Options.MapFit,
                    "fit|strict|off: with --map-radiant and --mod-tools on, the level fitted to Black Ops III's tools' limits "
                    "while it is written: fit (the default: at 85 % of each limit, what a player misses least left out first, "
-                   "each step a warning), strict (at 70 %), off (nothing left out; <map>.limits.txt tells what the tools refuse)")
+                   "each step a warning), strict (at 70 %), off (nothing left out; <map>.limits.txt tells what the tools refuse). "
+                   "Without --mod-tools it only links near patches (--map-surfaces patches) of a map with too many of them")
         ->group("Shared options");
     App.add_option("--bo3-usermap", Options.Bo3Usermap,
                    "off|create|build: with --map-radiant and --mod-tools on, a ZM usermap around the map, made as the Mod Tools "
@@ -182,8 +189,9 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    "plays later (Kino: the projector's screen and beam)")
         ->group("Shared options");
     App.add_option("--map-content", Options.MapContent,
-                   "all|terrain: the whole map, or its terrain alone (meshes and their materials; no models, "
-                   "lights or entities)")
+                   "all|terrain|materials: the whole map, or its terrain alone (meshes and their materials; no models, "
+                   "lights or entities), or the materials of an earlier export of it here written again (.materials.json, "
+                   "the material GDT with --map-radiant), its geometry left as it is")
         ->group("Shared options");
     App.add_flag("--decompile{on}", Options.Decompile,
                  "--type script: also decompile the compiled scripts (acts or gsc-tool, by the game's VM); "

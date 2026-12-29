@@ -260,7 +260,8 @@ namespace DiskGame
     // brushes, entities and model placements, its world and models as XMODEL_EXPORT, for the mod tools
     extern const Setting MapRadiant;
     // map_surfaces: the drawn world no brush side draws, in the Radiant source, as models (tiles of
-    // the world, few for Radiant to draw) or a patch per triangle
+    // the world, few for Radiant to draw) or as patches, joined into meshes; for a game whose surfaces tell
+    // what they were (Black Ops III) the brushes textured as its source had them
     extern const Setting MapSurfaces;
     // map_props: the placements the Radiant source keeps: all, all but foliage (grass, weeds, bushes:
     // a modern map's tens of thousands), or neither foliage nor small props (under 24 units), for a
@@ -318,7 +319,8 @@ namespace DiskGame
     // script plays later, as its scripted state: Kino's projector screen and beam once "sip")
     extern const Setting MapEffects;
     // map_content: everything, or the terrain alone (its meshes "terrain*" and their materials: a
-    // quick look at a terrain, and the regress's terrain witnesses)
+    // quick look at a terrain, and the regress's terrain witnesses), or the materials alone: those of an earlier
+    // export of the map here described again (its .materials.json, its material GDT), its geometry left as it is
     extern const Setting MapContent;
     // decompile: compiled scripts also decompiled (acts or gsc-tool, by the game's VM), and the
     // compiled Lua files (LuaExport.h), else written as bytecode (ScriptExport.h)

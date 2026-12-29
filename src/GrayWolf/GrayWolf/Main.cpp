@@ -23,6 +23,7 @@
 
 #include <string>
 
+#include "CdnObjects.h"
 #include "CliOptions.h"
 #include "CliCommands.h"
 #include "CliSupport.h"
@@ -98,6 +99,7 @@ LONG WINAPI MyUnhandledExceptionFilter(EXCEPTION_POINTERS* ExceptionInfo)
 // difference being that no progress callback is installed.
 static int RunCli(const CliOptions& Options)
 {
+    if (!Options.CdnDir.empty()) CdnObjects::UseDirThisRun(Options.CdnDir);   // whatever the command: they all read it
     if (Options.SelfTest) return RunSelfTest(Options);
     if (Options.ListInstalls) return RunListInstalls(Options);
     if (Options.VideoList || Options.VideoExport || !Options.VideoProbe.empty()) return RunVideo(Options);
@@ -420,6 +422,7 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
             { "directxanim_ver", "17" },
             // the high mips Modern Warfare III, Black Ops 6 and 7 stream from their CDN (XSUBCache)
             { "cdn_images", "ask" },   // ask (the GUI asks once), on, off
+            { "cdn_dir", "" },   // the folder they are kept in; empty: %LOCALAPPDATA%\GrayWolf\cdn (CdnObjects)
             { "patchnormals", "true" },
             { "patchcolor", "true" },
             { "showxanim", "true" },

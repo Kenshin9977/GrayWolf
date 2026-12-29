@@ -29,6 +29,12 @@ namespace Maps
         virtual bool Admit(Entity& E, const MapScene& Scene, RadiantStats& Stats) const = 0;
         // a model of the map's (one its export writes) by its GDT entry's name
         virtual std::string ModelName(const std::string& Model) const = 0;
+        // a placement the source has as dynamic: the entity Class it is written as, and the model named
+        virtual std::string DynamicModel(const std::string& Model, std::string& Class) const
+        {
+            Class = "dyn_model";
+            return ModelName(Model);
+        }
         // the models' files: ".XMODEL_EXPORT", or what the mod tools' linker takes
         virtual const char* ModelExtension() const = 0;
         // how far from the origin, on any axis, geometry is kept (drawn triangles, placements, what
@@ -89,7 +95,7 @@ namespace Maps
             size_t DrawSurfaces = 0, CaulkVertices = 0;
         };
         virtual Limits HardLimits() const = 0;
-        // whether the writer fits the map under HardLimits (MapRadiantWriter.cpp: what a player misses
+        // whether the map is fitted under HardLimits (MapCompile/MapFit.h: what a player misses
         // least left out first); false: only told (warnings)
         virtual bool Fits() const = 0;
         // the keys a model of the world's (a tile of it, its origin the world's) takes besides its

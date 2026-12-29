@@ -45,6 +45,7 @@ namespace
             if (Table == Link.end() || Count == 0) continue;
             const auto [It, New] = Book.try_emplace(At<uint64_t>(Zone, Pos) & HashMask);
             if (New) It->second.NoDraw = GameReaders::NoDrawGameFlags(At<uint32_t>(Zone, Pos + L.GameFlags));
+            if (New) It->second.LiesOnOthers = At<uint8_t>(Zone, Pos + L.DrawRegion) == DecalRegion;
             for (int64_t K = 0; New && K < Count; K++)
             {
                 const int64_t Record = Table->second + L.ImageStride * K;
@@ -87,9 +88,9 @@ namespace
             M.Images.resize(N);
             for (auto& [Image, Semantic] : M.Images)
                 if (!In.read(reinterpret_cast<char*>(&Image), 8) || !In.read(reinterpret_cast<char*>(&Semantic), 4)) return false;
-            uint8_t NoDraw = 0;
-            if (!In.read(reinterpret_cast<char*>(&M.Techset), 8) || !In.read(reinterpret_cast<char*>(&NoDraw), 1)) return false;
-            M.NoDraw = NoDraw != 0;
+            uint8_t Flags = 0;   // 1 never drawn, 2 lies on others
+            if (!In.read(reinterpret_cast<char*>(&M.Techset), 8) || !In.read(reinterpret_cast<char*>(&Flags), 1)) return false;
+            M.NoDraw = (Flags & 1) != 0, M.LiesOnOthers = (Flags & 2) != 0;
             for (auto* Block : { &M.Constants, &M.Instance })
             {
                 uint32_t Bytes = 0;
@@ -118,9 +119,9 @@ namespace
                     Out.write(reinterpret_cast<const char*>(&Image), 8);
                     Out.write(reinterpret_cast<const char*>(&Semantic), 4);
                 }
-                const uint8_t NoDraw = M.NoDraw;
+                const uint8_t Flags = (uint8_t)((M.NoDraw ? 1 : 0) | (M.LiesOnOthers ? 2 : 0));
                 Out.write(reinterpret_cast<const char*>(&M.Techset), 8);
-                Out.write(reinterpret_cast<const char*>(&NoDraw), 1);
+                Out.write(reinterpret_cast<const char*>(&Flags), 1);
                 for (const auto* Block : { &M.Constants, &M.Instance })
                 {
                     const uint32_t Bytes = static_cast<uint32_t>(Block->size());
@@ -180,7 +181,7 @@ std::shared_ptr<const MaterialBook> BookOf(const MaterialLayout& L, const std::s
 {
     static std::mutex Lock;
     static std::map<std::string, std::shared_ptr<const MaterialBook>> Kept;   // by book file
-    const std::string File = BookFile(Ff, L.Profile, BookDir, ".v4.book", Error);
+    const std::string File = BookFile(Ff, L.Profile, BookDir, ".v5.book", Error);
     if (File.empty()) return nullptr;
     std::lock_guard<std::mutex> Guard(Lock);
     if (const auto It = Kept.find(File); It != Kept.end()) return It->second;

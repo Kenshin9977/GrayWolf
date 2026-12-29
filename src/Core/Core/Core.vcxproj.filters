@@ -102,6 +102,9 @@
     <ClInclude Include="XMEExport.h">
       <Filter>Header Files\Exporters</Filter>
     </ClInclude>
+    <ClInclude Include="KeptFiles.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="MappedFile.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -171,6 +174,9 @@
       <Filter>Source Files\Utilities</Filter>
     </ClCompile>
     <ClCompile Include="HalfFloats.cpp">
+      <Filter>Source Files\Utilities</Filter>
+    </ClCompile>
+    <ClCompile Include="KeptFiles.cpp">
       <Filter>Source Files\Utilities</Filter>
     </ClCompile>
     <ClCompile Include="FileSystems.cpp">

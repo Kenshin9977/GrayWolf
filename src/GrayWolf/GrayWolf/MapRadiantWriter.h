@@ -10,6 +10,7 @@
 // XMODEL_EXPORT with a GDT of them.
 
 #include "MapRadiantLayers.h"
+#include "MapRadiantRebuild.h"
 #include "MapRadiantTextures.h"
 #include "MapScene.h"
 #include "MapSceneWriter.h"
@@ -36,6 +37,20 @@ namespace Maps
     // the brush stays within Within of its plane without it. Fewer than four faces: not a closed
     // volume.
     std::vector<BrushFace> BrushFaces(const Brush& B, double Within = 0.01);
+
+    // A brush worked out (threads may run it at once) before it is written in turn: its faces, their three points, materials and projections, its texture counts
+    struct PreparedBrush
+    {
+        bool Written = false;
+        std::vector<BrushFace> Faces;
+        std::vector<std::array<std::array<double, 3>, 3>> Points;
+        std::vector<std::string> Names;
+        std::vector<SideTexture> Textures;
+        std::vector<char> Textured;
+        RadiantTextureStats Counts;
+        std::string Contents;   // its contents line's words, "" none
+    };
+
     // A collision triangle as the brush this export writes for one of the world's: a prism Thick
     // units deep behind its face (P facing out along (P1 - P0) x (P2 - P0)); false for one without
     // area (a game's reader making a brush model's triangles into brushes uses it)
@@ -47,6 +62,8 @@ namespace Maps
         size_t Placements = 0, WorldModels = 0, ModelFiles = 0, ModelsElsewhere = 0, Triangles = 0, TrianglesDropped = 0, TriggerBrushes = 0;
         // the collision triangles' terrain patches (grids of them) and brushes (those left, merged plane by plane)
         size_t TrianglesDuplicate = 0, TerrainPatches = 0, TriangleBrushes = 0, FloorOccluderBrushes = 0, FloorOccluderCell = 0, FloorOccluderLeftOut = 0, FloorsInModels = 0, CaulkVertices = 0;
+        size_t CaulkBrushesClip = 0;   // brushes with nothing drawn on them made clip only: past cod2map's caulk limit
+        size_t SidesHidden = 0;   // of Faces, those cod2map makes no surface of: another brush covers them, or a clip brush's (map_surfaces patches only)
         // the portal brushes left out (the source's visibility cells; Black Ops III's compiler
         // ignores them, warning) and the outer sky box's brushes (what seals the level for it)
         size_t PortalBrushes = 0, SkyboxBrushes = 0;
@@ -113,6 +130,7 @@ namespace Maps
         // the sides given the drawn world's materials: the clip map's world brushes', the collision
         // triangles' prisms', the brush entities'
         RadiantTextureStats Textures, PrismTextures, EntityTextures;
+        RebuildStats Rebuild;   // the world put back as its source held it (MapRadiantRebuild.h)
         // the drawn triangles no brush side draws: patches (of them vertex-coloured), left out
         // (no area), left to the world's misc_models (no material, a coordinate not finite)
         size_t Patches = 0, PatchesColoured = 0, TrianglesDegenerate = 0, TrianglesInModels = 0;
@@ -135,6 +153,9 @@ namespace Maps
         // in a mod tools tree, what an entity names that the tree lacks: an effect (share/raw/fx/<fxdef>.efx:
         // the fx entity left out), a colour grading (share/raw/grades/<name>.lvi: the pbg_box's use of it off)
         size_t EffectsMissing = 0, GradesMissing = 0;
+        // of a map's own source read back (MapSource): its volume decals, its dynamic models, the volumes left out
+        // for the compiler kept no shape of them
+        size_t VolumeDecals = 0, DynamicModels = 0, VolumesLost = 0;
     };
     // With Gdt (the material_gdt setting), the model files name their materials by their GDT asset
     // names (MaterialGdt::AssetName) and the GDT is left to the caller: its model entries and the
@@ -148,6 +169,11 @@ namespace Maps
         std::string Prefix;                    // before every asset name: in a tree "<map>_" (maps and BO3's own share its GDT names), else ""
         std::vector<std::string> ModelEntries;  // the xmodel entries (LF)
         std::set<std::string> Materials;       // scene material names, and the overlays' (below)
+        // the volume decals' materials under the names their entities give them (no mesh of the map draws them)
+        std::map<std::string, Material> VolumeDecals;
+        // the decal materials of the world's models, one for each layer it lies in: a patch says its own layer
+        // (decalLayerSort), a model only its material's. Name -> the scene's material, the layer
+        std::map<std::string, std::pair<std::string, std::string>> DecalLayers;
         std::map<std::string, BlendLayer> Overlays;   // the blend layers' overlay materials the files name
         // the materials the target's tools define themselves (IRadiantTarget::Stock), named as they
         // are and left out of Materials: no entry of the GDT

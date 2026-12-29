@@ -100,7 +100,18 @@ name, and exporting one downloads its zone as above. The game cuts a zone's name
 when no other model completes it, the name found is the model's first characters and a `*`
 (`cdn_cut`, `name_cut` over MCP), which `--assets model:<name>*` takes as it is.
 A Warzone zone carried over from an earlier game often keeps its mesh on the CDN too: export it with
-the CDN on. The HQ root's `cod26_shared_tr.xpak` is not read yet.
+the CDN on. The HQ root's `cod26_shared_tr.xpak` is not read yet; it holds cosmetic models only (an
+older build's), no animation.
+
+**Modern Warfare 4 weapon animations** (first person: idle, fire, reload, inspect...) are in
+`cod26\ingame_shared_mp.ff` (Warzone's own weapons: `ingame_br.ff`), not in the weapon's own zones:
+`disk-export --game mw4 "<Call of Duty HQ>\cod26\ingame_shared_mp.ff" --install "<Call of Duty HQ>"
+--type anim --name-filter rex_vm_ar_mike4` writes the M4's (`rex_vm_ar_mike4_idle`, `_fire`,
+`_reload`, `_reload_empty`...). They are named by the [hash name packages](updates-and-network.md);
+one those lack is `xanim_<hash>`. Which animation each weapon plays: `--type weaponstats` on
+`global_stream_mp.ff`, then on `ingame_shared_mp.ff`, into the same `--out`, writes
+`weapon_anims.csv` (weapon, role, animation); for Warzone's weapons, `global_stream_cfwd_mp.ff` and
+`ingame_br.ff`.
 
 ## Tested on part of the game
 
@@ -226,6 +237,8 @@ output folder, or "Open export log") is welcome.
   reading those zones again (half a minute for MWII, two or three minutes for MWIII). With no camo, the
   crystals and gems of a Black Ops 4 weapon are left out of the preview; they stay in its export. In Black Ops 4
   and Cold War a camo covers a part without a mask map of its own whole (the VKM 750, the Grav, the RPG-7).
+  A camo previewed by itself in Extract's list shows its main image (its largest colour map; a camo of light
+  alone, its glow), its other images in the Library; one the game gives no image says so.
 - **Videos** (`--type video`, only when named): the films Modern Warfare II and III, Black Ops 6 and 7 and
   Modern Warfare 4 name in their fast files and keep in pieces in their packages (menu and bundle videos,
   loading films, cinematics), each joined back into its Bink 2 file; `--video-mp4 on` (GUI: **Video

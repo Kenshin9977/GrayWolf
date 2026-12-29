@@ -370,6 +370,8 @@ bool ParseMaterial(const uint8_t* Data, size_t Size, MaterialFile& Out, std::str
         R.Seek(0xe);
         Out.AtlasRows = R.Get<uint8_t>();
         Out.AtlasCols = R.Get<uint8_t>();
+        R.Seek(0x18);
+        Out.OnOthers = (R.Get<uint8_t>() & 8) != 0;
         R.Seek(0x2c);
         Out.Blend = R.Get<uint8_t>();
         R.Seek(0x34);

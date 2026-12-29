@@ -44,7 +44,8 @@ namespace
         const std::string& MapName() const override { return Map; }
         const std::string& NamePrefix() const override { return None; }
         bool Admit(Entity&, const MapScene&, RadiantStats&) const override { return true; }
-        std::string ModelName(const std::string& Model) const override { return Model; }
+        // (a "*<n>", the compiler's own model of prefabs Black Ops III bakes together, would name a brush model)
+        std::string ModelName(const std::string& Model) const override { return Model.starts_with('*') ? Map + "_baked_" + Model.substr(1) : Model; }
         const char* ModelExtension() const override { return ".XMODEL_EXPORT"; }
         double WorldLimit() const override { return std::numeric_limits<double>::infinity(); }
         bool PlacesUnwrittenModels() const override { return true; }
@@ -82,6 +83,7 @@ namespace
         const std::string& NamePrefix() const override { return Prefix; }
         std::string ModelName(const std::string& Model) const override
         {
+            if (Model.starts_with('*')) return Prefix + "baked_" + Model.substr(1);
             return Stock(Model, "xmodel.gdf") ? Model : MaterialGdt::PrefixedName(Prefix, Model);
         }
         // a name the asset keeps as it is (no character an asset name loses) that the tree's own
@@ -121,6 +123,20 @@ namespace
         // cod2map asserts on a collision patch whose triangle it drops ("tot_faces == triCount",
         // AW): slivers of under a square unit left out
         double MinPatchTriangleArea() const override { return 1.0; }
+        // a prop of the tools' own (map_source/_props/<model>.prop: the model with its physics), else the model as
+        // dynamic when the tools know it; any other stays still
+        std::string DynamicModel(const std::string& Model, std::string& Class) const override
+        {
+            const std::string Prop = "_props/" + Model + ".prop";
+            std::error_code Ec;
+            if (!Tree.empty() && MaterialGdt::AssetName(Model) == Model && std::filesystem::is_regular_file(std::filesystem::path(Tree) / "map_source" / Prop, Ec))
+            {
+                Class = "misc_prop";
+                return Prop;
+            }
+            Class = Stock(Model, "xmodel.gdf") ? "dyn_model" : "misc_model";
+            return ModelName(Model);
+        }
         // "Winding point limit (64) exceeded on brush face" (BO4's mp_frenetic: a cylinder's)
         size_t MaxBrushSides() const override { return 60; }
         Margin PlayMargin() const override { return { 4096.0, 2048.0 }; }
@@ -175,7 +191,7 @@ namespace
                 Stats.EntitiesLeftOut++;
                 return false;
             }
-            if (const auto M = E.find("model"); M != E.end() && !M->second.empty() && M->second[0] != '*' && M->second[0] != '?' &&
+            if (const auto M = E.find("model"); M != E.end() && !M->second.empty() && M->second[0] != '*' && M->second[0] != '?' && M->second[0] != '!' &&
                                                 !Scene.Models.count(M->second) && !Stock(M->second, "xmodel.gdf"))
             {
                 Stats.ModelsLeftOut++;
@@ -315,7 +331,7 @@ std::string Bo3ToolName(const std::string& Material)
         "clip_nosight", "clip_player_vehicle", "clip_player_playervehicle", "clip_playervehicle_only", "clip_stairs", "clip_utility", "clip_carver",
         "clip_navmesh_carver", "clip_navvolume_carver", "clip_ai_wallrun", "clip_ai_wallrun_nomesh", "clip_weap_glass",
         "clip_weapon_noimpact", "clip_missile_no_player", "clip_out_of_bounds", "clip_water_shallow", "clip_slick", "sky", "hint", "portal",
-        "portal_nodraw", "nodraw_notsolid", "mantle_on", "mantle_over", "nosight_noclip", "trigger" };
+        "portal_nodraw", "nodraw_notsolid", "mantle_on", "mantle_over", "nosight_noclip", "trigger", "volume" };
     // the older games' names: a name, or a name's start (Whole false), and BO3's. CoD4: sky_<map>
     // the sky, clip_weap clip_weapon, clip_nosight_<surface> clip_nosight, clip_<surface> clip
     // (the surface being only the impact sound).

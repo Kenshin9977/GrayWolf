@@ -112,6 +112,7 @@ std::vector<ZonekitZone::BundleItem> ZonekitZone::BundleItems(const ScriptBundle
         if (std::none_of(Top.begin(), Top.end(), [&](const Entry& E) { return E.Key == Must && E.Type == V::String; }) || !Done.insert(Id).second)
             continue;
         BundleItem B;
+        B.Pos = I.Pos;
         const std::string Name = KnownHash(Id);
         B.Bundle = Name.empty() ? std::format("{:016x}", Id) : Name;
         for (const auto& E : Top)

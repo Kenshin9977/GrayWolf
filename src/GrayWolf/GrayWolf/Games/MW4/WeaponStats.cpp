@@ -44,6 +44,13 @@ const IwWeaponStats::Layout& WeaponStatsLayout()
         // 0x315e7f1); with u8 0x54ef (0x4f3f) set the reserve counts magazines, i32 0x5400 (0x4e7c) of
         // them (0x315e912, 0x315e919)
         L.MaxAmmo = F(0x53e4), L.MaxAmmoByClips = F(0x54ef), L.ReserveClips = F(0x5400);
+        // the base view animation package 0x850 (Black Ops 7's 0x350; rex_ar_mike4_mp: 2b26b1b7af972150,
+        // in ingame_shared_mp), its anim table 8 (0x2141fa0): sorted u16 ids 0x278 (count u64 0x270),
+        // their xanims 0x288 (count 0x280, the same). Its times (block 0x10) are not exported. The
+        // packages attachments replace it with: 0x530 (count u32 0x1404), Black Ops 7's 0x30 records
+        L.DefAnimPkg = 0x850, L.DefOverrides = 0x530, L.DefOverrideCount = 0x1404;
+        L.PkgBlock = 0x10, L.PkgAnims = 8, L.PkgAnimCount = 0x270, L.PkgAnimIds = 0x278, L.PkgAnimXanims = 0x288;
+        L.AnimName = [](uint64_t Hash) { return GameBlackOps7::HashName("xanim", Hash); };
         L.NameHash = [](const std::string& Name) { return GameBlackOps7::HashIWAsset(Name); };
         L.Title = "Modern Warfare 4 weapon stats";
         L.Columns =
@@ -61,6 +68,14 @@ const IwWeaponStats::Layout& WeaponStatsLayout()
             "- start_ammo: i32 0x53d8 when not 0, else 0x53d4 (weaponstartammo 0x6bddac0 -> 0x315eec0).\n"
             "- max_ammo: i32 0x53e4 (weaponmaxammo 0x6bddc10 -> 0x315e710; i32 0x53dc overrides it when not 0);\n"
             "  with u8 0x54ef set the reserve counts magazines: clip_size x i32 0x5400.\n";
+        L.AnimNotes =
+            "\nweapon_anims.csv: the first-person anims of each weapon, from its base animation package (weapon 0x850).\n"
+            "The weapons are in global_stream_mp, their packages in ingame_shared_mp (Warzone's: global_stream_cfwd_mp and\n"
+            "ingame_br): export both zones with weaponstats into the same --out. anim_id is the anim's role, one enum for every package: fire 0x4f, fire (ADS) 0x55, idle\n"
+            "0x3fa, reload 0x490, reload_empty 0x493, reload_fast 0x4ba, raise 0x580, raise_first 0x581, drop 0x586,\n"
+            "ads_up 0x8e6, inspect 0x969. xanim: the anim as --type anim names it; most are in ingame_shared_mp, the\n"
+            "others (movement anims several weapons share) in global_stream_mp, global_shared_mp and code_post_gfx. A\n"
+            "weapon also names packages its attachments replace the base one with (weapon 0x530): not listed here.\n";
         return L;
     }();
     return L;

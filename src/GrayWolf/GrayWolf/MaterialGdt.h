@@ -5,7 +5,8 @@
 // sidecars, a map's scene materials) as a `material.gdf` entry whose image slots name `image.gdf`
 // entries for the exported image files, so a ported model or Radiant map links in the mod tools
 // without its materials made by hand in APE. Only the description is read: a game supports it by
-// having a material adapter.
+// having a material adapter. A material of Black Ops III itself (Description::Tools) is written as the Mod Tools'
+// own, none of its type or fields guessed.
 
 #include "MaterialDescription.h"
 
@@ -22,6 +23,8 @@ namespace DiskGame { struct Context; struct Totals; }
 
 namespace MaterialGdt
 {
+    // the lowest of material.awi's decal layers (layerSortDecal): a decal's when its own is not known
+    constexpr const char* LowestDecalLayer = "Grunge";
     // A source material's BO3 asset name: lowercased, every character outside [a-z0-9_] as '_',
     // leading and trailing '_' dropped ("mc/mtl_Foo" -> "mc_mtl_foo", "~mtl_x-1" -> "mtl_x_1").
     // A function of the name alone, so a model file written on its own names what the GDT defines.
@@ -50,7 +53,8 @@ namespace MaterialGdt
         // BlendLayerSort: a later layer of such a material drawn over it (MapRadiantLayers.h), a
         // decal whose opacity is its vertices' alpha (times its colour's alpha, or its reveal map,
         // D.AlphaMap: lit_decal_reveal), in that decal layer (layerSortDecal).
-        void Add(const Materials::Description& D, const std::filesystem::path& Dir, bool Layered = false, const char* BlendLayerSort = nullptr);
+        void Add(const Materials::Description& D, const std::filesystem::path& Dir, bool Layered = false, const char* BlendLayerSort = nullptr,
+                 const char* DecalSort = nullptr);   // DecalSort: a decal's own layer (layerSortDecal), none known: Grunge
         // Add's arguments, for AddAll
         struct Item
         {
@@ -58,6 +62,7 @@ namespace MaterialGdt
             std::filesystem::path Dir;
             bool Layered = false;
             const char* BlendLayerSort = nullptr;
+            const char* DecalSort = nullptr;
         };
         // Add for each, in order, the same entries and counters; the images' work first, on every
         // core (a colour map's alpha read, a map rewritten beside it: a map's hundreds of materials
@@ -98,6 +103,10 @@ namespace MaterialGdt
         std::shared_ptr<Work> Done;
         bool Scratch = false;   // AddAll's first pass: a slot is not named nor grown
         size_t& Counter(const std::string& What) { return Count[Prefix + What]; }
+        // a material of the Mod Tools' own (Materials::ToolsMaterial): its type, slots and fields as they are
+        void AddTools(const std::string& Name, const Materials::Description& D, const std::filesystem::path& Dir, const char* DecalSort);
+        // Map, a normal map of D's, as one of three channels beside it (<stem>_xyz.png) when it is packed
+        void UnpackedNormal(const Materials::Description& D, const std::filesystem::path& Dir, Materials::Map& Map);
         bool Slot(Material& M, const char* Key, const Materials::Map& Map, const std::filesystem::path& Dir, const char* Semantic,
                   const char* Core, const char* Compression);
     };

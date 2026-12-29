@@ -18,6 +18,10 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   `--limit`, `--type`, `--languages`, `--report <file>` (a run's counts, as `key=value` lines),
   `--name-filter`, and the format options ([Export formats](export-formats.md)). A format given
   here holds for that run only.
+- `--cdn-images` downloads the full-size images only the game's server holds, `--cdn-dir <folder>` keeps them in
+  that folder for the run (setting `cdn_dir`):
+  [Full-size images](updates-and-network.md#full-size-images-from-the-games-cdn). In the report, `cdn_dir_problem=`
+  says why the folder cannot be written; nothing is downloaded then.
 - `--name-filter a,b`: the assets whose name contains `a` or `b`, `=name` that name only. A weapon's
   whole in-game name (`AK-27`, `ak27`, `"ak 27"`) keeps the assets of its code name (`ar_kite`) too.
 - The output does not reach a pipe: use `--report <file>` to read a run's result from a script.

@@ -8,6 +8,7 @@
 #include "Compression.h"
 #include "FileSystems.h"
 #include "Hashing.h"
+#include "KeptFiles.h"
 #include "MappedFile.h"
 
 #include <algorithm>
@@ -64,6 +65,7 @@ class KeptNames
 public:
     static std::shared_ptr<const KeptNames> Open(const std::string& File)
     {
+        KeptFiles::Used(File);
         MappedFile Map;
         if (!Map.Open(File) || Map.size() < sizeof(NamesMagic) + 8) return nullptr;
         auto K = std::shared_ptr<KeptNames>(new KeptNames(std::move(Map), File));

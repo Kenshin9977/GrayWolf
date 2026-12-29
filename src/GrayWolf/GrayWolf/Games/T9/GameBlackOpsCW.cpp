@@ -288,6 +288,7 @@ static_assert(offsetof(BOCWXMaterialEx, TechsetPtr) == 0x28 && offsetof(BOCWXMat
 namespace
 {
     constexpr int64_t GameFlags = 0x14;   // the material's, GameReaders::NoDrawGameFlags
+    constexpr int64_t DrawRegion = 0x14b;   // (Treyarch::DecalRegion)
 }
 
 thread_local std::function<bool(uint64_t, Treyarch::MaterialElsewhere&)> GameBlackOpsCW::MaterialsElsewhere;
@@ -295,7 +296,7 @@ thread_local std::function<bool(uint64_t, Treyarch::MaterialElsewhere&)> GameBla
 Treyarch::MaterialLayout GameBlackOpsCW::MaterialPlaces()
 {
     Treyarch::MaterialLayout L;
-    L.GameFlags = GameFlags;
+    L.GameFlags = GameFlags, L.DrawRegion = DrawRegion;
     L.Profile = "t9", L.DerefAssetPointers = true;   // ColdWarZone::DerefAssetPointers
     L.Techset = offsetof(BOCWXMaterialEx, TechsetPtr), L.Images = offsetof(BOCWXMaterialEx, ImageTablePtr), L.ImageCount = offsetof(BOCWXMaterialEx, ImageCount);
     L.ConstantsSize = offsetof(BOCWXMaterialEx, CBuffersSize), L.Constants = offsetof(BOCWXMaterialEx, CBuffersPtr);
@@ -315,6 +316,7 @@ const XMaterial_t GameBlackOpsCW::ReadXMaterial(uint64_t MaterialPointer)
     Result.TechsetName = std::format("xtechset_{:x}", CoDAssets::GameInstance->Read<uint64_t>(MaterialData.TechsetPtr));
     // shadow casters, caulk, invisible*: the materials whose draw region (0x14b) is 0x1d
     Result.NoDraw = GameReaders::NoDrawGameFlags(CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + GameFlags));
+    Result.LiesOnOthers = CoDAssets::GameInstance->Read<uint8_t>(MaterialPointer + DrawRegion) == Treyarch::DecalRegion;
 
     if (AssetNameCache.NameDatabase.find(MaterialData.NamePtr) != AssetNameCache.NameDatabase.end())
         Result.MaterialName = FileSystems::GetFileNamePurgeExtensions(AssetNameCache.NameDatabase[MaterialData.NamePtr]);
@@ -349,7 +351,7 @@ const XMaterial_t GameBlackOpsCW::ReadXMaterial(uint64_t MaterialPointer)
         for (const auto& [Hash, Semantic] : Elsewhere.Images)
             Result.Images.emplace_back(GameReaders::TreyarchSemanticUsage(Semantic), Semantic, ExportWriters::ImageElsewhere, ImageNameOf(Hash));
         Result.TechsetName = std::format("xtechset_{:x}", Elsewhere.Techset);
-        Result.NoDraw = Elsewhere.NoDraw;
+        Result.NoDraw = Elsewhere.NoDraw, Result.LiesOnOthers = Elsewhere.LiesOnOthers;
         Constants(std::move(Elsewhere.Constants), std::move(Elsewhere.Instance));
         return Result;
     }

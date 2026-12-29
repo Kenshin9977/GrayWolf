@@ -13,3 +13,10 @@ std::string AbsoluteFolder(const std::string& Folder);
 
 // Case-insensitive substring search, for the name-filter boxes.
 bool ContainsNoCase(const std::string& Haystack, const char* Needle);
+
+// The downloads folder (CdnObjects::Dir): the button that picks another one, the one back to the
+// default, the folder, and under them why it cannot be written, if so (false then). Drawn in the
+// download question and beside the export formats' "Full-size images" box; the folder picked is
+// taken by TakePickedCdnFolder, once a frame whatever is drawn.
+bool CdnFolderRow();
+void TakePickedCdnFolder();

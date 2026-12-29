@@ -212,6 +212,32 @@ std::unordered_set<uint32_t> Treyarch::UndrawnSurfaces(const Maps::WorldLayout& 
     return Out;
 }
 
+void Treyarch::SetDecalLayer(Maps::WorldSurface& S, uint8_t Sort)
+{
+    static const char* const Layers[] = { "Debris (top)", "Damage - New", "Paper", "Water", "Snow", "Ice", "Foliage", "Grass", "Mud", "Sand", "Gravel",
+                                          "Dirt", "Signage - New", "Carpet", "Grunge", "Damage - Old", "Signage - Old", "Plaster", "Concrete", "Brick",
+                                          "Rock", "Asphalt (bottom)" };
+    if (!Sort) return;
+    const size_t Layer = (std::min)((size_t)Sort - 1, std::size(Layers) - 1);
+    S.DecalLayer = Layers[Layer], S.LayersUnder = (uint8_t)(std::size(Layers) - 1 - Layer);
+}
+
+void Treyarch::SourceDecals(ByteView Img, const Maps::WorldLayout& L, std::vector<Maps::WorldSurface>& Out)
+{
+    if (L.Surfaces < 0) return;
+    Out.resize(L.SurfaceCount);
+    for (uint32_t S = 0; S < L.SurfaceCount; S++)
+    {
+        const int64_t At0 = L.Surfaces + ((int64_t)S * L.SurfaceSize);
+        const uint8_t Flags = ExportNaming::At<uint8_t>(Img, At0 + 0x54), Sort = ExportNaming::At<uint8_t>(Img, At0 + 0x58);
+        const bool Decal = Sort || ((Flags & 0x18) == 0x10 && ExportNaming::At<uint8_t>(Img, At0 + 0x55) == 2);
+        using Kind = Maps::WorldSurface::Kind;
+        Out[S].Was = Decal ? Kind::Decal : (Flags & 0x18) == 0x18 ? Kind::BrushFace : Kind::Patch;
+        Out[S].Collides = !Decal;
+        SetDecalLayer(Out[S], Sort);
+    }
+}
+
 size_t Treyarch::PlaceBrushModels(Maps::MapScene& Scene)
 {
     std::vector<Maps::Entity> Ents;

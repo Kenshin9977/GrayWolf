@@ -64,6 +64,8 @@ namespace Maps
         std::vector<int16_t> Lightmaps;
         std::vector<float> LightmapUvs;
         std::vector<float> Probes;   // the reflection probe each vertex's surface names (MapScene::Reflections), or empty
+        // the game's surface each triangle is of (a MapScene::WorldSurfaces entry), or empty: not told
+        std::vector<uint32_t> Sources;
         size_t Triangles() const { return Indices.size() / 3; }
     };
 
@@ -73,6 +75,16 @@ namespace Maps
         std::string Name;
         std::vector<Surface> Surfaces;
         int Group = -1;   // world geometry: the MapScene::Groups node it sits under, -1 at the scene's root
+    };
+
+    // What a surface of the compiled world was in the map's source, when its game's compiler tells
+    struct WorldSurface
+    {
+        enum class Kind : uint8_t { Patch, BrushFace, Decal };
+        Kind Was = Kind::Patch;
+        bool Collides = false;
+        std::string DecalLayer;   // the decal layer it is sorted in, by the source's name ("" none)
+        uint8_t LayersUnder = 0;  // the decal layers that one lies over
     };
 
     struct SplineBend;
@@ -367,6 +379,7 @@ namespace Maps
         size_t ClipBrushes = 0;   // the clip map's brush count (world and models): what was read from
         // the clip map's materials (name, content flags): what names the tool materials of this game
         std::vector<std::pair<std::string, uint32_t>> Materials;
+        std::vector<uint32_t> MaterialSurfaces;   // each one's surface flags
         // the world's collision triangles (patches, terrain): three floats per vertex, three
         // vertex numbers per triangle (a, b, c), in world space, each facing out where
         // (b - a) x (c - a) points (a game storing them the other way round is turned by its reader)
@@ -633,6 +646,29 @@ namespace Maps
         float Scatter[3] = { 0, 0, 0 }, Absorb[3] = { 0, 0, 0 }, Level = 0;
     };
 
+    // What a level's Radiant source held and its compiler moved out of the entity string (Black Ops III's lights,
+    // probes, decals, volumes), read back by the game's reader for the writer of a Radiant .map
+    struct MapSource
+    {
+        using Keys = std::map<std::string, std::string>;
+        std::vector<Keys> Entities;                    // every entity, in place of the entity string's
+        // the brushes of those whose "model" is "!<n>", each side with its tool material, about the entity's origin
+        std::vector<std::vector<Brush>> Volumes;
+        std::map<std::string, Keys> Placements;        // what a placement (by its Instance::Name) has beyond its model and place
+        const Keys* Of(const std::string& Placement) const
+        {
+            const auto It = Placements.find(Placement);
+            return It == Placements.end() ? nullptr : &It->second;
+        }
+        struct Asset
+        {
+            std::string Name, Gdf;                     // "fog.gdf"
+            std::vector<std::pair<std::string, std::string>> Fields;
+        };
+        std::vector<Asset> Assets;                     // the GDT entries its entities name
+        size_t Lights = 0, Decals = 0, ShapeLost = 0;   // of them, lights, decals; volumes left out, their shape not kept
+    };
+
     // A decal the game projects on its world as it draws (MapDecals.h)
     struct DecalBox
     {
@@ -658,6 +694,7 @@ namespace Maps
         std::string Game;                           // the game id ("bo4"): the materials sidecar's
         bool NodeKinds = false;                     // the .glb's nodes carry extras.kind (map_textures none)
         std::vector<Mesh> Objects;                  // world geometry
+        std::vector<WorldSurface> WorldSurfaces;    // what Surface::Sources numbers; empty when the game does not tell
         std::map<std::string, Mesh> Models;         // what the instances place, by name
         std::vector<Instance> StaticInstances, DynamicInstances, SplinedInstances;
         std::vector<Group> Groups;                  // what Instance::Group numbers
@@ -702,6 +739,8 @@ namespace Maps
         // fills Look, Fog and the sun for a lighting state (Images: the look's pictures too), when they hang on it; called
         // with the state exported, so nothing of it is read before (null: the reader filled them)
         std::function<void(MapScene& Scene, int State, bool Images)> LookOf;
+        // the map's Radiant source, when its game's reader reads it back (null: from the scene); read when a .map is written
+        std::function<std::shared_ptr<const MapSource>()> SourceOf;
         std::string ViewTransform;                  // Blender's view transform, 0 EV and no look; empty: the import script's choice
 
         // whether group G (Instance::Group) or one it sits under is hidden

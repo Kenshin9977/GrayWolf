@@ -7,6 +7,7 @@
 
 #include "ImGuiLoadGamePanel.h"
 #include "ImGuiLoadGamePanel.Common.h"
+#include "CdnObjects.h"
 #include "ImGuiDialogs.h"
 #include "PickList.h"
 #include "AppLog.h"
@@ -25,6 +26,7 @@
 #include <ctime>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -78,7 +80,7 @@ namespace
     }
 
     // what those tags mean, "" none
-    const char* FilmTip(const DiskGame::Weight& W)
+    std::string FilmTip(const DiskGame::Weight& W)
     {
         if (W.A & DiskGame::FilmHdr)
             return W.A & DiskGame::FilmSdrTwin ? "An HDR film the game also holds in SDR (1080p): the SDR version is previewed and exported,\n"
@@ -86,13 +88,16 @@ namespace
                                                : "An HDR film (BT.2100 PQ): previewed and exported mapped to SDR,\n"
                                                  "or kept HDR (MP4 in HDR10) with \"HDR films\" set to HDR in the export options.";
         if (DiskGame::PlaceOf(W.A) == DiskGame::FilmPlace::OnCdn)
-            return "Only on the game's server: the film is downloaded when previewed or exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
+            return "Only on the game's server: the film is downloaded when previewed or exported (kept in " + CdnObjects::Dir() + "),\n"
                    "if \"Full-size images from the game's server\" allows it (asked once).";
         return "";
     }
 
-    constexpr const char* CdnZoneTip = "Only on the game's server: its zone is downloaded when exported (kept in %LOCALAPPDATA%\\GrayWolf\\cdn),\n"
-                                       "if \"Full-size images from the game's server\" allows it (asked once). Named after its zone.";
+    std::string CdnZoneTip()
+    {
+        return "Only on the game's server: its zone is downloaded when exported (kept in " + CdnObjects::Dir() + "),\n"
+               "if \"Full-size images from the game's server\" allows it (asked once). Named after its zone.";
+    }
 }
 
 // Worker (the zone list's, an index build's, an export's): the index kept, one row per asset at
@@ -497,7 +502,6 @@ void LoadGamePanel::DrawAssetTab()
                         // a zone only the game's CDN holds: said so, as the zone list does
                         // a film: its tags (FilmTags) and size; a film file: its size and where it is kept
                         const DiskGame::Weight W = A.K == DiskGame::Kind::Video ? Rows->WeightOf(Ix.get(), R) : DiskGame::Weight();
-                        const char* Tip = Cdn ? CdnZoneTip : FilmTip(W);
                         if (File)
                         {
                             ImGui::TextDisabled("%s  %s", DiskGame::Sizes::Text(File->Size).c_str(), WhereText(*File).c_str());
@@ -506,7 +510,8 @@ void LoadGamePanel::DrawAssetTab()
                         else if (Cdn) ImGui::TextDisabled("CDN  %s", Cdn->Zone.c_str());
                         else if (W.Bytes) ImGui::TextDisabled("%s%s  %s", FilmTags(W).c_str(), DiskGame::Sizes::Text(W.Bytes).c_str(), Rows->Zone(Ix.get(), R).c_str());
                         else ImGui::TextDisabled("%s", Rows->Zone(Ix.get(), R).c_str());
-                        if (*Tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", Tip);
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            if (const std::string Tip = Cdn ? CdnZoneTip() : FilmTip(W); !Tip.empty()) ImGui::SetTooltip("%s", Tip.c_str());
                         ImGui::PopID();
                     }
             });
@@ -601,6 +606,9 @@ void LoadGamePanel::DrawAssetTab()
             ImGui::SetTooltip("An animation is not previewed: exported alone, it has no model to play on");
         ImGui::PushTextWrapPos(0.0f);
         if (File) ImGui::TextDisabled("Preview lists it in the Library and plays it in the Viewport (or double-click its row).");
+        else if (A.K == DiskGame::Kind::Camo)
+            ImGui::TextDisabled("Preview exports it alone to a temporary folder and shows its main image in the Viewport, the others in the "
+                                "Library (or double-click its row). To see it worn, preview a weapon and choose it with the Camo button.");
         else
             ImGui::TextDisabled("Preview exports it alone to a temporary folder and shows it in the Viewport (or double-click its row). "
                                 "%s come along, from whichever zone holds them.",
@@ -823,6 +831,38 @@ void LoadGamePanel::Script(const std::string& StepJson)
     }
 }
 
+// The picture a camo previewed is shown by, among the images just written for it under Root: the largest of its colour
+// maps, else of its other ones (a camo of light alone has a 1x1 colour), by the name the Library lists it by; "" when
+// there is none, why in Why
+static std::string CamoPicture(const fs::path& Root, const std::string& Camo, std::string& Why)
+{
+    std::ifstream In(Root / DiskGame::KindFolder(DiskGame::Kind::Camo) / (ExportNaming::SafeFileName(Camo) + ".json"), std::ios::binary);
+    const nlohmann::json J = nlohmann::json::parse(In, nullptr, false);
+    if (!J.is_object() || !J.contains("images") || !J["images"].is_array() || J["images"].empty())
+    {
+        Why = "the game gives this camo no image: there is nothing to show";
+        return {};
+    }
+    Why = "the camo was read, but none of its images is in the install's packages (\"Full-size images from the game's server\" may have them)";
+    constexpr uint32_t Swatch = 16;   // a side no longer than this is one flat colour
+    std::string Best;
+    std::pair<int, uint64_t> BestRank{ -1, 0 };
+    for (const auto& I : J["images"])
+    {
+        const std::string Name = I.is_object() && I.contains("image") && I["image"].is_string() ? ExportNaming::SafeFileName(I["image"].get<std::string>()) : std::string();
+        if (Name.empty()) continue;
+        // (a DDS: height and width at 12)
+        uint32_t Side[2] = {};
+        std::ifstream Dds(Root / DiskGame::KindFolder(DiskGame::Kind::Image) / (Name + ".dds"), std::ios::binary);
+        if (!Dds.seekg(12) || !Dds.read(reinterpret_cast<char*>(Side), sizeof(Side))) continue;
+        const std::string Usage = I.contains("usage") && I["usage"].is_string() ? I["usage"].get<std::string>() : std::string();
+        const bool Flat = Side[0] <= Swatch && Side[1] <= Swatch;
+        const std::pair<int, uint64_t> Rank{ Flat ? 0 : Usage == "colour" ? 3 : Usage == "emissive" ? 2 : 1, (uint64_t)Side[0] * Side[1] };
+        if (Rank > BestRank) BestRank = Rank, Best = Name;
+    }
+    return Best;
+}
+
 // Worker: PreviewWanted exported alone, with what it needs, to a temporary folder handed to the
 // shell (ConsumePreview), which lists it and shows the asset
 void LoadGamePanel::DoPreview()
@@ -907,12 +947,16 @@ void LoadGamePanel::DoPreview()
     if (T.Cancelled) return;
     if (Written == 0)
         return Failed(!T.ZoneErrors.empty() ? T.ZoneErrors.front() : !T.Failures.empty() ? T.Failures.front() : "its reader wrote no file for it");
+    std::string NoPicture;
+    const std::string Picture = A.K == DiskGame::Kind::Camo ? CamoPicture(C.OutRoot, A.Name, NoPicture) : std::string();
+    if (!NoPicture.empty() && Picture.empty()) return Failed(NoPicture);
     {
         std::lock_guard<std::mutex> Lock(Mutex);
         PreviewDir = C.OutRoot;
         // (a name cut short: its first characters, which the Assets browser finds the file by)
         // (an effect: its file, under its folders)
-        PreviewName = A.K == DiskGame::Kind::Fx ? (fs::path(DiskGame::KindFolder(A.K)) / DiskGame::EffectFile(A.Name)).generic_string()
+        PreviewName = !Picture.empty() ? Picture
+                      : A.K == DiskGame::Kind::Fx ? (fs::path(DiskGame::KindFolder(A.K)) / DiskGame::EffectFile(A.Name)).generic_string()
                       : A.Name.ends_with('*')   ? A.Name.substr(0, A.Name.size() - 1)
                                                 : A.Name;
         Status = "preview of " + A.Name + " written to " + C.OutRoot;

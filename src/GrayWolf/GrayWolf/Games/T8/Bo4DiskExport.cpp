@@ -767,7 +767,7 @@ namespace
     {
         Treyarch::MaterialLayout L;
         L.Profile = "bo4", L.DerefAssetPointers = true;
-        L.Techset = 0x30, L.Images = 0x38, L.ImageCount = 0x130, L.GameFlags = GameBlackOps4::GameFlags;
+        L.Techset = 0x30, L.Images = 0x38, L.ImageCount = 0x130, L.GameFlags = GameBlackOps4::GameFlags, L.DrawRegion = GameBlackOps4::DrawRegion;
         L.ConstantsSize = 0x120, L.Constants = 0x128;
         L.ImageStride = 0x20, L.ImageHash = 0x20;
         return L;

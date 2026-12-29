@@ -515,6 +515,7 @@ namespace GameReaders
         XMaterial_t Result(Data.ImageCount);
         Result.MaterialName = FileSystems::GetFileNameWithoutExtension(CoDAssets::GameInstance->ReadNullTerminatedString(Data.NamePtr));
         Result.SortKey = CoDAssets::GameInstance->Read<uint8_t>(MaterialPointer + 5);
+        Result.LiesOnOthers = Result.SortKey >= 9 && Result.SortKey <= 29;
         if (const auto Techset = CoDAssets::GameInstance->Read<uint32_t>(MaterialPointer + TechsetOffset))
         {
             Result.TechsetName = CoDAssets::GameInstance->ReadNullTerminatedString(CoDAssets::GameInstance->Read<uint32_t>(Techset));

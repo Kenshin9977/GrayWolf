@@ -10,6 +10,7 @@
 #include "DiskGame.Materials.h"
 
 #include "ExportNaming.h"
+#include "KeptFiles.h"
 #include "MemoryBudget.h"
 
 #include <algorithm>
@@ -156,6 +157,7 @@ struct MaterialLookup::State
         if (const auto It = Books.find(Z); It != Books.end()) return It->second;
         MaterialBook& Out = Books[Z];
         const fs::path File = BookFile(Z);
+        KeptFiles::Used(File);
         if (ReadBook(File, Shading, Out))
         {
             T.Counters["material_books_read"]++;

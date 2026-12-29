@@ -8,10 +8,13 @@
 
 #include "MapScene.h"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
+
+namespace Materials { class IAdapter; }
 
 namespace Maps
 {
@@ -45,6 +48,26 @@ namespace Maps
     private:
         std::map<std::string, BlendLayer> ByName;
         std::map<std::string, std::vector<const BlendLayer*>> ByMaterial;
+    };
+
+    // The decals whose vertices' colours are weights (MapScene::LayerWeights) and which one weight fades: a material of
+    // one record or more blended as one (Description::Stack: its first layer's weight), a patch of one layer (its
+    // vertices' alpha). While this lives they are drawn as any faded decal, their vertices white with that weight as
+    // alpha; then given back as they were (the other writers keep the weights).
+    class FadedDecals
+    {
+    public:
+        FadedDecals(const MapScene& Scene, const Materials::IAdapter& Adapter);
+        ~FadedDecals();
+        FadedDecals(const FadedDecals&) = delete;
+        FadedDecals& operator=(const FadedDecals&) = delete;
+        size_t Count() const { return Weighed.size(); }
+
+    private:
+        MapScene& Scene;
+        std::map<std::string, int> Weighed;       // each material, the channel of its weight
+        std::vector<std::array<uint8_t, 4>> Was;   // their vertices' colours, in the scene's order
+        template <typename F> void Each(F Do);
     };
 
     // Layer's weight at V (G layer 2, B layer 3, A layer 4)

@@ -147,6 +147,7 @@ namespace Codol
             L.SurfVertListCount = SurfVertListCount, L.SurfVertList = SurfVertList;
             L.MaterialName = MaterialName, L.MaterialTextureCount = MaterialTextureCount, L.MaterialTextureTable = MaterialTextureTable;
             L.TextureDefSize = TextureDefSize, L.ImageName = ImageName;
+            L.MaterialSortKey = 0x1c;   // MW3's mp_dome and MW2's mp_rust: 438 of 459 materials the same key
             L.AnimFrames = 0xe, L.AnimFlags = 0x10, L.AnimCounts = 0x11, L.AnimRate = 0x28, L.AnimPointers = 0x30, L.AnimDelta = 0x54;
             L.StreamedSurfs = StreamedSurfs;   // from main/models
             return L;

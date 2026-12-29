@@ -169,6 +169,9 @@ namespace Iw64
             Iw4Family::Layout L = G.Shapes;
             L.MaterialName = 0, L.MaterialTextureCount = G.MaterialTextureCount, L.MaterialTextureTable = G.MaterialTextureTable;
             L.MaterialTechniques = G.MaterialTechniques;
+            // after the name and the game flags (u8): the two builds' trainer and so_deltacamp hold the same keys
+            // (489 and 427 materials of as many)
+            L.MaterialSortKey = G.PointerSize + 1;
             L.ImageName = G.Image.Name;
             L.MaterialByName = MaterialDefinedAt, L.MaterialImagesByName = MaterialImagesElsewhere;
             return L;

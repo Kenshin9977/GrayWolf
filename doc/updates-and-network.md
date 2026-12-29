@@ -58,10 +58,10 @@ install's own zones (about a minute, once; a few texts may come out wrong), exce
 
 ## Full-size images from the game's CDN
 
-Modern Warfare 2019, Modern Warfare II, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4 install
+Modern Warfare 2019, Vanguard (Battle.net), Modern Warfare II, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4 install
 only an image's low mips; the game downloads the large ones while it is played. GrayWolf looks for them in this
-order: the installed packages, the game's own `xpak_cache` (read only), GrayWolf's cache
-(`%LOCALAPPDATA%\GrayWolf\cdn`), then the game's CDN.
+order: the installed packages, the game's own `xpak_cache` (read only), GrayWolf's downloads folder,
+then the game's CDN.
 
 - **GUI**: asks once, at the first download ever, and keeps the answer; a checkbox under the export
   formats changes it (`cdn_images` in `graywolf.json`: `ask`, `on` or `off`).
@@ -71,6 +71,15 @@ order: the installed packages, the game's own `xpak_cache` (read only), GrayWolf
   (if the client can ask questions) and saves the answer as the GUI does; otherwise nothing is
   downloaded and the export's result counts the images left at a lower size.
 - `GRAYWOLF_OFFLINE_IMAGES=1` turns off both the game's cache and the CDN.
+
+**Where they are kept**: `%LOCALAPPDATA%\GrayWolf\cdn`, or the folder you choose, on any drive:
+**Downloads folder…** in the GUI's question and under the *Full-size images* box of the export formats,
+`"cdn_dir"` in `graywolf.json`, or `--cdn-dir <folder>` for one run. The folder is made when missing.
+What was already downloaded stays where it is and is still read from there (the default folder, and
+each folder chosen before in the GUI), so nothing is downloaded twice and nothing is moved or deleted;
+to free the old drive, move the old folder's contents into the new one yourself. When the folder cannot
+be written (its drive is absent, no rights, the drive is full), GrayWolf says so and downloads nothing:
+it never uses another folder instead.
 
 The same choice covers Modern Warfare 4's Warzone cosmetic zones that only the CDN holds
 (`wz26_tr_cdn`, 46 066 zones of 33 to 170 KB, 2 GB in all, marked CDN in the zone list): one is downloaded when
@@ -86,3 +95,9 @@ anything; Load Game marks those films **CDN** with their size, and `disk-where -
 preview or export it (the GUI shows the MB downloaded), then kept in the same folder: it is downloaded
 whole before it plays. Without the choice (or offline) it is listed as `absent` and the command line's
 report counts it (`films_not_downloaded`).
+
+## Temporary files
+
+GrayWolf keeps what it worked out from the games in `%TEMP%\greyhound_*`, so that the next start and the next
+export are faster. Once a day, in the background, it removes what was not used for 30 days, and the oldest files
+of a folder that grew too large. You can delete these folders yourself while GrayWolf is closed: they are made again.

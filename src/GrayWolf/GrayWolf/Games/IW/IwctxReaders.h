@@ -48,7 +48,8 @@ namespace IwctxReaders
         bool ZoneCappedByLoaded;      // frames in the zone: at most the frames' size (BO7) or all ZoneSize (BO6)
         int32_t PreSkip;              // the decoded samples before the sound's first (SABSupport::OpusPreSkip...)
     };
-    std::unique_ptr<XSound> ReadXSound(const CoDSound_t* Sound, const SoundLayout& L);    constexpr int64_t SoundSeek = 0x20, SoundLoaded = 0x24, SoundFrames = 0x28;
+    std::unique_ptr<XSound> ReadXSound(const CoDSound_t* Sound, const SoundLayout& L);
+    constexpr int64_t SoundPrimed = 0x1c, SoundSeek = 0x20, SoundLoaded = 0x24, SoundFrames = 0x28;
 
     // The sndassets of a zone written in the settings' format, each once by name (the name's
     // folders kept), decoded by the game's ReadXSound: Full its name, Address where it is served

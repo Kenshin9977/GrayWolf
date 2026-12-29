@@ -1012,6 +1012,8 @@ namespace
         const auto Undrawn = Treyarch::UndrawnSurfaces(L, [&](uint64_t Address) { return Address == 0 || MaterialDrawn(GameBlackOps4::ReadXMaterial(Address)); });
         if (!Undrawn.empty()) Counter("map_surfaces_undrawn") += Undrawn.size();
         L.Skip = &Undrawn;
+        L.Sources = true;
+        Treyarch::SourceDecals(Img, L, Scene.WorldSurfaces);
         if (const size_t Bad = Maps::AddWorld(Scene, L, Treyarch::WorldVertices(Img, Positions, Data, VertexCount), MaterialOf))
             Counter("map_triangles_unread") += Bad;
 

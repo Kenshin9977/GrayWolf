@@ -56,12 +56,15 @@ namespace
 
     // A volume's planes (n, d), inside where n . p + d <= 0
     using Planes = std::vector<std::array<float, 4>>;
-    Planes PlanesOf(const Source& Src, int64_t List, int64_t Record)
+    // (Within: the list keeps them the other way, inside where n . p <= d, as the lit fog volumes' does)
+    Planes PlanesOf(const Source& Src, int64_t List, int64_t Record, bool Within = false)
     {
         Planes Out;
         const uint32_t First = At<uint32_t>(Src.Img, Record), Count = At<uint32_t>(Src.Img, Record + 4);
         for (uint32_t K = 0; List >= 0 && K < Count && K < 64; K++)
             if (const int64_t P = List + ((int64_t)First + K) * 16; P + 16 <= (int64_t)Src.Img.size()) Out.push_back(Get<std::array<float, 4>>(Src.Img, P));
+        if (Within)
+            for (auto& Pl : Out) Pl[3] = -Pl[3];
         return Out;
     }
     bool Holds(const Planes& In, const float* P)
@@ -107,8 +110,10 @@ namespace
             for (size_t K = 0; K < In.size(); K++)
             {
                 float Pl[4];
-                if (!Maps::EntityFloats(E, ("plane" + std::to_string(K)).c_str(), Pl, 4)) break;
-                const float D = -Pl[3] - Pl[0] * Origin[0] - Pl[1] * Origin[1] - Pl[2] * Origin[2];
+                // (a volume of light's are the record's own, in the world)
+                const bool InWorld = !Maps::EntityFloats(E, ("plane" + std::to_string(K)).c_str(), Pl, 4);
+                if (InWorld && !Maps::EntityFloats(E, ("targetPlane" + std::to_string(K)).c_str(), Pl, 4)) break;
+                const float D = InWorld ? Pl[3] : -Pl[3] - Pl[0] * Origin[0] - Pl[1] * Origin[1] - Pl[2] * Origin[2];
                 Same += std::any_of(In.begin(), In.end(), [&](const std::array<float, 4>& R) {
                     return std::fabs(R[0] - Pl[0]) + std::fabs(R[1] - Pl[1]) + std::fabs(R[2] - Pl[2]) < 0.01f && std::fabs(R[3] - D) < 2.0f;
                 });
@@ -269,7 +274,7 @@ namespace
             const int64_t R = List + (int64_t)V * LitFogSize;
             if (R + LitFogSize > (int64_t)Src.Img.size()) break;
             const uint32_t Flags = At<uint32_t>(Src.Img, R + 0x2c);
-            const Planes In = PlanesOf(Src, PlaneList, R);
+            const Planes In = PlanesOf(Src, PlaneList, R, true);
             const Maps::Entity* E = EntityOf(Ents, "volume_litfog", In);
             for (int B = 0; B < 4; B++)
             {
@@ -390,6 +395,132 @@ namespace
             }
         if (!In.empty()) L.Exposure.Values["volume_exposure"] = std::move(In), L.Exposure.Units["volume_exposure"] = "the entities' own keys, planes about the origin";
     }
+}
+
+namespace
+{
+    using Fields = std::vector<std::pair<std::string, std::string>>;
+
+    std::string Stops(float V) { return ExportNaming::Num(V > 0 ? std::log2(V) : 0, 5); }
+    std::string Srgb(const float* C)
+    {
+        std::string Out;
+        for (int K = 0; K < 3; K++)
+            Out += ExportNaming::Num(C[K] <= 0.0031308f ? 12.92f * C[K] : 1.055f * std::pow(C[K], 1 / 2.4f) - 0.055f, 6) + " ";
+        return Out + "1";
+    }
+    void Set(Fields& To, const char* Key, const std::string& V)
+    {
+        for (auto& [K, Old] : To)
+            if (K == Key) Old = V;
+    }
+    void Set(Fields& To, const char* Key, float V) { Set(To, Key, ExportNaming::Num(V, 6)); }
+
+    // fog.gdt's "default", its keys in order
+    Fields DefaultFog()
+    {
+        return { { "albedo", "1" }, { "atmosphereextinctionstrength", "0" }, { "atmospherefog", "0" }, { "atmospherefogcolor", "0.11 0.49 0.84 1" },
+                 { "atmospherefogdensity", "1" }, { "atmospherehazebasedist", "0" }, { "atmospherehazecolor", "0.87 0.49 0.08 1" },
+                 { "atmospherehazedensity", "0.5" }, { "atmospherehazefadedist", "0" }, { "atmospherehazespread", "0.01" },
+                 { "atmosphereinscatterstrength", "17" }, { "atmospherepbramount", "1" }, { "atmospheresunenabled", "1" }, { "basedist", "0" },
+                 { "baseheight", "1" }, { "densityscaler", "1" }, { "distribution", "0" }, { "extcolor", "1 1 1 1" }, { "fogcolor", "1 1 1 1" },
+                 { "fogintensity", "1" }, { "fogopacity", "0" }, { "halfdist", "1024" }, { "halfheight", "1" }, { "litfog", "0" },
+                 { "maxlitomnispotfogdistance", "2000" }, { "maxlitsunfogdistance", "2000" }, { "probebakelitfogdensityscaler", "1" },
+                 { "probebakeworldfogdensityscaler", "1" }, { "probecontributionscaler", "1" }, { "skyhalfheightoffset", "0" },
+                 { "suncoloroverride", "1 1 1 1" }, { "suncoloroverridenenabled", "0" }, { "sunfog", "0" }, { "sunfogcolor", "1 1 1 1" },
+                 { "sunfoginner", "0" }, { "sunfogintensity", "1" }, { "sunfogopacity", "0" }, { "sunfogouter", "45" }, { "sunintensityscale", "0" },
+                 { "sunpitchoffset", "0" }, { "sunyawoffset", "0" }, { "type", "fog" }, { "worldfog", "0" }, { "worldfogskysize", "65000" } };
+    }
+    Fields FogFields(const Fog& F)
+    {
+        Fields E = DefaultFog();
+        Set(E, "atmospherefog", F.Extinction > 0 ? "1" : "0"), Set(E, "worldfog", F.Extinction > 0 ? "0" : "1");
+        Set(E, "sunfog", F.SunOpacity > 0 ? "1" : "0");
+        Set(E, "atmosphereextinctionstrength", F.Extinction), Set(E, "atmosphereinscatterstrength", F.InScatter);
+        Set(E, "atmospherefogcolor", Srgb(F.Air)), Set(E, "atmospherehazecolor", Srgb(F.Haze));
+        Set(E, "atmospherefogdensity", F.Density), Set(E, "atmospherehazedensity", F.HazeDensity);
+        Set(E, "atmospherehazebasedist", F.HazeBase), Set(E, "atmospherehazefadedist", F.HazeFade), Set(E, "atmospherehazespread", F.HazeSpread);
+        Set(E, "atmospherepbramount", F.Pbr), Set(E, "atmospheresunenabled", F.SunOn != 0 ? "1" : "0");
+        Set(E, "basedist", F.BaseDist), Set(E, "halfdist", F.HalfDist), Set(E, "baseheight", F.BaseHeight), Set(E, "halfheight", F.HalfHeight);
+        Set(E, "skyhalfheightoffset", F.SkyHalfHeight), Set(E, "worldfogskysize", F.SkySize);
+        // (the compiler zeroes what an unticked box holds)
+        if (F.Extinction <= 0) Set(E, "fogcolor", Srgb(F.Color)), Set(E, "fogopacity", F.Opacity), Set(E, "fogintensity", F.Intensity);
+        Set(E, "probebakeworldfogdensityscaler", F.ProbeScale);
+        if (F.SunOpacity <= 0) return E;
+        Set(E, "sunfogcolor", Srgb(F.Sun)), Set(E, "sunfogopacity", F.SunOpacity), Set(E, "sunfogintensity", F.SunIntensity);
+        Set(E, "sunfoginner", F.Inner), Set(E, "sunfogouter", F.Outer), Set(E, "sunpitchoffset", F.Pitch), Set(E, "sunyawoffset", F.Yaw);
+        return E;
+    }
+    // A lit fog volume's bank (0x4c, LitFogs above)
+    Fields LitFogFields(ByteView Img, int64_t K)
+    {
+        const auto F = Get<std::array<float, 19>>(Img, K);
+        Fields E = DefaultFog();
+        Set(E, "litfog", "1"), Set(E, "extcolor", Srgb(&F[0]));
+        const bool Own = At<uint32_t>(Img, K + 0x18) != 0;
+        Set(E, "suncoloroverridenenabled", Own ? "1" : "0");
+        if (Own) Set(E, "suncoloroverride", Srgb(&F[3]));
+        Set(E, "basedist", F[7]), Set(E, "halfdist", F[8]), Set(E, "baseheight", F[9]), Set(E, "halfheight", F[10]);
+        Set(E, "probebakelitfogdensityscaler", F[11]), Set(E, "distribution", F[12]), Set(E, "albedo", F[13]), Set(E, "densityscaler", F[14]);
+        Set(E, "probecontributionscaler", F[15]), Set(E, "sunintensityscale", Stops(F[16]));
+        Set(E, "maxlitsunfogdistance", F[17]), Set(E, "maxlitomnispotfogdistance", F[18]);
+        return E;
+    }
+    // A sun volume's lighting state (0xf4, Lights above)
+    Fields SunFields(ByteView Img, int64_t S)
+    {
+        const auto F = [&](int64_t At0) { return ExportNaming::Num(At<float>(Img, S + At0), 6); };
+        const float Bright = At<float>(Img, S + 0x60);
+        const auto Color = Get<std::array<float, 3>>(Img, S + 0x54);
+        return { { "bounceCount", std::to_string(At<uint32_t>(Img, S + 0xbc)) }, { "colorSRGB", Srgb(Color.data()) }, { "dynamicShadow", "1" },
+                 { "enablesun", Bright > 0 ? "1" : "0" }, { "ev", F(0xb0) }, { "evcmp", F(0xb0) }, { "evmax", F(0xb8) }, { "evmin", F(0xb4) },
+                 { "lensFlare", "" }, { "lensFlarePitchOffset", "0" }, { "lensFlareYawOffset", "0" }, { "penumbra_inches", F(0x68) },
+                 { "pitch", F(0x4c) }, { "skyboxmodel", Maps::InlineName(Img, S + 0x6c, 64) }, { "spec_comp", Stops(At<float>(Img, S + 0x64)) },
+                 { "stops", Stops(Bright) }, { "sunCookieAngle", "0" }, { "sunCookieIntensity", F(0xc0) },
+                 { "sunCookieLightDefName", Maps::InlineName(Img, S + 0xc4, 64) }, { "sunCookieOffsetX", "0" }, { "sunCookieOffsetY", "0" },
+                 { "sunCookieRotation", "0" }, { "sunCookieScale", F(0x104) }, { "sunCookieScrollX", F(0x118) }, { "sunCookieScrollY", F(0x11c) },
+                 { "sunVolumetricCookie", "0" }, { "type", "ssi" }, { "yaw", F(0x50) } };
+    }
+}
+
+std::vector<Maps::MapSource::Asset> Bo3MapLook::GdtEntries(ByteView Img, const std::function<int64_t(int64_t Field)>& Follow, int64_t World,
+                                                           const std::vector<std::map<std::string, std::string>>& Ents)
+{
+    std::vector<Maps::MapSource::Asset> Out;
+    const Source Src{ Img, Follow, nullptr };
+    const auto Add = [&](const std::string& Name, const char* Gdf, Fields F) {
+        if (Name.empty() || std::any_of(Out.begin(), Out.end(), [&](const auto& A) { return A.Name == Name && A.Gdf == Gdf; })) return;
+        Out.push_back({ Name, Gdf, std::move(F) });
+    };
+    // the volumes' records at List (Size each), their planes at PlaneList, each with its entity
+    const auto Each = [&](int64_t List, int64_t PlaneList, int64_t Size, const char* Class, const std::function<void(int64_t, const Maps::Entity&)>& Take) {
+        const uint32_t Count = (std::min)(At<uint32_t>(Img, World + List), MaxVolumes);
+        const int64_t Records = Follow(World + List + 8), Sides = Follow(World + PlaneList);
+        for (uint32_t V = 0; Records >= 0 && V < Count; V++)
+        {
+            const int64_t R = Records + (int64_t)V * Size;
+            if (R + Size > (int64_t)Img.size()) break;
+            if (const Maps::Entity* E = EntityOf(Ents, Class, PlanesOf(Src, Sides, R, List == WorldLitFog))) Take(R, *E);
+        }
+    };
+    const auto Fsi = [](const Maps::Entity& E, int Bank) { return Value(E, ("fsi_" + std::to_string(Bank + 1)).c_str()); };
+    Each(WorldFog, WorldFogPlanes, FogSize, "volume_worldfog", [&](int64_t R, const Maps::Entity& E) {
+        for (int B = 0; B < 4; B++)
+            if (At<uint32_t>(Img, R + 0x2c) >> B & 1) Add(Fsi(E, B), "fog.gdf", FogFields(Get<Fog>(Img, R + FogBanks + B * BankSize)));
+    });
+    Each(WorldLitFog, WorldLitFogPlanes, LitFogSize, "volume_litfog", [&](int64_t R, const Maps::Entity& E) {
+        for (int B = 0; B < 4; B++)
+            if (At<uint32_t>(Img, R + 0x2c) >> B & 1) Add(Fsi(E, B), "fog.gdf", LitFogFields(Img, R + LitFogBanks + B * LitBankSize));
+    });
+    // a state's sun is the one put in at run time when the volume names one
+    Each(WorldLightVolumes, WorldLightVolumes + 0x18, LightVolumeSize, "volume_sun", [&](int64_t R, const Maps::Entity& E) {
+        for (int S = 0; S < 4; S++)
+        {
+            const std::string Key = "ssi" + std::to_string(S + 1), Run = Value(E, (Key + "_runtime_override").c_str());
+            Add(Run.empty() ? Value(E, Key.c_str()) : Run, "ssi.gdf", SunFields(Img, R + S * SsiStride));
+        }
+    });
+    return Out;
 }
 
 void Bo3MapLook::Read(const Source& Src, int64_t World, int State, Maps::MapScene& Scene, bool Images)
