@@ -97,6 +97,11 @@ namespace Video
     bool DecodeAudio(const Source& Src, int Stream, std::vector<float>& Pcm, unsigned& Rate, unsigned& Channels,
                      std::string& Error, const std::atomic<bool>* Cancel = nullptr);
 
+    // A sound file in memory (Name's extension helps the probe) decoded whole to interleaved 16-bit PCM,
+    // every channel kept. Strict: any error the library reports fails it, with that message.
+    bool DecodeSound(const std::string& Name, const uint8_t* Data, size_t Size, std::vector<int16_t>& Pcm, unsigned& Rate,
+                     unsigned& Channels, std::string& Error);
+
     // Src written as an MP4 the usual players read: H.264 through Windows Media Foundation
     // (h264_mf), else MPEG-4 part 2, and AAC for the audio stream AudioStream (-1: the first; none
     // when the file has none). Progress gets the fraction done and returns false to stop.

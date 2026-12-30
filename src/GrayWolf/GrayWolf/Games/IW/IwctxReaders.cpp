@@ -5,6 +5,7 @@
 #include "CoDAssets.h"
 #include "CoDRawImageTranslator.h"
 #include "CoDXAnimReader.h"
+#include "DiskGameSizes.h"
 #include "ExportNaming.h"
 #include "ExportWriters.h"
 #include "Games/IW/IwEntityKeys.h"
@@ -26,6 +27,7 @@
 #include <mutex>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "Games/Common/Adm3.h"
 #include "Games/Common/ImpulseResponse.h"
@@ -267,6 +269,26 @@ std::unique_ptr<XSound> IwctxReaders::ReadXSound(const CoDSound_t* Sound, const 
     // packets {u16 size, Opus packet}: the first one's TOC byte says mono or stereo
     const uint32_t Channels = (Opus[2] & 4) ? 2 : 1;
     return SABSupport::OpusPackets(Opus, Held, 0, Size, Rate, Channels, Frames, L.PreSkip);
+}
+
+void IwctxReaders::TellSound(const std::string& Full, uint64_t Bytes, uint32_t Rate, uint32_t Channels, uint64_t Frames,
+                             std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out)
+{
+    const std::filesystem::path P(Full);
+    DiskGame::SoundHeader H;
+    // (the file the export writes, under sounds/, without its extension)
+    H.Name = (ExportNaming::SafeSubPath(P.parent_path()) / ExportNaming::SafeFileName(P.stem().string())).make_preferred().string();
+    H.Is = DiskGame::SoundHeader::Form::Opus;
+    H.Stored = Bytes, H.Rate = Rate, H.Channels = Channels, H.Frames = Frames;
+    Out.push_back({ { DiskGame::Kind::Sound, H.Name }, DiskGame::Sizes::SoundWeight(H) });
+}
+
+void IwctxReaders::TellSounds(ByteView Z, const std::vector<SoundEntry>& Sounds, std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out)
+{
+    std::unordered_set<std::string> Done;
+    for (const auto& E : Sounds)
+        if (Done.insert(E.Full).second)
+            TellSound(E.Full, ExportNaming::At<uint32_t>(Z, E.Pos + SoundLoaded), E.Rate, E.Channels, E.Frames, Out);
 }
 
 void IwctxReaders::ExportSounds(const DiskGame::Context& C, DiskGame::Totals& T, const std::string& Zone, const std::vector<SoundEntry>& Sounds)

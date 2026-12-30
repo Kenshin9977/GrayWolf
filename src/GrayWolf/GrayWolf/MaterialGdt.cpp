@@ -1219,6 +1219,16 @@ void WriteForModels(const DiskGame::Context& C, DiskGame::Totals& T)
             Named.insert(R);
         }
         if (F.empty()) continue;
+        // its hitboxes (model_hitboxes), when written
+        for (const char* Extension : { ".XMODEL_BIN", ".XMODEL_EXPORT" })
+        {
+            const fs::path Hitbox = Dir / (Dir.filename().string() + "_HITBOX" + Extension);
+            const std::string R = fs::is_regular_file(Hitbox, Ec) ? Below(Hitbox) : std::string();
+            if (R.empty()) continue;
+            F.emplace_back("hitBoxModel", Gdt::Path(Generic(fs::path("graywolf") / Folder / R)));
+            Named.insert(R);
+            break;
+        }
         F.emplace_back("type", Rigid(Files.front()) ? "rigid" : "animated");
         ModelEntries.push_back(Gdt::Entry(Name, "xmodel.gdf", F));
         T.Counters["material_gdt_xmodels"]++;

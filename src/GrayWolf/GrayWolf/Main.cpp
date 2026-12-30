@@ -381,8 +381,6 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
             { "gsc_tool_exe", "" },
             { "cod_luajit_decompiler_exe", "" },
             { "cod_lua_decompiler_exe", "" },
-            // ffmpeg.exe, the WMA sounds' decoder (WmaSounds.h); empty: found (FfmpegFindExe)
-            { "ffmpeg_exe", "" },
             // Updates (Updater.h): at GUI start, hash packages installed and a newer app announced
             { "auto_update", "true" },
             { "update_repo", "Kenshin9977/GrayWolf" },

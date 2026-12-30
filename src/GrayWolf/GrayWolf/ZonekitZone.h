@@ -262,9 +262,10 @@ protected:
     // written: what a reader adds to them (Black Ops' water: the panorama it reflects)
     virtual void CompleteMapMaterials(Maps::MapScene& Scene) { (void)Scene; }
     // The zones beside this one that define the models its map places and it only names (loaded with
-    // it: common_mp); none: those stay out of the scene, their files left to the dependencies
+    // it: common_mp), read first; the rest from the zones the install index says define them
     virtual std::vector<std::string> MapModelZones() const { return {}; }
-    void AddModelsElsewhere(Maps::MapScene& Scene, std::set<std::string> Names);
+    // Names left: the placed models no zone gave, their instances without a mesh
+    void AddModelsElsewhere(Maps::MapScene& Scene, std::set<std::string>& Names, const DiskGame::Context& C);
     // Whether the game draws a material as geometry (false: a shadow caster): ExportMap leaves the
     // placed models' surfaces of the others out
     virtual bool MaterialDrawn(const XMaterial_t& M) const { return true; }

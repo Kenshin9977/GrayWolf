@@ -205,6 +205,10 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                  "head the body may wear (off: none). "
                  "Every game but CoD Online and the OAT readers")
         ->group("Shared options");
+    App.add_flag("--model-hitboxes{on}", Options.ModelHitboxes,
+                 "--type model: also write each model's hitboxes, <model>_HITBOX in the same formats and on the same "
+                 "skeleton: a box per bone that has one, named <bone>__<hit location> (Black Ops III, Black Ops 4)")
+        ->group("Shared options");
     App.add_option("--language", Options.Language,
                    "english|french|german|italian|spanish|russian|polish: CoD1/CoD2, the localized archives that "
                    "replace the base ones' files (english: none, the base wins; auto: as --languages)")
@@ -230,7 +234,7 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
     App.add_option("--cod-lua-decompiler-exe", Options.CodLuaExe,
                    "Path to CoDLuaDecompiler.CLI.exe (else on PATH)")->group("Shared options");
     App.add_option("--ffmpeg-exe", Options.FfmpegExe,
-                   "Path to ffmpeg.exe, the WMA sounds' decoder (else beside GrayWolf.exe, on PATH, or from WinGet, Chocolatey, Scoop; none: WMA sounds kept as they are)")->group("Shared options");
+                   "No longer used: GrayWolf decodes WMA sounds itself")->group("");
     App.add_option("--game-exe", Options.GameExe,
                    "--decompile: the game's dumped (unpacked) exe acts decrypts the scripts' encrypted strings with, "
                    "for a game that encrypts them (default: the game's dump in acts' deps folder; not found: strings left encrypted)")

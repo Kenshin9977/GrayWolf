@@ -233,6 +233,8 @@ namespace DiskGame
         // the run needs the list of the install's effects (ZoneIndex's effects shelf): an index kept before
         // it gets it first, most zones read again once. Else it is read when there, never waited for
         bool EffectsIndexed = false;
+        // the same of its sounds (IDiskGame::SoundsBesideIndex)
+        bool SoundsIndexed = false;
         // set by a run whose kinds read each zone alone (material links): a game may then leave out
         // the zones it loads beside a map
         bool ZoneAlone = false;
@@ -443,6 +445,9 @@ namespace DiskGame
     // head. Not common: a game whose zones give the pairs (ZonekitZone::CharacterHeads) lists it
     // among its Settings().
     extern const Setting CharacterHeads;
+    // model_hitboxes: beside each model, its bones' hit boxes (<model>_HITBOX, on the same skeleton).
+    // Not common: a game whose live adapter translates them (ICoDGame::TranslateHitboxModel) lists it.
+    extern const Setting ModelHitboxes;
 
     // A material's images as its zone's reader reads them (XImage_t's usage as a number, the
     // semantic's hash, the image's name), by the material's name as the install index lists it
@@ -532,7 +537,7 @@ namespace DiskGame
         std::function<void(const SoundHeader&)> OnSoundHeader;
         // The run's settings (ExportOptions::Settings, set by Export): Setting::Of reads them. The
         // tools given in ExportOptions too, as acts_exe and gsc_tool_exe; a decompiler not given there
-        // as graywolf.json names it (acts_exe, gsc_tool_exe, cod_luajit_decompiler_exe, cod_lua_decompiler_exe, ffmpeg_exe).
+        // as graywolf.json names it (acts_exe, gsc_tool_exe, cod_luajit_decompiler_exe, cod_lua_decompiler_exe).
         std::map<std::string, std::string> Settings;
         // The run's languages (ExportOptions::Languages resolved for the install, set by Export): a
         // reader leaves out the content of a language it does not Want. Every language by default.
@@ -545,7 +550,8 @@ namespace DiskGame
             const auto It = Settings.find(Key);
             return It == Settings.end() ? std::string() : It->second;
         }
-        // What a reader asks of every asset it may export: in Only when set, else NameFilter.
+        // What a reader asks of every asset it may export: in Only when set (a sound by its SoundNameKey),
+        // else NameFilter.
         bool Wants(Kind K, const std::string& Name) const;
         // An asset this zone cannot give whole (a name-only reference, a texture whose pixels are
         // elsewhere): the run exports it from the zone that defines it.
@@ -571,6 +577,11 @@ namespace DiskGame
         // install index says define them read them (IDiskZone::MaterialImages), into Out by name:
         // Export's own, the asking zone parked meanwhile; unset, none is looked up.
         std::function<void(IDiskZone& Asking, const std::set<std::string>& Names, MaterialBook& Out)> MaterialsElsewhere;
+        // The zones the install index says define Wanted (Asking left out), each opened once for what it gives, those
+        // of Asking's folder then the one giving the most first: Read takes from it what it can and erases that from Left (what it leaves is
+        // asked of the next zone defining it). Asking is parked by the caller. Export's own, unset like the one above.
+        using ZoneReader = std::function<void(IDiskZone& Zone, Selection& Left)>;
+        std::function<void(const IDiskZone& Asking, const Selection& Wanted, const ZoneReader& Read)> ReadElsewhere;
         // Set: a JSON tree kind (script bundles, AI types: ZonekitZone::ExportsBundleTrees; the camos) hands
         // each asset's tree here, (file stem, tree), and writes nothing: a game's anim owners read
         // the trees of a zone it holds open
@@ -585,6 +596,11 @@ namespace DiskGame
         size_t References = 0;   // name-only headers: another zone defines the asset
     };
 
+    // A sound's name without what its readers and the index spell differently: case, slashes, the
+    // extension, a root ("raw/", "/", "../"). What the asset list shows is the path a dry run would write
+    // (WeighSounds), its reader asks Wants with the game's own spelling: both are the same sound.
+    std::string SoundNameKey(std::string Name);
+
     // What a run did, reported the same way for every game.
     struct Totals
     {
@@ -593,6 +609,7 @@ namespace DiskGame
         std::set<Kind> Unsupported;                // asked for, and this game cannot export it
         std::map<std::string, size_t> Counters;    // a reader's own measures (links_*, images_streamed...)
         std::vector<std::string> Failures;         // "<zone>: <kind> <name> <why>"
+        size_t NotFound = 0;                       // of Failures, the assets asked by name no zone read knew
         std::vector<std::string> ZoneErrors;       // "<zone file>: <why>" for a zone that did not open
         // dependencies: what the exported assets needed, written from the zones that define it
         std::map<Kind, size_t> Pulled;
@@ -673,6 +690,10 @@ namespace DiskGame
             Out.reserve(Out.size() + Ids.size());
             for (auto& A : Ids) Out.push_back({ std::move(A), Weight() });
         }
+        // Its sounds with their shape as their headers in the zone (or its banks' entry tables) tell it,
+        // named as the export writes them, no sound data read and no package opened: what the index keeps
+        // of them for a game whose SoundsBesideIndex is true. False: the reader has none to tell this way
+        virtual bool SoundHeaders(std::vector<std::pair<AssetId, Weight>>& Out) const { (void)Out; return false; }
         // The parts it holds that other zones' assets name by hash, (asset type, hash): an
         // xmodelsurfs a model of another zone points at (Black Ops 6). Kept in the install index
         // beside Defines (ZoneIndex::PartIn), for a reader to load the zone holding a part.
@@ -761,6 +782,10 @@ namespace DiskGame
     // nothing written). Not while other zones are read beside it (IndexInParallel): a sound reader
     // shares the game's packages with their opening, which crashed Modern Warfare 2019's builds
     void WeighAll(const IDiskZone& Zone, std::vector<std::pair<AssetId, Weight>>& Out, bool Sounds = true);
+
+    // Whether the install index lists the sounds of a game that exports them (true for one that exports
+    // none): what the check of the games asks of each, so that a new reader cannot leave them out unseen
+    bool ListsSounds(const IDiskGame& Game);
 
     // What an install index build's workers take one at a time: ResolveZones (it may extract a zone
     // from a package), a sound kind's dry run (its reader may extract its banks from the same
@@ -857,7 +882,11 @@ namespace DiskGame
         // at a time. True for a game read in parallel whose zones touch no package before their
         // session: the dry run holds the session lock and the package lock (ResolveZones'), so it
         // runs alone as in a serial build
-        virtual bool IndexWeighsSounds() const { return !IndexInParallel(); }
+        virtual bool IndexWeighsSounds() const { return !IndexInParallel() && !SoundsBesideIndex(); }
+        // Whether the index lists its zones' sounds from IDiskZone::SoundHeaders, in a file of their own
+        // beside it (<File>.side.snd): for a game whose indexes were made without them, caught up without
+        // being made again. A game that exports sounds has this or IndexWeighsSounds (ListsSounds)
+        virtual bool SoundsBesideIndex() const { return false; }
         // False: the game needs no Oodle and its install is never searched for one (Siren::NeverSearch),
         // so a DLL in it is never loaded, even for another game of the same process
         virtual bool OodleFromInstall() const { return true; }
@@ -1227,6 +1256,8 @@ namespace DiskGame
         // the same of its effects, kept in a file of their own (<File>.side.fx): they are in nearly every
         // zone, so an index of before them reads most of them again; true for a game without effects
         bool EffectsKept() const { return EffectsRead; }
+        // the same of its sounds (<File>.side.snd); true for a game whose sounds are in the index itself
+        bool SoundsKept() const { return SoundsRead; }
 
     private:
         // Wolff's index (wolff/InstallIndex.h), its types the kinds' names in Kinds' order (a type's
@@ -1247,7 +1278,7 @@ namespace DiskGame
         std::vector<std::vector<Weight>> SideWeights;   // beside SideAssets (a film's size and place)
         std::map<std::pair<Kind, std::string>, std::vector<size_t>> SideWhere;
         std::map<std::pair<Kind, std::string>, std::map<std::string, std::string>> Labels;
-        bool SideRead = false, EffectsRead = false;
+        bool SideRead = false, EffectsRead = false, SoundsRead = false;
         std::shared_ptr<std::mutex> Lock = std::make_shared<std::mutex>();   // Defined's reads of Ix
         const IDiskGame* Owner = nullptr;   // its IndexAliases, for DefinedIn
         mutable std::shared_ptr<std::once_flag> CdnOnce = std::make_shared<std::once_flag>();

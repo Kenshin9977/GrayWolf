@@ -648,6 +648,34 @@ void SABSupport::HandleSABv21v2(BinaryReader& Reader, const SABFileHeader& Heade
     }
 }
 
+bool SABSupport::ListBank(const std::function<size_t(uint64_t Offset, void* To, size_t Size)>& ReadAt, std::vector<BankEntry>& Out)
+{
+    constexpr uint64_t NamesAt = 0x250;
+    constexpr uint32_t MostEntries = 1u << 20, LongestName = 1024;   // more is a corrupt header
+    SABFileHeader Header{};
+    uint64_t Names = 0;
+    if (ReadAt(0, &Header, sizeof(Header)) != sizeof(Header) || Header.Magic != 0x23585532 || Header.Version != 0xA ||
+        Header.SizeOfAudioEntry != sizeof(SABv4Entry) || Header.EntriesCount > MostEntries || Header.SizeOfNameEntry > LongestName ||
+        ReadAt(NamesAt, &Names, sizeof(Names)) != sizeof(Names))
+        return false;
+    if (Header.EntriesCount == 0) return true;
+    std::vector<SABv4Entry> Entries(Header.EntriesCount);
+    if (ReadAt(Header.EntryTableOffset, Entries.data(), Entries.size() * sizeof(SABv4Entry)) != Entries.size() * sizeof(SABv4Entry)) return false;
+    std::vector<std::string> List;
+    if (const size_t Each = (size_t)Header.SizeOfNameEntry * 2; Names != 0 && Each >= sizeof(uint64_t))
+    {
+        std::vector<char> Text(Header.EntriesCount * Each);
+        if (ReadAt(Names, Text.data(), Text.size()) != Text.size()) return false;
+        // (a zero first name: the bank has none)
+        if (uint64_t First = 0; std::memcpy(&First, Text.data(), sizeof(First)), First != 0)
+            for (size_t I = 0; I < Header.EntriesCount; I++) List.emplace_back(Text.data() + I * Each, strnlen(Text.data() + I * Each, Each));
+    }
+    const auto ByHash = NamesByHash<uint32_t>(List, HashSoundString);
+    Out.reserve(Out.size() + Entries.size());
+    for (const SABv4Entry& E : Entries) Out.push_back({ HashedEntryName(E.Key, ByHash), E.Size, E.FrameRate, E.ChannelCount, E.FrameCount });
+    return true;
+}
+
 void SABSupport::HandleSABEncryption(BinaryReader& Reader, const std::string& FilePath)
 {
     if (const std::string Data = BankDataFile(FilePath); Data != FilePath) Reader.Open(Data);

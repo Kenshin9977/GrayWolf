@@ -74,6 +74,7 @@ namespace IwHeadList
 
     std::vector<std::pair<DiskGame::Kind, const char*>> SideTypes(const char* Effect)
     {
-        return { { DiskGame::Kind::Camo, "camo" }, { DiskGame::Kind::Video, "movie" }, { DiskGame::Kind::Model, "xmodel" }, { DiskGame::Kind::Fx, Effect } };
+        return { { DiskGame::Kind::Camo, "camo" }, { DiskGame::Kind::Video, "movie" }, { DiskGame::Kind::Model, "xmodel" }, { DiskGame::Kind::Fx, Effect },
+                 { DiskGame::Kind::Sound, "sndasset" } };
     }
 }

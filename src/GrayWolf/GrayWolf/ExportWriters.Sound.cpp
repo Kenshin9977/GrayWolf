@@ -349,7 +349,7 @@ bool WriteSound(const SoundSource& S, const std::filesystem::path& Path, const s
     }
     ExportWriters::MakeDirs(Path.parent_path());
 
-    // WMA, with an ffmpeg (WmaSounds.h): decoded to a PCM WAV, then written as one (a .wav under WAV)
+    // WMA (WmaSounds.h): decoded to a PCM WAV, then written as one (a .wav under WAV)
     if (IsFile && WmaSounds::IsWma(S.Data, S.Size) && WmaSounds::Available())
     {
         std::vector<uint8_t> Wav;

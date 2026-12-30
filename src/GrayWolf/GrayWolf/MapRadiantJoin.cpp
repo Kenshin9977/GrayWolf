@@ -658,13 +658,14 @@ namespace
             for (int T = 0; T < N; T++)
                 if (!Taken[(size_t)T] && !Seen[(size_t)T] && Link[(size_t)T][1] < 0)
                 {
-                    std::vector<int>& P = Out.emplace_back();
+                    std::vector<int> P;
                     for (int Before = -1, At = T; At >= 0;)
                     {
                         P.push_back(At), Seen[(size_t)At] = 1;
                         const int To = Link[(size_t)At][0] == Before ? Link[(size_t)At][1] : Link[(size_t)At][0];
                         Before = At, At = To;
                     }
+                    Out.push_back(std::move(P));
                 }
             return Out;
         }

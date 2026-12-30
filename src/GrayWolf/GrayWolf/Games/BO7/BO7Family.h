@@ -185,6 +185,8 @@ namespace BO7Family
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }
+        // its sounds listed from the zones' own sndassets (SoundHeaders), beside the index
+        bool SoundsBesideIndex() const override { return true; }
         // a zone's camos and films counted by its own asset list (IwHeadList)
         bool HeadCounts(const std::string& Path, std::map<DiskGame::Kind, size_t>& Out) const override
         {

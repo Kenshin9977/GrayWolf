@@ -30,6 +30,8 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
 - `--material-gdt auto|on|off`: the `.gdt` that makes the models show in the Black Ops III Mod Tools'
   APE; `auto` (the default) writes it with `--model-format xmodel_bin` or `xmodel_export`
   ([Black Ops III Mod Tools](export-formats.md#black-ops-iii-mod-tools)).
+- `--model-hitboxes` with `--type model`: also each model's hitboxes, `<model>_HITBOX`
+  ([Hitboxes](export-formats.md#hitboxes); Black Ops III, Black Ops 4).
 - `--camo <name>` with `--type model`: the weapon camo the models wear, by its name or its display name,
   as `render-model --gpu` and the viewport draw it; `--camo list` writes each model's camos (name,
   display name, `animated`) in its `camos.txt` instead. The camos are the install's (`--install`), whichever
@@ -65,8 +67,8 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
 - `identify`: a game or an asset from its name or hash. `coverage`: what one fast file gives,
   per asset type. `disk-where`: which zone defines an asset (`--names`, or
   `--name-filter`: camos by display name and weapons by in-game name too, `AK-27` gives `sat_vm_ar_kite_*`;
-  the name shown is the fifth column; `--type fx` for the effects, which an index kept from before
-  lists after one more read of the zones).
+  the name shown is the fifth column; `--type fx` for the effects and `--type sound` for the sounds of
+  Modern Warfare (2019) and later, which an index kept from before lists after one more read of the zones).
 - Containers: `casc-list`, `casc-extract`, `xpak-index`, `xsub-index`, `xsub-extract`,
   `ifs-extract`, `zone-decompress`, `decompress-ff`, `oat-extract`.
 - Rendering: `render-model` (software, `--gpu`, `--turntable N`; `--gpu --time 0,1,2`: an animated

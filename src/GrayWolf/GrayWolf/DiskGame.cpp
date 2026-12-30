@@ -38,6 +38,7 @@
 #include <set>
 #include <sstream>
 #include <tuple>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -200,6 +201,9 @@ const Setting ModelImagesFolder{ "model_images", "Model textures",
 const Setting CharacterHeads{ "char_heads", "Character heads",
                               { { "off", "Body and head apart" }, { "first", "+ body with its head" }, { "all", "+ body with each head" } },
                               "first", { Kind::Model } };
+const Setting ModelHitboxes{ "model_hitboxes", "Hitboxes",
+                             { { "off", "No" }, { "on", "+ each model's hitboxes (_HITBOX files)" } },
+                             "off", { Kind::Model } };
 
 const std::vector<Setting>& CommonSettings()
 {
@@ -434,6 +438,23 @@ bool AssetId::operator<(const AssetId& O) const
     return _stricmp(Name.c_str(), O.Name.c_str()) < 0;
 }
 
+std::string SoundNameKey(std::string Name)
+{
+    Name = ExportNaming::Lower(Name);
+    std::replace(Name.begin(), Name.end(), '\\', '/');
+    for (const std::string_view E : { ".wav", ".flac", ".mp3", ".ogg", ".opus" })
+        if (Name.size() > E.size() && Name.ends_with(E)) Name.resize(Name.size() - E.size());
+    size_t From = 0;
+    while (Name.compare(From, 1, "/") == 0 || Name.compare(From, 3, "../") == 0) From += Name[From] == '/' ? 1 : 3;
+    for (const std::string_view Root : { "raw/", "devraw/" })
+        if (Name.compare(From, Root.size(), Root) == 0)
+        {
+            From += Root.size();
+            break;
+        }
+    return Name.substr(From);
+}
+
 struct Context::Limited
 {
     std::mutex Lock;
@@ -446,6 +467,23 @@ bool Context::Wants(Kind K, const std::string& Name) const
     if (Only)
     {
         Yes = Only->count({ K, Name }) != 0;
+        if (!Yes && K == Kind::Sound)
+        {
+            // the picks' keys, made once per selection and thread, not per asset
+            thread_local std::shared_ptr<const Selection> Of;
+            thread_local std::unordered_set<std::string> Keys;
+            if (Of != Only)
+            {
+                Of = Only;
+                Keys.clear();
+                for (const AssetId& A : *Only)
+                    if (A.K == Kind::Sound) Keys.insert(SoundNameKey(A.Name));
+            }
+            // or by its file's name: written, and listed, without what follows the last dot (.snd)
+            const std::string Key = Keys.empty() ? std::string() : SoundNameKey(Name);
+            const size_t Dot = Key.rfind('.');
+            Yes = !Key.empty() && (Keys.count(Key) != 0 || (Dot != std::string::npos && Key.find('/', Dot) == std::string::npos && Keys.count(Key.substr(0, Dot)) != 0));
+        }
         // a name cut short, "<its first characters>*" (CdnAsset): looked up by each of Name's
         // prefixes, those long enough to be one (a cut name keeps 40 characters and more)
         for (size_t L = Name.size(); !Yes && L >= CutNameAtLeast; L--) Yes = Only->count({ K, Name.substr(0, L) + "*" }) != 0;
@@ -929,6 +967,7 @@ namespace
         // (an effect among them: the index's list of effects, added to one kept before it)
         ExportOptions Indexed = Options;
         Indexed.EffectsIndexed = std::any_of(Pending.begin(), Pending.end(), [](const auto& W) { return W.first.K == Kind::Fx; });
+        Indexed.SoundsIndexed = std::any_of(Pending.begin(), Pending.end(), [](const auto& W) { return W.first.K == Kind::Sound; });
         const auto Index = ZoneIndex::For(Game, Indexed, Install, ReaderKey, [&](size_t Done, size_t Count) {
             Mon.Touch();
             P.Done = Done;
@@ -1513,9 +1552,8 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     if (!Options.GscToolExe.empty()) Run.Settings["gsc_tool_exe"] = Options.GscToolExe;
     if (!Options.GameExe.empty()) Run.Settings["game_exe"] = Options.GameExe;
     // a decompiler not given: graywolf.json's, else on PATH
-    for (const char* Tool : { "acts_exe", "gsc_tool_exe", "cod_luajit_decompiler_exe", "cod_lua_decompiler_exe", "ffmpeg_exe" })
+    for (const char* Tool : { "acts_exe", "gsc_tool_exe", "cod_luajit_decompiler_exe", "cod_lua_decompiler_exe" })
         if (Run.Settings[Tool].empty()) Run.Settings[Tool] = SettingsManager::GetSetting(Tool, "");
-    WmaSounds::UseFfmpeg(Run.Settings["ffmpeg_exe"]);
     // mod_tools: the tree the mod tools files go into, found once (the CLI names it beforehand, and
     // fails there when --mod-tools on finds none). With no tree on this machine, the files stay in the
     // export folder, as with it off; so too auto with nothing asked for that goes there.
@@ -1567,6 +1605,11 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         Forcing.Keys.push_back(F.Key);
         T.Forced.push_back(F.Report);
         Mon.Log(F.Report + ": " + F.Why + " This run only, not saved.");
+    }
+    if (ModelHitboxes.Of(Options.Settings) == "on")   // read by LiveExport::ExportModel
+    {
+        SettingsManager::SetRunSetting("exporthitbox", "true");
+        Forcing.Keys.push_back("exporthitbox");
     }
     ModToolsTree::Begin(ModToolsTree::RootOf(Run));
     const ModelGdt Gdt = ModelGdtOf(Run.Settings);
@@ -1638,7 +1681,8 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     // the install index the first lookup builds (minutes, the first time) reported as it goes, not a
     // stall of the asset asking
     if (C.PullDependencies && !Zones.empty())
-        Run.MaterialsElsewhere = MaterialLookup(Game, Options, !Options.Install.empty() ? Options.Install : Game.InstallOfZone(Zones.front()),
+    {
+        const MaterialLookup Lookup(Game, Options, !Options.Install.empty() ? Options.Install : Game.InstallOfZone(Zones.front()),
                                                 ReaderKey, T, [&](size_t Done, size_t Count) {
                                                     Mon.Touch();
                                                     if (!OnProgress) return;
@@ -1647,6 +1691,9 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
                                                               std::to_string(std::min(Done + 1, Count)) + "/" + std::to_string(Count);
                                                     OnProgress(I);
                                                 });
+        Run.MaterialsElsewhere = Lookup;
+        Run.ReadElsewhere = [Lookup, &Run](const IDiskZone& Asking, const Selection& Wanted, const Context::ZoneReader& Read) { Lookup.Read(Asking, Wanted, Read, Run); };
+    }
     // the string cipher's table rebuilt from the install's zones when the game's profile has none
     // and neither the install index's build nor an earlier run kept one (about a minute, once per
     // install), its own phase on the progress, stopped by the run's cancel; only for a run of kinds
@@ -1861,13 +1908,13 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         for (const auto& [K, V] : T.Kinds)
         {
             if (V.Seen + V.Written + V.Known != 0 || T.Unsupported.count(K)) continue;
-            size_t N = 0;
-            std::string First;
             for (const auto& A : *C.Only)
-                if (A.K == K && !L.Exported.count(A) && N++ == 0) First = A.Name;
-            if (N != 0)
-                T.Fail(Zones.size() == 1 ? Stem(Zones.front()) : std::string(), K, First,
-                       (N > 1 ? "and " + std::to_string(N - 1) + " more: " : std::string()) + "not found under that name in the zone" + (Zones.size() == 1 ? "" : "s read"));
+            {
+                if (A.K != K || L.Exported.count(A)) continue;
+                T.NotFound++;
+                T.Fail(Zones.size() == 1 ? Stem(Zones.front()) : std::string(), K, A.Name,
+                       std::string("not found under that name in the zone") + (Zones.size() == 1 ? "" : "s read"));
+            }
         }
     // the asset index, once per run, of what the data kinds wrote
     if (!T.Indexed.empty() && !WriteIndex(C.OutRoot, T.Indexed)) T.Fail("", T.Indexed.front().K, "asset_index.csv", "write failed");

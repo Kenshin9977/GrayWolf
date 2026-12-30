@@ -108,6 +108,10 @@ In this `.glb`, each node's `extras.kind` says what it is. Blender shows it as t
 | `model` | a placed model (static, dynamic or splined) |
 | `sky` | the sky model |
 
+A map may place models that another file of the game holds (the teddy bears and perk bottles of Black Ops' Kino der
+Toten are in `common_zombie.ff`): GrayWolf finds that file in the install and puts them in the map too. A model no file
+holds leaves its objects without a mesh; the report then warns and counts them (`map_models_missing`).
+
 ## Models laid along a curve
 
 Black Ops 4, Cold War and the games from Modern Warfare 2019 to Modern Warfare 4 lay roads, kerbs, cables, fences,

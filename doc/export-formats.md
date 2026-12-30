@@ -108,6 +108,18 @@
   lights follow `KHR_lights_punctual`: `range` in metres, a spot's inner cone kept. See
   [Maps](maps.md#lights).
 
+## Hitboxes
+
+`--model-hitboxes` (GUI **Hitboxes**; off by default; Black Ops III and Black Ops 4) also writes what
+bullets hit on each model: `<model>_HITBOX`, beside the model and in the same formats. It holds the
+game's own boxes, one per bone that has one, each bound to its bone on the model's skeleton. A box is
+named by its bone and hit location (`j_head__head`, `tag_eggsack_weakspot_le__torso_lower`) in OBJ, Cast,
+glTF, Maya, XMODEL_EXPORT and XMODEL_BIN; SEModel has no mesh names. An OBJ has the boxes and
+no skeleton: take the Cast or Maya file for the rig.
+
+In the Black Ops III Mod Tools, the xmodel's **Hit Box Model** field takes the `_HITBOX` XMODEL_BIN; the
+models' GDT (below) fills it in when the file is there. A large prop's bullet mesh is not written.
+
 ## Black Ops III Mod Tools
 
 - **The models' GDT** (`--material-gdt auto|on|off`, GUI **Mod tools materials**): the Mod Tools' APE

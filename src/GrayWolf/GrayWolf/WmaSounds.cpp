@@ -4,31 +4,15 @@
 #include "WmaSounds.h"
 
 #include "ExportWriters.h"
-#include "OatBridge.h"
-#include "SettingsManager.h"
+#include "VideoMedia.h"
 
 #include <algorithm>
 #include <cstring>
-#include <filesystem>
-#include <mutex>
-
-namespace fs = std::filesystem;
 
 namespace WmaSounds
 {
 namespace
 {
-    std::mutex Lock;
-    bool Resolved = false;
-    std::string Exe;
-
-    std::string Resolve()
-    {
-        std::lock_guard<std::mutex> G(Lock);
-        if (!Resolved) Exe = FfmpegFindExe(SettingsManager::GetSetting("ffmpeg_exe", "")), Resolved = true;
-        return Exe;
-    }
-
     // The fmt chunk's body (its size in Len), nullptr when there is none
     uint8_t* FmtOf(uint8_t* Data, size_t Size, uint32_t& Len)
     {
@@ -53,22 +37,32 @@ namespace
         return nullptr;
     }
 
-    // ffmpeg's decode of In: true when it exited 0, said no error and, when In has a dpds, decoded
+    // 16-bit PCM as a WAV file of a 16-byte fmt and a data chunk
+    std::vector<uint8_t> WavOf(const std::vector<int16_t>& Pcm, uint32_t Rate, uint32_t Channels)
+    {
+        const uint32_t Bytes = (uint32_t)(Pcm.size() * 2);
+        const uint32_t Head[11] = { 0x46464952, 36 + Bytes, 0x45564157, 0x20746d66, 16, 1 | Channels << 16, Rate, Rate * Channels * 2,
+                                    Channels * 2 | 16 << 16, 0x61746164, Bytes };
+        std::vector<uint8_t> Out(sizeof(Head) + Bytes);
+        std::memcpy(Out.data(), Head, sizeof(Head));
+        std::memcpy(Out.data() + sizeof(Head), Pcm.data(), Bytes);
+        return Out;
+    }
+
+    // In decoded: true when librempeg said no error and, when In has a dpds, decoded
     // the stream to its last packet (its PCM bytes at least dpds' last count less the largest packet's;
     // more are cut to that count)
-    bool RunOnce(const std::string& Ffmpeg, ByteView In, std::vector<uint8_t>& Wav, uint32_t& Short, std::string& Why)
+    bool RunOnce(ByteView In, std::vector<uint8_t>& Wav, uint32_t& Short, std::string& Why)
     {
-        const fs::path Base = ToolScratchPath("gh_wma");
-        const fs::path InPath = fs::path(Base).concat(".xwma"), OutPath = fs::path(Base).concat(".wav");
-        std::error_code Ec;
-        bool Ok = ExportWriters::WriteBytes(InPath, In.data(), In.size());
         std::string Log;
-        Ok = Ok && FfmpegDecodeToWav(Ffmpeg, InPath.string(), OutPath.string(), Log);
+        std::vector<int16_t> Pcm;
+        unsigned Rate = 0, Channels = 0;
+        bool Ok = Video::DecodeSound("sound.xwma", In.data(), In.size(), Pcm, Rate, Channels, Log);
         if (Ok)
         {
-            ExportWriters::ReadBytes(OutPath, Wav);
+            Wav = WavOf(Pcm, Rate, Channels);
             uint32_t DataLen = 0, DpdsLen = 0;
-            Ok = ChunkOf(Wav, "data", DataLen) != nullptr && DataLen > 0 && Log.find_first_not_of(" \r\n") == std::string::npos;
+            Ok = ChunkOf(Wav, "data", DataLen) != nullptr;
             if (const uint8_t* Dpds = ChunkOf(In, "dpds", DpdsLen); Ok && Dpds != nullptr && DpdsLen >= 4)
             {
                 uint32_t Prev = 0, Last = 0, Step = 0;
@@ -94,12 +88,10 @@ namespace
                 }
             }
         }
-        fs::remove(InPath, Ec);
-        fs::remove(OutPath, Ec);
         if (!Ok)
         {
             const size_t Eol = Log.find_first_of("\r\n");
-            Why = "ffmpeg: " + (Log.empty() ? std::string("no output") : Log.substr(0, Eol));
+            Why = "librempeg: " + (Log.empty() ? std::string("no output") : Log.substr(0, Eol));
         }
         return Ok;
     }
@@ -135,10 +127,10 @@ namespace
 
     // RunOnce of In flushed (Flushed), else of In as it is (a stream ffmpeg fails to flush: Black
     // Ops' whose last packet decodes to nothing)
-    bool Run(const std::string& Ffmpeg, ByteView In, std::vector<uint8_t>& Wav, uint32_t& Short, std::string& Why)
+    bool Run(ByteView In, std::vector<uint8_t>& Wav, uint32_t& Short, std::string& Why)
     {
-        if (const std::vector<uint8_t> F = Flushed(In); !F.empty() && RunOnce(Ffmpeg, F, Wav, Short, Why)) return true;
-        return RunOnce(Ffmpeg, In, Wav, Short, Why);
+        if (const std::vector<uint8_t> F = Flushed(In); !F.empty() && RunOnce(F, Wav, Short, Why)) return true;
+        return RunOnce(In, Wav, Short, Why);
     }
 
     // The xWMA In as a RIFF WAVE whose fmt carries WMA's extra data (Flags: its encode options) and
@@ -171,23 +163,14 @@ namespace
     }
 }
 
-void UseFfmpeg(const std::string& Hint)
-{
-    std::lock_guard<std::mutex> G(Lock);
-    Exe = FfmpegFindExe(Hint.empty() ? SettingsManager::GetSetting("ffmpeg_exe", "") : Hint);
-    Resolved = true;
-}
-
 bool Available()
 {
-    return !Resolve().empty();
+    return Video::Available();
 }
 
 std::string NoFfmpegMessage(size_t Sounds)
 {
-    return std::to_string(Sounds) +
-           " WMA sounds not decoded: no ffmpeg found. Install one (winget install Gyan.FFmpeg, choco install ffmpeg, "
-           "scoop install ffmpeg, or ffmpeg.exe beside GrayWolf.exe), or name it: ffmpeg_exe in graywolf.json, --ffmpeg-exe";
+    return std::to_string(Sounds) + " WMA sounds not decoded: librempeg's DLLs are missing (the ffmpeg folder beside GrayWolf.exe; install GrayWolf again)";
 }
 
 bool IsWma(const uint8_t* Data, size_t Size)
@@ -206,14 +189,13 @@ bool Decode(const uint8_t* Data, size_t Size, std::vector<uint8_t>& Wav, bool& R
 {
     Retried = false;
     Short = 0;
-    const std::string Ffmpeg = Resolve();
-    if (Ffmpeg.empty())
+    if (!Available())
     {
-        Why = "no ffmpeg";
+        Why = "no librempeg";
         return false;
     }
     std::vector<uint8_t> In(Data, Data + Size);
-    if (Run(Ffmpeg, In, Wav, Short, Why)) return true;
+    if (Run(In, Wav, Short, Why)) return true;
     uint32_t Len = 0;
     uint8_t* Fmt = FmtOf(In.data(), In.size(), Len);
     if (Fmt == nullptr) return false;
@@ -226,7 +208,7 @@ bool Decode(const uint8_t* Data, size_t Size, std::vector<uint8_t>& Wav, bool& R
         if (Avg == Own) continue;
         std::memcpy(Fmt + 8, &Avg, 4);
         std::string Again;
-        if (Run(Ffmpeg, In, Wav, Short, Again)) return Retried = true;
+        if (Run(In, Wav, Short, Again)) return Retried = true;
     }
     // ffmpeg's xWMA reader sets WMA's encode options to 0x1f (five block sizes at 32 kHz). World at
     // War's 32 kHz mono streams are 20 kbps ones (2500 bytes a second, their fmt says 12000) encoded
@@ -237,7 +219,7 @@ bool Decode(const uint8_t* Data, size_t Size, std::vector<uint8_t>& Wav, bool& R
     {
         const std::vector<uint8_t> Wave = WaveOf(In, Avg, 0x17);
         std::string Again;
-        if (!Wave.empty() && Run(Ffmpeg, Wave, Wav, Short, Again)) return Retried = true;
+        if (!Wave.empty() && Run(Wave, Wav, Short, Again)) return Retried = true;
     }
     return false;
 }

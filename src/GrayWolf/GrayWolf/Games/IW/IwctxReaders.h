@@ -50,16 +50,29 @@ namespace IwctxReaders
     };
     std::unique_ptr<XSound> ReadXSound(const CoDSound_t* Sound, const SoundLayout& L);
     constexpr int64_t SoundPrimed = 0x1c, SoundSeek = 0x20, SoundLoaded = 0x24, SoundFrames = 0x28;
+    // its channels, u8 (what the first packet says of all 7 004 sounds of Black Ops 6's ingame_mp and the
+    // 10 418 of Black Ops 7's ingame_mp and fra_ingame_mp; Modern Warfare 4's fra_ingame_mp has 7 of 8
+    // channels, whose first packet says stereo). Black Ops 6's campaign has it at 0x3a (25 607 of 25 607)
+    constexpr int64_t SoundChannels = 0x3e;
 
     // The sndassets of a zone written in the settings' format, each once by name (the name's
     // folders kept), decoded by the game's ReadXSound: Full its name, Address where it is served
     struct SoundEntry
     {
         std::string Full;
-        uint64_t Address = 0;
+        uint64_t Address = 0;   // where it is served (ExportSounds; TellSounds needs none)
         uint16_t Rate = 0;
         uint32_t Frames = 0;
+        int64_t Pos = -1;       // where it is in the zone and its channels, 0 unknown (TellSounds)
+        uint8_t Channels = 0;
     };
+    // The sounds as the install index keeps them (IDiskZone::SoundHeaders), each once by name, from their
+    // sndassets in the zone's bytes alone: named as ExportSounds writes them, their frames' size, rate,
+    // channels and count
+    void TellSounds(ByteView Z, const std::vector<SoundEntry>& Sounds, std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out);
+    // The same of one sound, whatever the layout it comes from: Full its name
+    void TellSound(const std::string& Full, uint64_t Bytes, uint32_t Rate, uint32_t Channels, uint64_t Frames,
+                   std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out);
     void ExportSounds(const DiskGame::Context& C, DiskGame::Totals& T, const std::string& Zone, const std::vector<SoundEntry>& Sounds);
 
     // xanim: Modern Warfare's packed keys (the bone counts in the header) in 1 to 4 parts, each a

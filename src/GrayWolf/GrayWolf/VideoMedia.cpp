@@ -48,6 +48,7 @@ namespace Video
         // FFmpeg's last error line (any thread), for the reports; nothing printed
         std::mutex LogLock;
         std::string LastLog;
+        thread_local std::string* ThreadLog = nullptr;   // this thread's first error line goes there too (DecodeSound)
         void QuietLogs()
         {
             static std::once_flag Once;
@@ -60,6 +61,7 @@ namespace Video
                     av_log_format_line2(Avcl, Level, Fmt, Args, Line, sizeof(Line), &Prefix);
                     std::string L = Line;
                     while (!L.empty() && (L.back() == '\n' || L.back() == '\r')) L.pop_back();
+                    if (ThreadLog && ThreadLog->empty()) *ThreadLog = L;
                     std::lock_guard Lk(LogLock);
                     LastLog = L;
                 });
@@ -717,6 +719,57 @@ namespace Video
                 av_frame_unref(Fr.F);
             }
         }
+        if (Pcm.empty()) { Error = "no samples decoded"; return false; }
+        return true;
+    }
+
+    bool DecodeSound(const std::string& Name, const uint8_t* Data, size_t Size, std::vector<int16_t>& Pcm, unsigned& Rate,
+                     unsigned& Channels, std::string& Error)
+    {
+        Pcm.clear(); Rate = Channels = 0;
+        if (!Ready(Error)) return false;
+        std::string Log;
+        struct LogScope { explicit LogScope(std::string* To) { ThreadLog = To; } ~LogScope() { ThreadLog = nullptr; } } Scope(&Log);
+        Source Src;
+        Src.Name = Name;
+        Src.Size = Size;
+        Src.Read = [Data, Size](uint64_t Offset, uint8_t* Buffer, size_t Want) -> size_t {
+            if (Offset >= Size) return 0;
+            const size_t N = std::min(Want, Size - (size_t)Offset);
+            std::memcpy(Buffer, Data + Offset, N);
+            return N;
+        };
+        Input In;
+        if (!In.Open(Src, Error)) return false;
+        const int Stream = av_find_best_stream(In.Fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+        CodecCtx Dec;
+        if (Stream < 0) { Error = "no audio stream"; return false; }
+        if (!OpenDecoder(In.Fmt->streams[Stream], Dec, Error)) return false;
+        Rate = (unsigned)Dec.C->sample_rate;
+        Channels = (unsigned)Dec.C->ch_layout.nb_channels;
+        PacketPtr Pkt; FramePtr Fr;
+        for (bool Draining = false; Log.empty();)
+        {
+            int R = av_read_frame(In.Fmt, Pkt.P);
+            Draining = R < 0;
+            if (Draining || Pkt.P->stream_index == Stream)
+            {
+                R = avcodec_send_packet(Dec.C, Draining ? nullptr : Pkt.P);
+                if (R < 0) { Error = AvError(R); return false; }
+                while ((R = avcodec_receive_frame(Dec.C, Fr.F)) >= 0)
+                {
+                    if ((unsigned)Fr.F->ch_layout.nb_channels != Channels) { Error = "the channel count changes"; return false; }
+                    for (int I = 0; I < Fr.F->nb_samples; I++)
+                        for (unsigned C = 0; C < Channels; C++)
+                            Pcm.push_back((int16_t)std::clamp(std::lrintf(SampleConv::At(Fr.F, (int)C, I) * 32768.0f), -32768l, 32767l));
+                    av_frame_unref(Fr.F);
+                }
+                if (R != AVERROR(EAGAIN) && R != AVERROR_EOF) { Error = AvError(R); return false; }
+            }
+            av_packet_unref(Pkt.P);
+            if (Draining) break;
+        }
+        if (!Log.empty()) { Error = Log; return false; }
         if (Pcm.empty()) { Error = "no samples decoded"; return false; }
         return true;
     }

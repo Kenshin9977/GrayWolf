@@ -141,6 +141,18 @@ struct MaterialLookup::State
     State(const IDiskGame& G, const ExportOptions& O, std::string I, const std::string& K, Totals& T, std::function<void(size_t, size_t)> P)
         : Game(G), Options(O), Install(std::move(I)), ReaderKey(K), T(T), Indexing(std::move(P)) {}
 
+    // the install's index, read (or built) by the first lookup that needs it; false: there is none.
+    // Missing: what is left out without it, for the report
+    bool Indexed(const char* Missing)
+    {
+        if (IndexTried) return Index != nullptr;
+        IndexTried = true;
+        std::string Error;
+        Index = ZoneIndex::For(Game, Options, Install, ReaderKey, Indexing, nullptr, Error);
+        if (!Index) T.Warnings.push_back("no index of " + Install + ", " + Missing + " other zones define are missing: " + Error);
+        return Index != nullptr;
+    }
+
     fs::path BookFile(size_t Z) const
     {
         std::error_code Ec;
@@ -206,15 +218,8 @@ void MaterialLookup::operator()(IDiskZone& Asking, const std::set<std::string>& 
         if (!Parked) Parked = Asking.Park();
         return Parked;
     };
-    if (!St.IndexTried)
-    {
-        St.IndexTried = true;
-        if (!Park()) return;
-        std::string Error;
-        St.Index = ZoneIndex::For(St.Game, St.Options, St.Install, St.ReaderKey, St.Indexing, nullptr, Error);
-        if (!St.Index) St.T.Warnings.push_back("no index of " + St.Install + ", the images of materials other zones define are missing: " + Error);
-    }
-    if (St.Index)
+    if (!St.IndexTried && !Park()) return;
+    if (St.Indexed("the images of materials"))
     {
         // each name's defining zones, the asking one left out; then the zone giving the most first
         const std::string Self = Stem(Asking.Name());
@@ -258,5 +263,68 @@ void MaterialLookup::operator()(IDiskZone& Asking, const std::set<std::string>& 
     }
     if (Parked) Asking.Resume();
     St.T.Counters["material_headers_filled"] += Out.size();
+}
+
+void MaterialLookup::Read(const IDiskZone& Asking, const Selection& Wanted, const Context::ZoneReader& Take, const Context& Run) const
+{
+    State& St = *S;
+    std::lock_guard<std::mutex> Guard(St.Lock);
+    if (Wanted.empty() || St.Install.empty() || !St.Indexed("the assets")) return;
+    const std::string Self = Stem(Asking.Name());
+    const auto& Zones = St.Index->Zones();
+    const auto Folder = [](const std::string& Zone) { return ExportNaming::Lower(fs::path(Zone).parent_path().string()); };
+    std::set<std::string> Beside;   // the asking zone's folder: its zones first, a mod's or a usermap's after them
+    for (const auto& Z : Zones)
+        if (Stem(Z) == Self) Beside.insert(Folder(Z));
+    std::map<AssetId, std::vector<size_t>> Candidates;
+    std::map<AssetId, size_t> Asks;   // the zones that did not give it: one empty in a few is in all (a weapon's clip)
+    constexpr size_t MostZones = 3;
+    for (const auto& A : Wanted)
+    {
+        std::vector<size_t> Zs, Spoken;
+        for (size_t Z : St.Index->DefinedIn(A))
+        {
+            if (Stem(St.Index->Zones()[Z]) == Self) continue;
+            Zs.push_back(Z);
+            // a zone of the run's languages or of none, when there is one
+            if (Run.Languages.Wants(St.Game.LanguageOfZone(St.Index->Zones()[Z]))) Spoken.push_back(Z);
+        }
+        if (!Spoken.empty()) Zs = std::move(Spoken);
+        if (!Zs.empty()) Candidates.emplace(A, std::move(Zs));
+    }
+    while (!Candidates.empty() && !Run.Cancelled())
+    {
+        std::map<size_t, size_t> Gives;
+        for (const auto& [A, Zs] : Candidates)
+            for (size_t Z : Zs) Gives[Z]++;
+        for (auto& [Z, N] : Gives)
+            if (Beside.count(Folder(Zones[Z]))) N += Candidates.size();
+        const size_t Best = std::max_element(Gives.begin(), Gives.end(), [](const auto& A, const auto& B) { return A.second < B.second; })->first;
+        auto Asked = std::make_shared<Selection>();
+        for (const auto& [A, Zs] : Candidates)
+            if (std::find(Zs.begin(), Zs.end(), Best) != Zs.end()) Asked->insert(A);
+        Selection Left = *Asked;
+        const std::string& ZoneName = St.Index->Zones()[Best];
+        std::string Error = MemoryBudget::CheckFits(St.Index->Footprint(Best), ZoneName);
+        std::vector<std::string> Paths;
+        if (Error.empty() && St.Game.ResolveZones(St.Install, { ZoneName }, St.Options, Paths, Error) && !Paths.empty())
+        {
+            const PartialScope Partial(Asked);   // only what is asked, where the zone can
+            auto Zone = St.Game.Open(Paths.front(), St.Options, Error);
+            if (Zone && Zone->OpensBetterAgain())
+            {
+                Zone.reset();
+                Zone = St.Game.Open(Paths.front(), St.Options, Error);
+            }
+            if (Zone) Take(*Zone, Left);
+        }
+        if (!Error.empty()) St.T.Warnings.push_back(ZoneName + " not read for " + std::to_string(Asked->size()) + " assets " + Self + " takes from it: " + Error);
+        for (const auto& A : *Asked)
+        {
+            const auto It = Candidates.find(A);
+            if (Left.count(A)) std::erase(It->second, Best);
+            if (!Left.count(A) || It->second.empty() || ++Asks[A] == MostZones) Candidates.erase(It);
+        }
+    }
 }
 }

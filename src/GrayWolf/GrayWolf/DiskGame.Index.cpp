@@ -81,16 +81,6 @@ namespace
         size_t Assets = 0;
     };
 
-    // A sound's name as a key: lower case, '/' between folders, without a sound file's extension
-    std::string SoundKey(std::string Name)
-    {
-        Name = Lower(Name);
-        std::replace(Name.begin(), Name.end(), '\\', '/');
-        for (const std::string_view E : { ".wav", ".flac", ".mp3", ".ogg" })
-            if (Name.size() > E.size() && Name.compare(Name.size() - E.size(), E.size(), E) == 0) Name.resize(Name.size() - E.size());
-        return Name;
-    }
-
     // A sound dry run's work, in bytes: its sounds' stored bytes, and DrySoundEach a sound (the
     // fixed cost of reading one object from the packages: 1.3 ms a sound against 10 ms a MB on
     // Cold War's CASC, 2026-11-11). A zone whose work is over DrySoundCap is not weighed: a count
@@ -164,10 +154,10 @@ namespace
         // (a name listed more than once, each)
         std::unordered_multimap<std::string, size_t> Listed;
         for (size_t I = 0; I < Out.size(); I++)
-            if (Out[I].first.K == Kind::Sound) Listed.emplace(SoundKey(Out[I].first.Name), I);
+            if (Out[I].first.K == Kind::Sound) Listed.emplace(SoundNameKey(Out[I].first.Name), I);
         for (auto& [A, W] : Heard)
         {
-            const auto [From, To] = Listed.equal_range(SoundKey(A.Name));
+            const auto [From, To] = Listed.equal_range(SoundNameKey(A.Name));
             for (auto It = From; It != To; ++It) Out[It->second].second = W;
             if (From == To) Out.push_back({ std::move(A), W });
         }
@@ -371,13 +361,18 @@ namespace
     // whole. While a build runs, a zone's assets of these kinds are parts ("#side" US kind US name),
     // so a resumed build's partial file keeps them; taken out at its end.
     // (each with its version, IDiskGame::SideVersion: camo:2, or 3 for MWII/MWIII; video:2, a film's size and place)
-    // In two files, each made and caught up on its own: <File>.side the camos and films, with the listed
+    // (sounds only for a game that keeps them there, IDiskGame::SoundsBesideIndex: the others' are in the index)
+    // In three files, each made and caught up on its own: <File>.side the camos and films, with the listed
     // models and the labels, a few zones to read again; <File>.side.fx the effects, in nearly every zone,
-    // which a run waits for only when it needs them (ExportOptions::EffectsIndexed)
-    constexpr Kind SideKinds[] = { Kind::Camo, Kind::Video, Kind::Fx };
+    // which a run waits for only when it needs them (ExportOptions::EffectsIndexed); <File>.side.snd the
+    // sounds, alike (ExportOptions::SoundsIndexed)
+    constexpr Kind SideKinds[] = { Kind::Camo, Kind::Video, Kind::Fx, Kind::Sound };
     // Whether a side kind concerns Game: the camos always (every side file names them), a later kind
     // only where a reader of it exists, so that the other games' side files stay fresh
-    bool SideKindOf(const IDiskGame& Game, Kind K) { return K == Kind::Camo || Game.Kinds().count(K) != 0; }
+    bool SideKindOf(const IDiskGame& Game, Kind K)
+    {
+        return K == Kind::Camo || (Game.Kinds().count(K) != 0 && (K != Kind::Sound || Game.SoundsBesideIndex()));
+    }
 }
 struct SideShelf
 {
@@ -386,17 +381,34 @@ struct SideShelf
     bool Rest;                     // also the listed models and the labels
     bool Has(Kind K) const { return std::find(Kinds.begin(), Kinds.end(), K) != Kinds.end(); }
     // whether an asset of the zones' side parts goes in it (a listed model is of no side kind)
-    bool Takes(Kind K) const { return Has(K) || (Rest && K != Kind::Fx); }
+    bool Takes(Kind K) const { return Has(K) || (Rest && K != Kind::Fx && K != Kind::Sound); }
 };
 namespace
 {
     const SideShelf MainShelf{ ".side", { Kind::Camo, Kind::Video }, true };
     const SideShelf EffectShelf{ ".side.fx", { Kind::Fx }, false };
+    const SideShelf SoundShelf{ ".side.snd", { Kind::Sound }, false };
     constexpr char SidePart[] = "#side";
     constexpr const char* SideHeader = "greyhound-index-side 1";
     bool IsSideKind(Kind K)
     {
         return std::find(std::begin(SideKinds), std::end(SideKinds), K) != std::end(SideKinds);
+    }
+    // the same for this game's index: its sounds may be in the index itself
+    bool IsSideKind(const IDiskGame* Game, Kind K)
+    {
+        return IsSideKind(K) && (K != Kind::Sound || (Game != nullptr && Game->SoundsBesideIndex()));
+    }
+    // A side asset as a part of its zone's entry: "#side" US kind US name [US A [US B US C]], its Bytes the
+    // part's number: a film's size and place, a sound's shape (another kind's, no weight)
+    std::pair<std::string, uint64_t> SidePartOf(const AssetId& A, const Weight& W = Weight())
+    {
+        std::string S = std::string(SidePart) + Us + std::to_string((int)A.K) + Us + A.Name;
+        const bool Sound = A.K == Kind::Sound;
+        if (!Sound && A.K != Kind::Video) return { std::move(S), 0 };
+        if (W.A || Sound) S += Us + std::to_string(W.A);
+        if (Sound) S += Us + std::to_string(W.B) + Us + std::to_string(W.C);
+        return { std::move(S), W.Bytes };
     }
     // "camo:1": what a side file was made for ("" for one the game has nothing for)
     std::string SideVersions(const IDiskGame& Game, const SideShelf& Shelf)
@@ -433,6 +445,7 @@ namespace
                 Weight W;
                 W.Bytes = P.second;
                 if (F.size() > 3) W.A = (uint32_t)std::strtoul(F[3].c_str(), nullptr, 10);
+                if (F.size() > 5) W.B = (uint32_t)std::strtoul(F[4].c_str(), nullptr, 10), W.C = (uint32_t)std::strtoul(F[5].c_str(), nullptr, 10);
                 Out[Z].push_back({ { (Kind)std::atoi(F[1].c_str()), F[2] }, W });
             }
             std::erase_if(Read[Z].Parts, IsSidePart);
@@ -440,8 +453,18 @@ namespace
         return Out;
     }
 
+    // an asset line's weight: none (4 fields), Bytes and A (6), B and C too (8: a sound's)
+    bool SideWeightOf(const std::vector<std::string>& F, Weight& W)
+    {
+        if (F.size() != 4 && F.size() != 6 && F.size() != 8) return false;
+        const auto Number = [&](size_t I) { return (uint32_t)std::strtoul(F[I].c_str(), nullptr, 10); };
+        if (F.size() >= 6) W.Bytes = std::strtoull(F[4].c_str(), nullptr, 10), W.A = Number(5);
+        if (F.size() == 8) W.B = Number(6), W.C = Number(7);
+        return true;
+    }
+
     // what is kept beside the index (ZoneIndex::Took reads it): a header, the index file's stamp,
-    // the side kinds' versions, then "asset\t<zone>\t<kind>\t<name>[\t<bytes>\t<a>]" (its weight, when known) and
+    // the side kinds' versions, then "asset\t<zone>\t<kind>\t<name>[\t<bytes>\t<a>[\t<b>\t<c>]]" (its weight, when known) and
     // "label\t<kind>\t<name>\t<role>\t<text>" lines, then "end\t<FNV-1a 64 of every byte before it>". Written
     // after the index file, to a file of its own then moved over the side file (a reader sees the old file
     // or the new one whole; a run killed while writing leaves the old one)
@@ -455,7 +478,8 @@ namespace
             for (const auto& [A, W] : Side[Z])
                 if (Shelf.Takes(A.K) && Plain(A.Name))
                     Text += "asset\t" + std::to_string(Z) + "\t" + KindName(A.K) + "\t" + A.Name +
-                            (W.Bytes || W.A ? "\t" + std::to_string(W.Bytes) + "\t" + std::to_string(W.A) : std::string()) + "\n";
+                            (W.Bytes || W.A || W.B || W.C ? "\t" + std::to_string(W.Bytes) + "\t" + std::to_string(W.A) : std::string()) +
+                            (W.B || W.C ? "\t" + std::to_string(W.B) + "\t" + std::to_string(W.C) : std::string()) + "\n";
         for (const auto& [A, Roles] : Labels)
             for (const auto& [Role, T] : Roles)
                 if (Plain(A.second) && Plain(Role)) Text += std::string("label\t") + KindName(A.first) + "\t" + A.second + "\t" + Role + "\t" + T + "\n";
@@ -568,12 +592,11 @@ namespace
         for (std::string Line; std::getline(In, Line);)
         {
             const auto F = Split(Line, '\t');
-            if ((F.size() == 4 || F.size() == 6) && F[0] == "asset" && ByName.count(F[2]))
+            Weight W;
+            if (F[0] == "asset" && SideWeightOf(F, W) && ByName.count(F[2]))
             {
                 const size_t Z = std::strtoull(F[1].c_str(), nullptr, 10);
                 const Kind K = ByName[F[2]];
-                Weight W;
-                if (F.size() == 6) W.Bytes = std::strtoull(F[4].c_str(), nullptr, 10), W.A = (uint32_t)std::strtoul(F[5].c_str(), nullptr, 10);
                 if (Z < Zones) Out.Assets[Z].push_back({ { K, F[3] }, W });
             }
             else if (F.size() == 5 && F[0] == "label" && ByName.count(F[1]))
@@ -610,6 +633,8 @@ namespace
         if (Game.IndexWeighsSounds() &&
             std::none_of(Weighed.begin(), Weighed.end(), [](const auto& A) { return A.first.K == Kind::Sound && A.second.A != 0; }))
             WeighSounds(*Zone, Weighed, Times);
+        // the sounds a game keeps beside its index, from their headers
+        if (Game.SoundsBesideIndex()) Zone->SoundHeaders(Weighed);
         Lap(&ZoneTimes::Sounds);
         for (auto& [A, W] : Weighed)
             if (!wolff::InstallIndex::TextName(A.Name))
@@ -623,12 +648,7 @@ namespace
             return X.first < Y.first || (!(Y.first < X.first) && X.second.Bytes > Y.second.Bytes);
         });
         for (auto& [A, W] : Weighed)
-            if (IsSideKind(A.K))
-            {
-                // (a film's weight kept: its size and place; a camo's none, as before)
-                const Weight Kept = A.K == Kind::Video ? W : Weight();
-                E.Parts.emplace_back(std::string(SidePart) + Us + std::to_string((int)A.K) + Us + A.Name + (Kept.A ? Us + std::to_string(Kept.A) : std::string()), Kept.Bytes);
-            }
+            if (IsSideKind(&Game, A.K)) E.Parts.push_back(SidePartOf(A, W));
             else if (wolff::IndexedAsset Id{ (uint32_t)A.K, std::move(A.Name) }; E.Defined.empty() || E.Defined.back() < Id)
             {
                 E.Defined.push_back(std::move(Id));
@@ -667,12 +687,20 @@ namespace
         std::string Why;
         const auto Zone = Game.Open(Path, Options, Why);
         if (!Zone) return E;
-        std::vector<AssetId> Defined;
-        Zone->Defines(Defined);
-        for (const AssetId& A : Defined)
-            if (Shelf.Has(A.K))
-                E.Parts.emplace_back(std::string(SidePart) + Us + std::to_string((int)A.K) + Us +
-                                         (wolff::InstallIndex::TextName(A.Name) ? A.Name : wolff::InstallIndex::FallbackName(KindName(A.K), A.Name)), 0);
+        std::vector<std::pair<AssetId, Weight>> Held;
+        if (Shelf.Has(Kind::Sound)) Zone->SoundHeaders(Held);
+        else
+        {
+            std::vector<AssetId> Defined;
+            Zone->Defines(Defined);
+            for (AssetId& A : Defined)
+                if (Shelf.Has(A.K)) Held.push_back({ std::move(A), Weight() });
+        }
+        for (auto& [A, W] : Held)
+        {
+            if (!wolff::InstallIndex::TextName(A.Name)) A.Name = wolff::InstallIndex::FallbackName(KindName(A.K), A.Name);
+            E.Parts.push_back(SidePartOf(A, W));
+        }
         std::sort(E.Parts.begin(), E.Parts.end());
         E.Parts.erase(std::unique(E.Parts.begin(), E.Parts.end()), E.Parts.end());
         E.Size = Zone->Footprint();
@@ -795,8 +823,14 @@ std::mutex* IndexDiskLock()
 void WeighAll(const IDiskZone& Zone, std::vector<std::pair<AssetId, Weight>>& Out, bool Sounds)
 {
     Zone.Weighs(Out);
+    if (Sounds && Zone.SoundHeaders(Out)) return;
     // (a reader that lists its sounds with their shape needs no dry run)
     if (Sounds && std::none_of(Out.begin(), Out.end(), [](const auto& A) { return A.first.K == Kind::Sound && A.second.A != 0; })) WeighSounds(Zone, Out);
+}
+
+bool ListsSounds(const IDiskGame& Game)
+{
+    return !Game.Kinds().count(Kind::Sound) || Game.IndexWeighsSounds() || Game.SoundsBesideIndex();
 }
 
 std::string KeptFile(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install, const char* Extension)
@@ -848,6 +882,7 @@ void ZoneIndex::Took()
     Labels.clear();
     SideRead = TookShelf(MainShelf);
     EffectsRead = TookShelf(EffectShelf);
+    SoundsRead = TookShelf(SoundShelf);
 }
 
 bool ZoneIndex::TookShelf(const SideShelf& Shelf)
@@ -870,7 +905,8 @@ bool ZoneIndex::TookShelf(const SideShelf& Shelf)
     for (std::string Line; std::getline(In, Line);)
     {
         const auto F = Split(Line, '\t');
-        if ((F.size() == 4 || F.size() == 6) && F[0] == "asset" && ByName.count(F[2]))
+        Weight W;
+        if (F[0] == "asset" && SideWeightOf(F, W) && ByName.count(F[2]))
         {
             const size_t Z = std::strtoull(F[1].c_str(), nullptr, 10);
             if (Z >= SideAssets.size()) continue;
@@ -879,8 +915,6 @@ bool ZoneIndex::TookShelf(const SideShelf& Shelf)
             if (!Where.empty() && Where.back() == Z) continue;
             Where.push_back(Z);
             SideAssets[Z].push_back(A);
-            Weight W;
-            if (F.size() == 6) W.Bytes = std::strtoull(F[4].c_str(), nullptr, 10), W.A = (uint32_t)std::strtoul(F[5].c_str(), nullptr, 10);
             SideWeights[Z].push_back(W);
             Entries++;
         }
@@ -945,7 +979,7 @@ const std::vector<AssetId>& ZoneIndex::Defined(size_t Zone) const
     {
         // (a kind this build does not know; a side kind an index of before kept in the file, but Call of
         // Duty's and Call of Duty 2's effects until their own file is there)
-        if (Read[I].Type >= std::size(Kinds) || (IsSideKind((Kind)Read[I].Type) && ((Kind)Read[I].Type != Kind::Fx || EffectsRead))) continue;
+        if (Read[I].Type >= std::size(Kinds) || (IsSideKind(Owner, (Kind)Read[I].Type) && ((Kind)Read[I].Type != Kind::Fx || EffectsRead))) continue;
         Out.push_back({ (Kind)Read[I].Type, std::move(Read[I].Name) });
         Kept.push_back(I < Ws.size() ? Ws[I] : Weight());
     }
@@ -966,7 +1000,7 @@ const std::vector<Weight>& ZoneIndex::Weights(size_t Zone) const
 
 std::vector<size_t> ZoneIndex::DefinedIn(const AssetId& A) const
 {
-    if (IsSideKind(A.K))
+    if (IsSideKind(Owner, A.K))
     {
         if (const auto It = SideWhere.find({ A.K, Lower(A.Name) }); It != SideWhere.end()) return It->second;
         if (Owner != nullptr)
@@ -984,7 +1018,7 @@ std::vector<size_t> ZoneIndex::DefinedIn(const AssetId& A) const
 
 std::vector<size_t> ZoneIndex::ListedIn(const AssetId& A) const
 {
-    if (IsSideKind(A.K)) return {};
+    if (IsSideKind(Owner, A.K)) return {};
     const auto It = SideWhere.find({ A.K, Lower(A.Name) });
     return It == SideWhere.end() ? std::vector<size_t>() : It->second;
 }
@@ -1136,19 +1170,20 @@ namespace
         if (Log)
             Log("install index: " + std::to_string(Assets) + " " + Versions + " assets, " + std::to_string(Labels.size()) + " labelled, " +
                 std::to_string(Skipped.load()) + " zones skipped by their asset list, " + std::format("{:.1f}", Since(Begin)) + " s");
-        const std::string Of = Shelf.Rest ? "index_side_" : "index_effects_";
+        const std::string Of = Shelf.Rest ? "index_side_" : Shelf.Has(Kind::Sound) ? "index_sounds_" : "index_effects_";
         return Of + "zones=" + std::to_string(Again) + "\n" + Of + "head_skipped=" + std::to_string(Skipped.load()) + "\n" + Of + "headless=" +
                std::to_string(Headless.load()) + "\n" + Of + "assets=" + std::to_string(Assets) + "\n" + Of + "labels=" +
                std::to_string(Labels.size()) + "\n" + Of + "seconds=" + std::format("{:.1f}", Since(Begin)) + "\n";
     }
 
-    // Both files, the effects' only for a run that needs them (ExportOptions::EffectsIndexed)
+    // The files, the effects' and the sounds' only for a run that needs them (ExportOptions::EffectsIndexed, SoundsIndexed)
     std::string SideUpgrade(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install, const std::vector<std::string>& Names,
                             const std::string& File, const wolff::TypeList& Types, const std::string& Key,
                             const std::function<void(size_t, size_t)>& Step, const std::atomic<bool>* Cancel)
     {
         std::string Out = ShelfUpgrade(Game, MainShelf, Options, Install, Names, File, Types, Key, Step, Cancel);
         if (Options.EffectsIndexed) Out += ShelfUpgrade(Game, EffectShelf, Options, Install, Names, File, Types, Key, Step, Cancel);
+        if (Options.SoundsIndexed) Out += ShelfUpgrade(Game, SoundShelf, Options, Install, Names, File, Types, Key, Step, Cancel);
         return Out;
     }
 }
@@ -1255,7 +1290,7 @@ std::unique_ptr<ZoneIndex> ZoneIndex::Build(const IDiskGame& Game, const ExportO
     const double Keyed = Since(Start) - Listed;
     // (asked for: with its effects, in an index kept before them too)
     ExportOptions Whole = Options;
-    Whole.EffectsIndexed = true;
+    Whole.EffectsIndexed = Whole.SoundsIndexed = true;
     auto Out = For(Game, Whole, Install, ReaderKey, Step, Cancel, Error, false);
     if (Out && Out->Built)
         Out->BuildTimes = "index_seconds_list=" + std::to_string(Listed) + "\nindex_seconds_key=" + std::to_string(Keyed) + "\n" + Out->BuildTimes;
@@ -1670,6 +1705,7 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
     if (Ix.SaveMapped(File, Key)) Ix.LoadMapped(File, Key);
     SaveSide(Game, MainShelf, File, Side, Labels);
     SaveSide(Game, EffectShelf, File, Side, {});
+    SaveSide(Game, SoundShelf, File, Side, {});
     std::error_code Ec;
     fs::remove(File + ".partial", Ec);
     Building.Release();   // (the cipher's fit below writes nothing of the index)

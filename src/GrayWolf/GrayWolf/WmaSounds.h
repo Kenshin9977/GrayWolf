@@ -1,10 +1,8 @@
 #pragma once
 
-// WMA sounds (World at War's RIFF XWMA files, Black Ops' WMA loaded sounds) decoded to 16-bit PCM
-// WAV by an external ffmpeg, like the script decompilers (OatBridge.h): nothing in GrayWolf decodes
-// WMA (Windows' own WMA decoder gave wrong samples for these). Without an ffmpeg, a WMA sound is
-// kept as the game holds it (ExportWriters::WriteSound).
-
+// WMA sounds (World at War's RIFF XWMA files, Black Ops' WMA loaded sounds) decoded to 16-bit PCM WAV
+// by librempeg, the films' library (VideoMedia.h, DecodeSound). Windows' own WMA decoder gave wrong
+// samples for these. Without the DLLs, a WMA sound is kept as the game holds it (WriteSound).
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -12,21 +10,16 @@
 
 namespace WmaSounds
 {
-    // The ffmpeg used from now on: Hint if that file exists (--ffmpeg-exe, the ffmpeg_exe setting),
-    // else one installed the usual ways (FfmpegFindExe: beside the exe, PATH, WinGet, Chocolatey,
-    // Scoop). Before any call, the setting of graywolf.json is read.
-    void UseFfmpeg(const std::string& Hint);
-    // An ffmpeg found
+    // librempeg's DLLs load
     bool Available();
-    // The run's counter of WMA sounds met without an ffmpeg (kept as the game holds them, or left
-    // out), and what the report and the log say of them
+    // The run's counter of WMA sounds met without them (kept as the game holds them, or left out),
+    // and what the report and the log say of them
     constexpr const char* NoFfmpegCounter = "sounds_wma_no_ffmpeg";
     std::string NoFfmpegMessage(size_t Sounds);
-
     // A RIFF XWMA, or a RIFF WAVE whose fmt is WMA (0x160 to 0x163)
     bool IsWma(const uint8_t* Data, size_t Size);
 
-    // The sound decoded by ffmpeg to a 16-bit PCM WAV. xWMA leaves out WMA's extra data, which
+    // The sound decoded to a 16-bit PCM WAV. xWMA leaves out WMA's extra data, which
     // ffmpeg fills from the fmt's average bytes a second (the bit rate) and needs right: a stream
     // it does not decode with its own is tried with the other xWMA rates, then (an xWMA) as a WAVE
     // with WMA's encode options 0x17 instead of ffmpeg's 0x1f (Retried set when one does).

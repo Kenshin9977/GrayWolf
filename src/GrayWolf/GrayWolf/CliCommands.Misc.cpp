@@ -656,6 +656,10 @@ static int SelfTest(std::string& Failures)
         Failed += (int)std::count(Discover.begin(), Discover.end(), '\n');
     }
 
+    // every game that exports sounds lists them in its install index (a reader indexed in parallel says how)
+    for (const DiskGame::IDiskGame* Game : DiskGame::Games())
+        Check(DiskGame::ListsSounds(*Game), "DiskGame::ListsSounds: the game exports sounds and its install index lists none", Game->Id());
+
     // the weapons' in-game names: the matching, the search, the table shipped
     if (const std::string Names = WeaponNames::SelfTest(); !Names.empty())
     {

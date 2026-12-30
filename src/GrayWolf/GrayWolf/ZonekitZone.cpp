@@ -1523,39 +1523,52 @@ namespace
     }
 }
 
-void ZonekitZone::AddModelsElsewhere(Maps::MapScene& Scene, std::set<std::string> Names)
+void ZonekitZone::AddModelsElsewhere(Maps::MapScene& Scene, std::set<std::string>& Names, const DiskGame::Context& C)
 {
-    const std::vector<std::string> Paths = Names.empty() ? std::vector<std::string>() : MapModelZones();
-    if (Paths.empty() || !Park()) return;
+    using DiskGame::Kind;
+    if (Names.empty() || (MapModelZones().empty() && !C.ReadElsewhere) || !Park()) return;
     size_t Added = 0;
     const VertexColorsRead ByGame(MapModelColors());   // (before ColoredBy, which then keeps them all)
     const MeshDecode::MapColors Keep;
     const auto Colors = ColoredBy(Materials::AdapterFor(LiveGame().Engine()));
-    for (const auto& Path : Paths)
-    {
-        if (Names.empty()) break;
-        const auto Other = OtherZone(Path);
-        auto* Z = dynamic_cast<ZonekitZone*>(Other.get());
-        if (Z == nullptr) continue;
+    const auto ReadFrom = [&](DiskGame::IDiskZone& Other) {
+        auto* Z = dynamic_cast<ZonekitZone*>(&Other);
+        if (Z == nullptr) return;
         std::map<std::string, std::string> ByKey;
         for (const auto& N : Names) ByKey.emplace(ExportNaming::Lower(N), N);
         for (const auto& I : Z->Walk().Instances)
         {
             if (!Z->OwnerIs(I, Z->ModelType())) continue;
-            const std::string Name = Z->AssetName(DiskGame::Kind::Model, I.Pos);
+            const std::string Name = Z->AssetName(Kind::Model, I.Pos);
             const auto It = ByKey.find(ExportNaming::Lower(Name));
-            if (It == ByKey.end() || !Names.count(It->second) || Z->IsReference(DiskGame::Kind::Model, Name, I.Pos)) continue;
+            if (It == ByKey.end() || !Names.count(It->second) || Z->IsReference(Kind::Model, Name, I.Pos)) continue;
             CoDModel_t Model;
             Model.AssetName = ExportNaming::SafeFileName(It->second);
             Model.AssetPointer = Z->Live().Addr((uint64_t)I.Pos);
             ExportWriters::LiveModel Read;
             std::string Crash;
             if (ExportWriters::ReadModel(Model, Read, Crash) != 0) continue;
+            if (const auto Bones = Scene.HiddenBones.find(It->second); Bones != Scene.HiddenBones.end())
+                if (const size_t Broken = Maps::HideBones(Read, Bones->second)) Counter("map_destructible_faces_hidden") += Broken;
             if (!Maps::AddModel(Scene, It->second, Read, [Z](const XMaterial_t& M) { return Z->MaterialDrawn(M); }, nullptr, Colors)) continue;
             if (ByGame.On) WhitenUntinted(Scene, It->second, [this](const Maps::Material& M) { return VertexRgbTints(M); });
             Names.erase(It->second);
             Added++;
         }
+    };
+    for (const auto& Path : MapModelZones())
+    {
+        if (Names.empty()) break;
+        if (const auto Other = OtherZone(Path)) ReadFrom(*Other);
+    }
+    if (!Names.empty() && C.ReadElsewhere)
+    {
+        DiskGame::Selection Wanted;
+        for (const auto& N : Names) Wanted.insert({ Kind::Model, N });
+        C.ReadElsewhere(*this, Wanted, [&](DiskGame::IDiskZone& Other, DiskGame::Selection& Left) {
+            ReadFrom(Other);
+            std::erase_if(Left, [&](const DiskGame::AssetId& A) { return Names.count(A.Name) == 0; });
+        });
     }
     Resume();
     if (Added) Counter("map_models_from_elsewhere") += Added;
@@ -1589,7 +1602,7 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
 
     // each placed model once; one this zone only names is exported from the zone defining it
     size_t N = 0;
-    std::set<std::string> Elsewhere;
+    std::set<std::string> Elsewhere;   // and those held here without a mesh
     std::optional<VertexColorsRead> ByGame(std::in_place, MapModelColors());   // (before ColoredBy, which then keeps them all)
     const MeshDecode::MapColors Keep;
     const auto Colors = ColoredBy(Adapter);
@@ -1610,19 +1623,30 @@ void ZonekitZone::ExportMap(const DiskGame::Context& C, DiskGame::Totals& T)
         ExportWriters::LiveModel Read;
         std::string Crash;
         const int Code = ExportWriters::ReadModel(Model, Read, Crash);
-        size_t Hidden = 0;
+        size_t Hidden = 0, Broken = 0;
         if (const auto Bones = Scene.HiddenBones.find(Name); Code == 0 && Bones != Scene.HiddenBones.end())
-            if (const size_t Broken = Maps::HideBones(Read, Bones->second)) Counter("map_destructible_faces_hidden") += Broken;
+            if (Broken = Maps::HideBones(Read, Bones->second); Broken) Counter("map_destructible_faces_hidden") += Broken;
         const bool Added = Code == 0 && Maps::AddModel(Scene, Name, Read, [this](const XMaterial_t& M) { return MaterialDrawn(M); }, &Hidden, Colors);
         if (Hidden) Counter("map_model_faces_not_drawn") += Hidden;
         if (Added && ByGame->On) WhitenUntinted(Scene, Name, [this](const Maps::Material& M) { return VertexRgbTints(M); });
         if (Added) continue;
         Counter("map_models_unread")++;
+        if (Code >= 0 && Hidden + Broken == 0) Elsewhere.insert(Name);   // (its faces left out on purpose: none to look for)
         if (Code < 0) T.Fail(ZoneName, Kind::Map, Name, "model " + Crash);
     }
     ByGame.reset();
     Stage("models");
-    AddModelsElsewhere(Scene, std::move(Elsewhere));
+    AddModelsElsewhere(Scene, Elsewhere, C);
+    if (!Elsewhere.empty())
+    {
+        Counter("map_models_missing") += Elsewhere.size();
+        std::string Some;
+        size_t Said = 0;
+        for (const auto& Name : Elsewhere)
+            if (Said++ < 5) Some += (Some.empty() ? "" : ", ") + Name;
+        T.Warnings.push_back(ZoneName + ": map " + Scene.Name + ": " + std::to_string(Elsewhere.size()) +
+                             " models it places have no mesh in the zones read, their objects are empty: " + Some + (Elsewhere.size() > 5 ? "..." : ""));
+    }
     Stage("models_elsewhere");
     if (const size_t Unplaced = MaterialsAgain ? 0 : Maps::BendSplines(Scene, Counters))
         T.Warnings.push_back(ZoneName + ": map " + Scene.Name + ": " + std::to_string(Unplaced) +

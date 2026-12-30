@@ -356,6 +356,9 @@ struct XModel_t
     // A pointer to the bone collision data, hitbox offsets
     uint64_t BoneInfoPtr;
 
+    // A pointer to each bone's hit location (a byte), 0 when the game's reader does not give it
+    uint64_t PartClassificationPtr;
+
     uint64_t BlendShapeNamesPtr;
 
     std::vector<XModelLod_t> ModelLods;

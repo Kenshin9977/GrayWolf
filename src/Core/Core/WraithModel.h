@@ -74,6 +74,9 @@ class WraithSubmesh
 public:
     WraithSubmesh();
 
+    // The mesh's own name, for the formats that hold one; empty: the name each format gives it
+    std::string Name;
+
     std::vector<WraithVertex> Verticies;
     std::vector<WraithFace> Faces;
     // The material index used for each UV layer, in order, -1 means we have no material for this

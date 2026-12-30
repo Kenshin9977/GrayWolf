@@ -1142,7 +1142,7 @@ namespace
         const char* DefaultImageFormat() const override { return "DDS"; }
         const std::vector<DiskGame::Setting>& Settings() const override
         {
-            static const std::vector<DiskGame::Setting> All = { UiRes, DiskGame::CharacterHeads, DiskGame::MapLighting, DiskGame::MapLightingState };
+            static const std::vector<DiskGame::Setting> All = { UiRes, DiskGame::CharacterHeads, DiskGame::ModelHitboxes, DiskGame::MapLighting, DiskGame::MapLightingState };
             return All;
         }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override

@@ -109,7 +109,7 @@ namespace
         std::string LoadedSoundFile(const std::string& Name) const override
         {
             const std::string File = ExportWriters::SoundFileName(fs::path(Name).filename().string(), ExportWriters::SoundFormatSetting());
-            return (fs::path(Name).parent_path() / ExportNaming::SafeFileName(File)).generic_string();
+            return (ExportNaming::SafeSubPath(fs::path(Name).parent_path()) / ExportNaming::SafeFileName(File)).generic_string();
         }
         // The level (the t4 tables): GfxWorld (0x320) indices 0x10/0x14, surface count 0x18, sky
         // image 0x28, sky model name 0x30, vertices 0x34/0x38 (44 bytes), brush models

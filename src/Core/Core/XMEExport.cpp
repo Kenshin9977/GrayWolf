@@ -144,7 +144,7 @@ void CodXME::ExportXME(const WraithModel& Model, const std::string& FileName)
     SubmeshIndex = 0;
     for (auto& Submesh : Model.Submeshes)
     {
-        std::format_to(std::back_inserter(Out), "OBJECT {} \"WraithMesh_{}\"\n", SubmeshIndex, SubmeshIndex);
+        std::format_to(std::back_inserter(Out), "OBJECT {} \"{}\"\n", SubmeshIndex, Submesh.Name.empty() ? std::format("WraithMesh_{}", SubmeshIndex) : Submesh.Name);
         SubmeshIndex++;
     }
     Out += '\n';

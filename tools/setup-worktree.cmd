@@ -1,6 +1,6 @@
 @echo off
 rem Prepares a git worktree of this repo to build and run like the main checkout:
-rem junctions to the main checkout's submodules and name indexes, the Oodle DLLs and the
+rem junctions to the main checkout's submodules, hard links to its name indexes, the Oodle DLLs and the
 rem profiles' local files (string cipher tables).
 rem Usage: tools\setup-worktree.cmd <worktree path>
 rem The main checkout is the one holding the worktree's common .git, whichever copy of this
@@ -21,7 +21,7 @@ for %%S in (OpenAssetTools DirectXShaderCompiler) do call :link "%WT%\src\Extern
 set "MAINDEV=%MAIN%\src\GrayWolf\x64\Dev"
 if not exist "%MAINDEV%\package_index\*" set "MAINDEV=%MAIN%\src\WraithXCOD\x64\Dev"
 if not exist "%WT%\src\GrayWolf\x64\Dev" mkdir "%WT%\src\GrayWolf\x64\Dev"
-call :link "%WT%\src\GrayWolf\x64\Dev\package_index" "%MAINDEV%\package_index"
+call :files "%WT%\src\GrayWolf\x64\Dev\package_index" "%MAINDEV%\package_index"
 for %%D in (oo2core_6_win64.dll oo2core_8_win64.dll) do if exist "%MAINDEV%\%%D" if not exist "%WT%\src\GrayWolf\x64\Dev\%%D" copy /y "%MAINDEV%\%%D" "%WT%\src\GrayWolf\x64\Dev\" >nul
 rem the prebuilt FFmpeg (tools\fetch-ffmpeg.ps1), a plain copy: without it the link fails (LNK1104 avformat.lib)
 if exist "%MAIN%\x64\ffmpeg\pinned.txt" if not exist "%WT%\x64\ffmpeg\*" xcopy /e /i /q /y "%MAIN%\x64\ffmpeg" "%WT%\x64\ffmpeg" >nul
@@ -39,4 +39,14 @@ if exist "%~1\*" (
     rmdir "%~1"
 )
 mklink /J "%~1" "%~2" >nul && echo linked %~1
+exit /b 0
+
+rem :files <path> <target>  - a real folder of hard links (same volume, no space used), not a junction: GrayWolf opens
+rem these at every start, and Windows 11 can freeze the whole disk while it logs a junction being followed (2026-12-29:
+rem NtfsGetReparsePointValue, EtwTimLogRedirectionTrustPolicy, with Defender on the same exe)
+:files
+fsutil reparsepoint query "%~1" >nul 2>&1 && rmdir "%~1"
+if not exist "%~1" mkdir "%~1"
+for %%F in ("%~2\*") do if not exist "%~1\%%~nxF" mklink /H "%~1\%%~nxF" "%%~fF" >nul
+echo files linked: %~1
 exit /b 0

@@ -221,6 +221,7 @@ void Cast::ExportCastModel(const WraithModel& Model, const std::string& FileName
 
 		CastMeshBuilder Builder(*CastModel, MeshHash, Mesh.VertexCount(), UVLayerCount, MaxInfluence, Model.BoneCount());
 		auto CastMesh = Builder.Node();
+		if (!Mesh.Name.empty()) CastMesh->SetProperty("n", Mesh.Name);
 		auto FaceIndexType = Builder.IndexType();
 		std::vector<Vector2> UVs(UVLayerCount);
 		for (auto& Vertex : Mesh.Verticies)

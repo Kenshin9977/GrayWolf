@@ -428,6 +428,22 @@ namespace MWIIIFamily
         ExportImageList(C, T, L);
     }
 
+    // the sounds ExportSounds writes, from their sndassets alone (one with no key has no data)
+    bool FamilyZone::SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out) const
+    {
+        std::unordered_set<std::string> Done;
+        for (const auto& I : Walk().Instances)
+        {
+            if (!OwnerIs(I, "sndasset")) continue;
+            const auto Snd = At<SndAsset>(Image(), I.Pos);
+            if (Snd.StreamKey == 0 && Snd.StreamKeyEx == 0) continue;
+            const std::string Full = AssetName(Kind::Sound, I.Pos);
+            if (!Done.insert(Full).second) continue;
+            IwctxReaders::TellSound(Full, Snd.StreamKey != 0 ? Snd.Size : Snd.LoadedSize, Snd.FrameRate, Snd.ChannelCount, Snd.FrameCount, Out);
+        }
+        return true;
+    }
+
     // Each sound asset (sndasset) through the live reader, its Opus data from the packages: read here in
     // the zone's order, decoded and written by the sink's pool
     void FamilyZone::ExportSounds(const Context& C, Totals& T)

@@ -229,7 +229,8 @@ namespace
                 const int64_t Pos = Found[N];
                 const std::string Full = AssetName(Kind::Sound, Pos);
                 if (!C.Advance(N, Found.size(), Full)) break;
-                if (Full.empty() || !C.Wants(Kind::Sound, Full)) continue;
+                // (picked by the zone's name, or by the file's, written without its folder: the list has both)
+                if (Full.empty() || (!C.Wants(Kind::Sound, Full) && !(C.Only && C.Wants(Kind::Sound, ExportNaming::SafeFileName(fs::path(Full).stem().string()))))) continue;
                 const uint32_t Size = At<uint32_t>(Image(), Pos + SoundSize);
                 const uint64_t Data = PointerAt(Pos + SoundData);
                 if (Size == 0 || !Live().Contains(Data)) continue;   // a file of the archives

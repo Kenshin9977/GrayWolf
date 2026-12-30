@@ -312,7 +312,9 @@ namespace Iw64
                 Kt.References++;
                 continue;
             }
-            if (C.Wants(DiskGame::Kind::Sound, N) && Seen.insert(ExportNaming::Lower(N)).second) Found.push_back(I.Pos);
+            // (picked by the zone's name, or by the file's, its folders made one name: the list has both)
+            if ((C.Wants(DiskGame::Kind::Sound, N) ||
+                 (C.Only && C.Wants(DiskGame::Kind::Sound, ExportNaming::SafeFileName(fs::path(N).replace_extension().string())))) && Seen.insert(ExportNaming::Lower(N)).second) Found.push_back(I.Pos);
         }
         // read here in the zone's order, decoded and written by the sink's pool
         ExportWriters::SoundSink Sink;

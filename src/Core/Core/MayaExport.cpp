@@ -17,14 +17,20 @@ static const char* GenericSettings = "createNode transform -s -n \"persp\";\n\ts
 
 bool SortByWeightValue(uint32_t i, uint32_t j) { return (i < j); }
 
+// A mesh's node: its own name, else its number; the model's hash keeps it apart from another model's
+static std::string NodeName(const WraithSubmesh& Submesh, const std::string& HashName, size_t Index)
+{
+    return Submesh.Name.empty() ? std::format("WraithMesh_{}_{:02}", HashName, Index) : std::format("{}_{}", Submesh.Name, HashName);
+}
+
 // The vertices one skinPercent weighs, sorted, runs of consecutive indices as [first:last]
-static void WriteVertexRuns(std::ostream& Writer, const std::string& HashName, uint32_t SubmeshIndex, std::vector<uint32_t>& Vertices)
+static void WriteVertexRuns(std::ostream& Writer, const std::string& Node, std::vector<uint32_t>& Vertices)
 {
     std::sort(Vertices.begin(), Vertices.end(), SortByWeightValue);
     auto WeightLen = Vertices.size();
     for (size_t i = 0; i < WeightLen; i++)
     {
-        Writer << std::format(" WraithMesh_{}_{:02}.vtx[{}", HashName.c_str(), SubmeshIndex, Vertices[i]);
+        Writer << std::format(" {}.vtx[{}", Node, Vertices[i]);
         size_t j = i;
         for (; j < WeightLen; j++)
         {
@@ -62,9 +68,10 @@ void Maya::ExportMaya(const WraithModel& Model, const std::string& FileName)
         uint32_t SubmeshIndex = 0;
         for (auto& Submesh : Model.Submeshes)
         {
-            Writer << std::format("createNode transform -n \"WraithMesh_{}_{:02}\" -p \"{}\";\n", HashName.c_str(), SubmeshIndex, Model.AssetName.c_str());
+            const std::string Node = NodeName(Submesh, HashName, SubmeshIndex);
+            Writer << std::format("createNode transform -n \"{}\" -p \"{}\";\n", Node, Model.AssetName.c_str());
             Writer << std::format("setAttr \".rp\" -type \"double3\" 0.000000 0.000000 0.000000 ;\nsetAttr \".sp\" -type \"double3\" 0.000000 0.000000 0.000000 ;\n");
-            Writer << std::format("createNode mesh -n \"MeshShape_{}\" -p \"WraithMesh_{}_{:02}\";\n", SubmeshIndex, HashName.c_str(), SubmeshIndex);
+            Writer << std::format("createNode mesh -n \"MeshShape_{}\" -p \"{}\";\n", SubmeshIndex, Node);
             Writer << "setAttr -k off \".v\";\nsetAttr \".vir\" yes;\nsetAttr \".vif\" yes;\n";
             Writer << std::format("setAttr \".iog[0].og[0].gcl\" -type \"componentList\" 1 \"f[0:{}]\";\n", Submesh.VertexCount());
             Writer << std::format("setAttr \".uvst[0].uvsn\" -type \"string\" \"map1\";\nsetAttr -s {} \".uvst[0].uvsp\";\n", Submesh.VertexCount());
@@ -292,11 +299,12 @@ void Maya::ExportMaya(const WraithModel& Model, const std::string& FileName)
         uint32_t SubmeshIndex = 0;
         for (auto& Submesh : Model.Submeshes)
         {
+            const std::string Node = NodeName(Submesh, HashName, SubmeshIndex);
             Writer << std::format(
-                "global proc WraithMesh_{}_{:02}_BindFunc()\n{{\n"
-                "   select -r WraithMesh_{}_{:02};",
-                HashName.c_str(), SubmeshIndex,
-                HashName.c_str(), SubmeshIndex
+                "global proc {}_BindFunc()\n{{\n"
+                "   select -r {};",
+                Node,
+                Node
                 ) << '\n';
             std::unordered_map<std::string, std::vector<uint32_t>> SimpleBoneWeights;
             std::unordered_map<std::string, std::unordered_map<float, std::vector<uint32_t>>> ComplexBoneWeights;
@@ -327,20 +335,20 @@ void Maya::ExportMaya(const WraithModel& Model, const std::string& FileName)
             }
             Writer << std::format(
                 "   newSkinCluster \"-toSelectedBones -mi 15 -omi true -dr 5.0 -rui false\";"
-                "   string $clu = findRelatedSkinCluster(\"WraithMesh_{}_{:02}\");\n",
-                HashName.c_str(), SubmeshIndex
+                "   string $clu = findRelatedSkinCluster(\"{}\");\n",
+                Node
                 ) << '\n';
             for (auto& SimpleWeights : SimpleBoneWeights)
             {
                 Writer << std::format("   skinPercent -tv {} 1.0 $clu", SimpleWeights.first.c_str());
-                WriteVertexRuns(Writer, HashName, SubmeshIndex, SimpleWeights.second);
+                WriteVertexRuns(Writer, Node, SimpleWeights.second);
             }
             for (auto& ComplexWeights : ComplexBoneWeights)
             {
                 for (auto& WeightSet : ComplexWeights.second)
                 {
                     Writer << std::format("   skinPercent -tv {} {:f} $clu", ComplexWeights.first.c_str(), WeightSet.first);
-                    WriteVertexRuns(Writer, HashName, SubmeshIndex, WeightSet.second);
+                    WriteVertexRuns(Writer, Node, WeightSet.second);
                 }
             }
             Writer << "}\n\n";
@@ -349,7 +357,7 @@ void Maya::ExportMaya(const WraithModel& Model, const std::string& FileName)
         Writer << "global proc RunAdvancedScript()\n{\n";
         for (size_t SubmeshIndex = 0; SubmeshIndex < Model.SubmeshCount(); SubmeshIndex++)
         {
-            Writer << std::format("   catch(WraithMesh_{}_{:02}_BindFunc());\n", HashName.c_str(), SubmeshIndex);
+            Writer << std::format("   catch({}_BindFunc());\n", NodeName(Model.Submeshes[SubmeshIndex], HashName, SubmeshIndex));
         }
         Writer << "}\n\nglobal proc NamespacePurge()\n{\n   string $allNodes[] = `ls`;\n   for($node in $allNodes) {\n      string $buffer[];\n      tokenize $node \":\" $buffer;\n      string $newName = $buffer[size($buffer)-1];\n       catchQuiet(`rename $node $newName`);\n   }\n}\n\nprint(\"Currently binding the current model, please wait...\\n\");\nNamespacePurge();\nRunAdvancedScript();\nprint(\"The model has been binded.\\n\");\n\n";
     }

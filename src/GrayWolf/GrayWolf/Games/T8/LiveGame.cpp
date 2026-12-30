@@ -3,6 +3,8 @@
 // Black Ops 4's live readers, as the common code reaches them (ICoDGame.h).
 
 #include "ICoDGame.h"
+#include "CoDXModelTranslator.h"
+#include "Games/Treyarch/HitLocations.h"
 #include "GameBlackOps4.h"
 #include "SABSupport.h"
 #include "XPAKSupport.h"
@@ -30,6 +32,10 @@ namespace
         std::unique_ptr<XSound> ReadXSound(const CoDSound_t* Sound) const override
         {
             return SABSupport::LoadSound(Sound);
+        }
+        std::unique_ptr<WraithModel> TranslateHitboxModel(const std::unique_ptr<XModel_t>& GenericModel) const override
+        {
+            return CoDXModelTranslator::TranslateXModelHitbox(GenericModel, Treyarch::HitLocations);
         }
         void LoadStreamedXModel(const std::unique_ptr<XModel_t>& Model, const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel) const override
         {

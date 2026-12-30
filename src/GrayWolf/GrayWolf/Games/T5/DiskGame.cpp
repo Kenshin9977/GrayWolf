@@ -1024,7 +1024,7 @@ namespace
         }
 
         // A WMA loaded sound (format 7) as the RIFF XWMA World at War keeps the same packets in (fmt
-        // 0x161), for ffmpeg to decode (WmaSounds.h; none: false, the sound left out as before). The
+        // 0x161), for WmaSounds to decode (no librempeg: false, the sound left out). The
         // packets are fixed-size (mp_nuked: 2230 bytes at 44.1 kHz mono, 4096 at 48 kHz stereo), one
         // a seek table entry (snd_asset seek_table_count 0x2c, seek_table 0x30), each entry the bytes
         // decoded at the end of its packet: xWMA's dpds (its last frames x 2 x channels). The bit rate

@@ -873,6 +873,7 @@ namespace
         Out["assets"] = ToInt(R.Get("assets", "0"));
         Out["missing"] = R.All("missing");
         if (R.Get("effects_kept", "1") == "0") Out["note"] = "this index lists no effect yet: kinds [\"fx\"] lists them (a read of the zones, once)";
+        if (R.Get("sounds_kept", "1") == "0") Out["sounds_note"] = "this index lists no sound yet: kinds [\"sound\"] lists them (a read of the zones, once)";
         return Mcp::ToolResult::Object(Out);
     }
 

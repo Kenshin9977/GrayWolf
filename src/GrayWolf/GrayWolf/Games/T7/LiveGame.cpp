@@ -3,6 +3,7 @@
 // Black Ops III's live readers, as the common code reaches them (ICoDGame.h).
 
 #include "ICoDGame.h"
+#include "Games/Treyarch/HitLocations.h"
 #include "CoDXModelTranslator.h"
 #include "GameBlackOps3.h"
 #include "SABSupport.h"
@@ -34,7 +35,7 @@ namespace
         }
         std::unique_ptr<WraithModel> TranslateHitboxModel(const std::unique_ptr<XModel_t>& GenericModel) const override
         {
-            return CoDXModelTranslator::TranslateXModelHitbox(GenericModel);
+            return CoDXModelTranslator::TranslateXModelHitbox(GenericModel, Treyarch::HitLocations);
         }
         void LoadStreamedXModel(const std::unique_ptr<XModel_t>& Model, const XModelLod_t& ModelLOD, const std::unique_ptr<WraithModel>& ResultModel) const override
         {

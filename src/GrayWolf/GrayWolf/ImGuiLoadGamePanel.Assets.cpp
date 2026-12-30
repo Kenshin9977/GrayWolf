@@ -374,11 +374,12 @@ void LoadGamePanel::DrawAssetTab()
         if (ImGui::SmallButton("Stop##catchup")) CatchUpCancel.store(true);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("What was read is kept: it goes on from there next time");
     }
-    else if (Ix && !Ix->EffectsKept() && !Busy.load())
+    else if (Ix && (!Ix->EffectsKept() || !Ix->SoundsKept()) && !Busy.load())
     {
-        ImGui::TextDisabled("The effects are not listed yet.");
+        const std::string Missing = Ix->EffectsKept() ? "sounds" : Ix->SoundsKept() ? "effects" : "sounds and effects";
+        ImGui::TextDisabled("The %s are not listed yet.", Missing.c_str());
         ImGui::SameLine();
-        if (ImGui::SmallButton("List the effects"))
+        if (ImGui::SmallButton(("List the " + Missing).c_str()))
         {
             const std::string Install = GameBuf;
             {
@@ -874,6 +875,7 @@ void LoadGamePanel::DoPreview()
     Options.Settings[DiskGame::ModToolsOutput.Key] = "off";   // a preview never writes into a mod tools tree
     Options.Settings[DiskGame::GdtMaterials.Key] = "off";     // nor writes a GDT
     Options.Settings[DiskGame::CharacterHeads.Key] = "off";   // nor joins a body with its heads (the export does)
+    Options.Settings[DiskGame::ModelHitboxes.Key] = "off";    // nor writes its hitboxes
     Options.Settings[DiskGame::SplitMaps.Key] = "off";        // nor splits maps: the viewer reads the sidecar's
     Options.Settings[DiskGame::VideoMp4.Key] = "off";         // nor encodes a film: the viewer plays its Bink file
     const DiskGame::AssetId A = PreviewWanted;

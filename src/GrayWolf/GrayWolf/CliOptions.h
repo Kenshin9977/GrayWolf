@@ -112,6 +112,7 @@ struct CliOptions
     std::string ExportTarget;    // --target: blender|radiant|bo3-modtools|bo3-usermap, the settings a destination needs (DiskGame::Targets)
     std::string Decompile;   // --decompile[=on|off]: compiled scripts also decompiled (off)
     std::string WithHeads;   // --with-heads[=first|all|off]: also each character's body with its head joined (off)
+    std::string ModelHitboxes;   // --model-hitboxes[=on|off]: also each model's hitboxes (_HITBOX files)
     std::string MapTextures; // --map-textures: full|2k|1k|none, map textures above it copied smaller (full); none: geometry only
     std::string MapTexturesEncoder; // --map-textures-encoder: best|fast, how those copies are compressed (best)
     std::string Language;    // --language: auto|english|french|...: CoD1/CoD2, whose localized archives win (auto: --languages')
@@ -165,7 +166,7 @@ struct CliOptions
     std::string GscToolExe;  // --gsc-tool-exe <exe>: path to gsc-tool.exe (else auto-located)
     std::string CodLuaJitExe;  // --cod-luajit-decompiler-exe <exe> (LuaExport.h; else auto-located)
     std::string CodLuaExe;     // --cod-lua-decompiler-exe <exe>: CoDLuaDecompiler.CLI.exe (else auto-located)
-    std::string FfmpegExe;     // --ffmpeg-exe <exe>: the WMA sounds' decoder (WmaSounds.h; else auto-located)
+    std::string FfmpegExe;     // --ffmpeg-exe <exe>: accepted and ignored (old scripts)
     std::string GameExe;     // --game-exe <exe>: the game's dumped exe (script string decryption)
     std::string ActsHandler; // --acts-handler <h>: force a game handler (bo4/cw/mwiii/bo6/...)
     std::string OatFx;       // --oat-fx <ff>: per-element FX/material/blend detail, T5+T6, no game needed

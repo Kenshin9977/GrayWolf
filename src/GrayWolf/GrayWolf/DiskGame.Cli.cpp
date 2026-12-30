@@ -68,6 +68,7 @@ namespace
         { "language", "--language", &CliOptions::Language },
         { "decompile", "--decompile", &CliOptions::Decompile },
         { "char_heads", "--with-heads", &CliOptions::WithHeads },
+        { "model_hitboxes", "--model-hitboxes", &CliOptions::ModelHitboxes },
     };
 
     bool ReadOptions(const IDiskGame& Game, const CliOptions& Cli, ExportOptions& O, std::string& Error)
@@ -80,7 +81,6 @@ namespace
         O.GscToolExe = Cli.GscToolExe;
         if (!Cli.CodLuaJitExe.empty()) O.Settings["cod_luajit_decompiler_exe"] = Cli.CodLuaJitExe;
         if (!Cli.CodLuaExe.empty()) O.Settings["cod_lua_decompiler_exe"] = Cli.CodLuaExe;
-        if (!Cli.FfmpegExe.empty()) O.Settings["ffmpeg_exe"] = Cli.FfmpegExe;
         O.GameExe = Cli.GameExe;
         if (!Cli.ModToolsRoot.empty()) O.Settings["mod_tools_root"] = Cli.ModToolsRoot;
         // the command line writes into a Black Ops III tree only when told (--mod-tools on), not by
@@ -558,6 +558,7 @@ namespace
         // the kept index whatever its tables (as disk-estimate), else built; the effects of one kept before
         // them listed only when asked for (--type fx: most zones are read again, once)
         O.EffectsIndexed = Kinds.count(Kind::Fx) != 0;
+        O.SoundsIndexed = Kinds.count(Kind::Sound) != 0;   // (its sounds alike)
         auto Ix = ZoneIndex::Kept(*Game, O, Install, true);
         if (!Ix) Ix = ZoneIndex::Build(*Game, O, Install, nullptr, nullptr, Error);
         if (!Ix) return Fail(Error);
@@ -643,7 +644,8 @@ namespace
         CliReport(Options, std::string("result=ok\ngame=") + Game->Id() + "\nassets=" + std::to_string(Found.size() + OnCdn) + "\nrows=" +
                                std::to_string(Rows) + (OnCdn ? "\nassets_on_cdn=" + std::to_string(OnCdn) : std::string()) + (FilmsOnCdn ? "\nfilms_on_cdn=" + std::to_string(FilmsOnCdn) : std::string()) + "\nindex=" + Ix->File +
                                "\nbuilt=" + (Ix->Built ? "1" : "0") + "\nside_kept=" + (Ix->SideKept() ? "1" : "0") +
-                               (Ix->EffectsKept() ? "\n" : "\neffects_kept=0\nnote=this index lists no effect yet: --type fx lists them, once\n") + Ix->BuildTimes +
+                               (Ix->EffectsKept() ? "\n" : "\neffects_kept=0\nnote=this index lists no effect yet: --type fx lists them, once\n") +
+                               (Ix->SoundsKept() ? "" : "sounds_kept=0\nnote=this index lists no sound yet: --type sound lists them, once\n") + Ix->BuildTimes +
                                "# asset=<kind>\\t<name>\\t<zone>\\t<zone footprint, bytes>[\\t<display name>[\\tcdn|cdn_cut|film <bytes>|film_cdn <bytes>|film_elsewhere <bytes>, then hdr or hdr_sdr_twin for an HDR film]], the smallest zone first, "
                                "then those only the game's CDN holds (downloaded when exported)\n" + Lines);
         return 0;

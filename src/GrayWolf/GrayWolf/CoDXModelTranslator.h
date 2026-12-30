@@ -1,5 +1,7 @@
 #pragma once
 
+#include <span>
+
 #include <cstdint>
 #include <memory>
 
@@ -39,7 +41,7 @@ class CoDXModelTranslator
 {
 public:
     static std::unique_ptr<WraithModel> TranslateXModel(const std::unique_ptr<XModel_t>& Model, uint32_t LodIndex, bool JustBones = false);
-    static std::unique_ptr<WraithModel> TranslateXModelHitbox(const std::unique_ptr<XModel_t>& Model);
+    static std::unique_ptr<WraithModel> TranslateXModelHitbox(const std::unique_ptr<XModel_t>& Model, std::span<const char* const> HitLocations = {});
 
     // Calculates the index of the biggest lod, returns -1 if there are no lods
     static int32_t CalculateBiggestLodIndex(const std::unique_ptr<XModel_t>& Model);

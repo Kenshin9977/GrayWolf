@@ -412,73 +412,64 @@ Vector3 CoDXModelTranslator::UnpackNormalC(uint32_t Normal)
         (float)((float)((float)((PackedNormal->PackedInteger >> 20) & 0x3FF) / 1023.0) * 2.0) - 1.0f);
 }
 
-std::unique_ptr<WraithModel> CoDXModelTranslator::TranslateXModelHitbox(const std::unique_ptr<XModel_t>& Model)
+std::unique_ptr<WraithModel> CoDXModelTranslator::TranslateXModelHitbox(const std::unique_ptr<XModel_t>& Model, std::span<const char* const> HitLocations)
 {
     if (Model->BoneInfoPtr == 0) { return nullptr; }
 
     auto Result = TranslateXModel(Model, 0, true);
+    if (Result == nullptr) { return nullptr; }
 
-    if (Result != nullptr)
+    WraithMaterial Material("hitbox", "", "", "");
+    Result->AddMaterial(Material);
+    // the bones that follow (cosmetic) have no box
+    const size_t Count = std::min(Result->Bones.size(), (size_t)Model->BoneCount);
+    for (size_t i = 0; i < Count; i++)
     {
-        auto BoneInfoPtr = Model->BoneInfoPtr;
+        const auto BoneInfo = CoDAssets::GameInstance->Read<GfxBoneInfo>(Model->BoneInfoPtr + i * sizeof(GfxBoneInfo));
+        const auto& Lo = BoneInfo.Bounds[0];
+        const auto& Hi = BoneInfo.Bounds[1];
+        if (std::equal(std::begin(Lo), std::end(Lo), std::begin(Hi), std::end(Hi))) { continue; }
 
-        for (size_t i = 0; i < (Result->Bones.size()); i++)
+        const auto& Bone = Result->Bones[i];
+        auto& NewMesh = Result->AddSubmesh();
+        NewMesh.PrepareMesh(8, 12);
+        NewMesh.AddMaterial(0);
+        NewMesh.Name = Bone.TagName;
+        if (Model->PartClassificationPtr != 0)
+            if (const auto Part = CoDAssets::GameInstance->Read<uint8_t>(Model->PartClassificationPtr + i); Part < HitLocations.size())
+                NewMesh.Name += std::string("__") + HitLocations[Part];
+
+        const auto Rotation = Matrix::CreateFromQuaternion(Bone.GlobalRotation);
+        auto Matrix = Rotation;
+        Matrix.Mat(3, 0) = Bone.GlobalPosition.X;
+        Matrix.Mat(3, 1) = Bone.GlobalPosition.Y;
+        Matrix.Mat(3, 2) = Bone.GlobalPosition.Z;
+
+        // corner by corner: bit 2 the X side, bit 1 the Y side, bit 0 the Z side
+        constexpr float Diagonal = 0.57735027f;
+        for (uint32_t Corner = 0; Corner < 8; Corner++)
         {
-            auto BoneInfo = CoDAssets::GameInstance->Read<GfxBoneInfo>(BoneInfoPtr);
-
-            if (std::equal(std::begin(BoneInfo.Bounds[0]), std::end(BoneInfo.Bounds[0]), std::begin(BoneInfo.Bounds[1]), std::end(BoneInfo.Bounds[1])) == false)
-            {
-                auto& NewMesh = Result->AddSubmesh();
-                NewMesh.PrepareMesh(8, 12);
-                NewMesh.AddMaterial(-1);
-
-                std::vector<Vector3> VertPos =
-                {
-                    { BoneInfo.Bounds[0][0], BoneInfo.Bounds[0][1], BoneInfo.Bounds[0][2] },
-                    { BoneInfo.Bounds[0][0], BoneInfo.Bounds[0][1], BoneInfo.Bounds[1][2] },
-                    { BoneInfo.Bounds[0][0], BoneInfo.Bounds[1][1], BoneInfo.Bounds[0][2] },
-                    { BoneInfo.Bounds[0][0], BoneInfo.Bounds[1][1], BoneInfo.Bounds[1][2] },
-                    { BoneInfo.Bounds[1][0], BoneInfo.Bounds[0][1], BoneInfo.Bounds[0][2] },
-                    { BoneInfo.Bounds[1][0], BoneInfo.Bounds[0][1], BoneInfo.Bounds[1][2] },
-                    { BoneInfo.Bounds[1][0], BoneInfo.Bounds[1][1], BoneInfo.Bounds[0][2] },
-                    { BoneInfo.Bounds[1][0], BoneInfo.Bounds[1][1], BoneInfo.Bounds[1][2] }
-                };
-
-                auto& Bone = Result->Bones[i];
-
-                auto Matrix = Matrix::CreateFromQuaternion(Bone.GlobalRotation);
-                Matrix.Mat(3, 0) = Bone.GlobalPosition.X;
-                Matrix.Mat(3, 1) = Bone.GlobalPosition.Y;
-                Matrix.Mat(3, 2) = Bone.GlobalPosition.Z;
-
-                for (auto& Vertex : VertPos)
-                {
-                    auto& Vert = NewMesh.AddVertex();
-                    Vert.Position = Matrix::TransformVector(Vertex, Matrix);
-                    Vert.AddUVLayer(0.5, 0.5);
-                    Vert.Normal = Vector3(0.2f, 0.2f, 0.2f);
-                    Vert.AddVertexWeight((uint32_t)i, 1.0f);
-                }
-
-                NewMesh.AddFace(0, 2, 1);
-                NewMesh.AddFace(1, 2, 3);
-                NewMesh.AddFace(4, 5, 6);
-                NewMesh.AddFace(6, 5, 7);
-                NewMesh.AddFace(0, 1, 4);
-                NewMesh.AddFace(4, 1, 5);
-                NewMesh.AddFace(2, 6, 3);
-                NewMesh.AddFace(3, 6, 7);
-                NewMesh.AddFace(2, 0, 6);
-                NewMesh.AddFace(6, 0, 4);
-                NewMesh.AddFace(5, 1, 7);
-                NewMesh.AddFace(7, 1, 3);
-            }
-
-            BoneInfoPtr += sizeof(GfxBoneInfo);
+            const bool X = (Corner & 4) != 0, Y = (Corner & 2) != 0, Z = (Corner & 1) != 0;
+            auto& Vert = NewMesh.AddVertex();
+            Vert.Position = Matrix::TransformVector(Vector3(X ? Hi[0] : Lo[0], Y ? Hi[1] : Lo[1], Z ? Hi[2] : Lo[2]), Matrix);
+            Vert.Normal = Matrix::TransformVector(Vector3(X ? Diagonal : -Diagonal, Y ? Diagonal : -Diagonal, Z ? Diagonal : -Diagonal), Rotation);
+            // an area on every face: the Mod Tools warn of each triangle whose corners share a UV
+            Vert.AddUVLayer((X ? 0.5f : 0.0f) + (Z ? 0.5f : 0.0f), (Y ? 0.5f : 0.0f) + (Z ? 0.25f : 0.0f));
+            Vert.AddVertexWeight((uint32_t)i, 1.0f);
         }
 
-        return Result;
+        NewMesh.AddFace(0, 2, 1);
+        NewMesh.AddFace(1, 2, 3);
+        NewMesh.AddFace(4, 5, 6);
+        NewMesh.AddFace(6, 5, 7);
+        NewMesh.AddFace(0, 1, 4);
+        NewMesh.AddFace(4, 1, 5);
+        NewMesh.AddFace(2, 6, 3);
+        NewMesh.AddFace(3, 6, 7);
+        NewMesh.AddFace(2, 0, 6);
+        NewMesh.AddFace(6, 0, 4);
+        NewMesh.AddFace(5, 1, 7);
+        NewMesh.AddFace(7, 1, 3);
     }
-
-    return nullptr;
+    return Result->Submeshes.empty() ? nullptr : std::move(Result);
 }

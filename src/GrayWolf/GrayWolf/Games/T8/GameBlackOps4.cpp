@@ -572,6 +572,8 @@ std::unique_ptr<XModel_t> GameBlackOps4::ReadXModel(const CoDModel_t* Model)
     ModelAsset->CosmeticBoneCount = ModelData.NumCosmeticBones;
     ModelAsset->BoneRotationData = BoneDataTypes::QuatPackingA;
     ModelAsset->IsModelStreamed = true;
+    ModelAsset->BoneInfoPtr = ModelData.BoneInfoPtr;
+    ModelAsset->PartClassificationPtr = ModelData.PartClassificationPtr;
 
     GameReaders::ReadStreamedLods<BO4XModelLod, BO4XModelSurface>(
         *ModelAsset, ModelData.ModelLodPtrs, ModelData.NumLods, ModelData.MaterialHandlesPtr, 24, ReadXMaterial,

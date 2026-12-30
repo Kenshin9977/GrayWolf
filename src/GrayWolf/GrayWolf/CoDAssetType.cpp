@@ -152,6 +152,7 @@ XModel_t::XModel_t(uint16_t LodCount)
     TranslationsPtr = 0;
     BaseMatriciesPtr = 0;
     BoneInfoPtr = 0;
+    PartClassificationPtr = 0;
     IsModelStreamed = false;
 }
 

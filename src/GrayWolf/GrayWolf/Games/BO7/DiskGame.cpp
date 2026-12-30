@@ -283,18 +283,34 @@ namespace
         // export, shared with Black Ops 6)
         void ExportSounds(const DiskGame::Context& C, DiskGame::Totals& T)
         {
-            static IwLanguageNames ByLanguage({ std::begin(GameBlackOps7::Languages), std::end(GameBlackOps7::Languages) });
             std::vector<IwctxReaders::SoundEntry> Found;
+            if (const size_t N = FindSounds(Found)) Counter("sounds_named_by_language") += N;
+            for (auto& E : Found) E.Address = Live().Addr((uint64_t)E.Pos);
+            IwctxReaders::ExportSounds(C, T, Name(), Found);
+        }
+
+        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out) const override
+        {
+            std::vector<IwctxReaders::SoundEntry> Found;
+            FindSounds(Found);
+            IwctxReaders::TellSounds(Image(), Found, Out);
+            return true;
+        }
+
+        // the zone's sndassets, named; how many another language's name named
+        size_t FindSounds(std::vector<IwctxReaders::SoundEntry>& Found) const
+        {
+            static IwLanguageNames ByLanguage({ std::begin(GameBlackOps7::Languages), std::end(GameBlackOps7::Languages) });
             std::vector<uint64_t> Hashes;
             for (const auto& I : Walk().Instances)
                 if (OwnerIs(I, "sndasset"))
                 {
                     Hashes.push_back(At<uint64_t>(Image(), I.Pos));
-                    Found.push_back({ GameBlackOps7::HashName("xsound", Hashes.back()), Live().Addr((uint64_t)I.Pos),
-                                      At<uint16_t>(Image(), I.Pos + GameBlackOps7::SoundRate), At<uint32_t>(Image(), I.Pos + GameBlackOps7::SoundFrames) });
+                    Found.push_back({ GameBlackOps7::HashName("xsound", Hashes.back()), 0,
+                                      At<uint16_t>(Image(), I.Pos + GameBlackOps7::SoundRate), At<uint32_t>(Image(), I.Pos + GameBlackOps7::SoundFrames), I.Pos,
+                                      At<uint8_t>(Image(), I.Pos + IwctxReaders::SoundChannels) });
                 }
-            if (const size_t N = ByLanguage.Rename(Hashes, Found)) Counter("sounds_named_by_language") += N;
-            IwctxReaders::ExportSounds(C, T, Name(), Found);
+            return ByLanguage.Rename(Hashes, Found);
         }
 
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;

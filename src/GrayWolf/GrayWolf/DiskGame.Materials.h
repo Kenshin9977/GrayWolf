@@ -1,7 +1,8 @@
 #pragma once
 
 // Context::MaterialsElsewhere as Export gives it (DiskGame.Materials.cpp): a zone's name-only
-// material headers filled from the books of the zones the install index says define them.
+// material headers filled from the books of the zones the install index says define them. And
+// Context::ReadElsewhere: those zones opened, for the caller to read what it needs.
 
 #include "DiskGame.h"
 
@@ -21,6 +22,8 @@ namespace DiskGame
         MaterialLookup(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install, const std::string& ReaderKey,
                        Totals& T, std::function<void(size_t, size_t)> Indexing = {});
         void operator()(IDiskZone& Asking, const std::set<std::string>& Names, MaterialBook& Out) const;
+        // Context::ReadElsewhere, on the same index
+        void Read(const IDiskZone& Asking, const Selection& Wanted, const Context::ZoneReader& Take, const Context& Run) const;
 
     private:
         struct State;

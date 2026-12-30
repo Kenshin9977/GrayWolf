@@ -309,7 +309,8 @@ void WriteObjects(MemoryWriter& Writer, const WraithModel& Model)
     WriteMetaInt16Block(Writer, (int16_t)0x62AF, (int16_t)Model.SubmeshCount());
     for (uint32_t i = 0; i < Model.SubmeshCount(); i++)
     {
-        WriteMetaObjectInfo(Writer, i, std::format("WraithMesh_{}", i));
+        const std::string& Name = Model.Submeshes[i].Name;
+        WriteMetaObjectInfo(Writer, i, Name.empty() ? std::format("WraithMesh_{}", i) : Name);
     }
 }
 

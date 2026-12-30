@@ -146,10 +146,8 @@ output folder, or "Open export log") is welcome.
   an image's low mips; the large ones are downloaded by the game while it is played. GrayWolf reads
   the game's own `xpak_cache` first, then (only if you allow it) the game's CDN: see
   [Updates and network](updates-and-network.md#full-size-images-from-the-games-cdn).
-- **Sounds**: the WMA sounds (World at War's xWMA, Black Ops' WMA loaded sounds) are decoded by
-  [FFmpeg](https://ffmpeg.org) when one is found (`ffmpeg.exe` on `PATH`, `ffmpeg_exe` in
-  `graywolf.json` or `--ffmpeg-exe`); without it World at War's stay as the game keeps them and Black
-  Ops' are left out. Black Ops 4 and Cold War sound names are partly still hashes (`xsound_<hash>`),
+- **Sounds**: the WMA sounds (World at War's xWMA, Black Ops' WMA loaded sounds) are decoded to
+  the format you choose, with nothing to install. Black Ops 4 and Cold War sound names are partly still hashes (`xsound_<hash>`),
   and Cold War leaves out its few `rev/` vehicle engine models (not audio).
 - **Rawfiles**: the game's raw files (configs, scripts' sources, visions, animtrees, ...), inflated
   where the game compresses them, and its Lua files, as `.lua` (source) or `.luac` (bytecode).

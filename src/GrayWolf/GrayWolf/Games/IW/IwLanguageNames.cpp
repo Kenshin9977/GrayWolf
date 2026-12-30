@@ -22,6 +22,22 @@ namespace
         return H;
     }
     constexpr uint64_t Basis = 0x47F5817A5EF961BAull, Mask = 0x7FFFFFFFFFFFFFFFull;
+
+    // the inverse of FNV's prime modulo 2^64 (Newton: each step doubles the bits right)
+    constexpr uint64_t InverseOf(uint64_t P)
+    {
+        uint64_t X = P;
+        for (int I = 0; I < 6; I++) X *= 2 - P * X;
+        return X;
+    }
+    constexpr uint64_t Unprime = InverseOf(0x100000001B3ull);
+    static_assert(Unprime * 0x100000001B3ull == 1);
+    // the state before Text (lower case, no '\\'), Continue's undone from its last character
+    uint64_t Undo(uint64_t H, std::string_view Text)
+    {
+        for (size_t I = Text.size(); I-- > 0;) H = (H * Unprime) ^ (uint8_t)Text[I];
+        return H;
+    }
 }
 
 IwLanguageNames::IwLanguageNames(std::vector<std::string_view> Languages) : Suffixes(std::move(Languages))
@@ -42,7 +58,6 @@ void IwLanguageNames::Build()
         Lengths |= 1ull << S.size();
     }
     const std::unordered_set<std::string_view> Known(Suffixes.begin(), Suffixes.end());
-    std::unordered_set<uint64_t> Seen;
     char Last[64];
     for (const auto& [Key, N] : CoDAssets::AssetNameCache.NameDatabase)
     {
@@ -59,10 +74,10 @@ void IwLanguageNames::Build()
         if (!(Lengths >> Length & 1)) continue;
         for (size_t K = 0; K < Length; K++) Last[K] = (char)std::tolower((unsigned char)N[Dot + 1 + K]);
         if (!Known.count(std::string_view(Last, Length))) continue;
-        const uint64_t H = Continue(Basis, std::string_view(N).substr(0, Dot + 1));
-        if (!Seen.insert(H).second) continue;
-        Stems.push_back({ H, (uint32_t)Pool.size(), (uint32_t)(Dot + 1) });
+        const uint64_t H = Continue(Basis, std::string_view(N).substr(0, Dot + 1)) & Mask;
+        if (!Stems.try_emplace(H, Stem{ (uint32_t)Pool.size(), (uint32_t)(Dot + 1) }).second) continue;
         Pool.append(N, 0, Dot + 1);
+        Held[H % Held.size()] = true;
     }
 }
 
@@ -71,13 +86,15 @@ std::unordered_map<uint64_t, std::string> IwLanguageNames::Name(const std::unord
     std::unordered_map<uint64_t, std::string> Found;
     if (Unknown.empty()) return Found;
     std::call_once(Built, [this] { Build(); });
-    for (const auto& S : Stems)
+    // each hash with the language undone: the stem it was after, if any. Bit 63, which a hash does not
+    // keep, never reaches the others (an odd product and a byte's xor), so 63 bits are compared
+    for (const uint64_t U : Unknown)
         for (const auto Suffix : Suffixes)
         {
-            uint64_t H = S.Hash;    // (the suffixes are lower case already)
-            for (const char C : Suffix) H = (H ^ (uint8_t)C) * 0x100000001B3ull;
-            H &= Mask;
-            if (Unknown.count(H)) Found.try_emplace(H, Pool.substr(S.At, S.Length) + std::string(Suffix));
+            const uint64_t H = Undo(U, Suffix) & Mask;
+            if (!Held[H % Held.size()]) continue;
+            if (const auto It = Stems.find(H); It != Stems.end())
+                Found.try_emplace(U, Pool.substr(It->second.At, It->second.Length) + std::string(Suffix));
         }
     return Found;
 }

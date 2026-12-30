@@ -55,6 +55,7 @@ std::unique_ptr<XModel_t> GameBlackOps3::ReadXModel(const CoDModel_t* Model)
     ModelAsset->BoneRotationData = BoneDataTypes::HalfFloat;
     ModelAsset->IsModelStreamed = true;
     ModelAsset->BoneInfoPtr = ModelData.BoneInfoPtr;
+    ModelAsset->PartClassificationPtr = ModelData.PartClassificationPtr;
 
     GameReaders::ReadStreamedLods<BO3XModelLod, BO3XModelSurface>(
         *ModelAsset, ModelData.ModelLodPtrs, ModelData.NumLods, ModelData.MaterialHandlesPtr, 24, ReadXMaterial,

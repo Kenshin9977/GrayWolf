@@ -431,7 +431,7 @@ void GLTF::ExportGLTF(const WraithModel& Model, const std::string& FileName, boo
 
 		tinygltf::Node GltfMeshNode;
 		GltfMeshNode.mesh = (int)GltfModel.meshes.size();
-		GltfMeshNode.name = Mesh.MaterialIndicies.empty() || Mesh.MaterialIndicies[0] < 0 || (size_t)Mesh.MaterialIndicies[0] >= Model.Materials.size()
+		GltfMeshNode.name = !Mesh.Name.empty() ? Mesh.Name : Mesh.MaterialIndicies.empty() || Mesh.MaterialIndicies[0] < 0 || (size_t)Mesh.MaterialIndicies[0] >= Model.Materials.size()
 			? std::format("mesh_{}", GltfModel.meshes.size()) : Model.Materials[Mesh.MaterialIndicies[0]].MaterialName;
 		const int MeshNode = (int)GltfModel.nodes.size();
 		if (NumWeights > 0 && !Model.Bones.empty())

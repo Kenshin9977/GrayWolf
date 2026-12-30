@@ -200,7 +200,8 @@ size_t Bo3ExportZoneSounds(const std::string& FastFilePath, const std::string& O
                             const std::string& NameFilter, const std::string& AudioFormat,
                             std::string& Report, std::unordered_map<uint32_t, std::string>* WrittenKeys,
                             const std::function<void(const DiskGame::SoundHeader&)>& Headers,
-                            const std::function<const std::string*(uint32_t, bool)>& NameOf)
+                            const std::function<const std::string*(uint32_t, bool)>& NameOf,
+                            const std::function<bool(const std::string&)>& Picked)
 {
     const fs::path ZoneFile(FastFilePath);
     const std::string ZoneStem = ZoneFile.stem().string();
@@ -324,11 +325,14 @@ size_t Bo3ExportZoneSounds(const std::string& FastFilePath, const std::string& O
                 continue;
             }
 
+            const std::string Listed = fs::path(OutPathStr).lexically_relative(OutDir).replace_extension().string();
+            if (Picked && !Picked(Listed) && !Picked(E.Name)) continue;
+
             if (Headers)
             {
                 // a dry run: the entry as its bank header says (a whole FLAC file)
                 DiskGame::SoundHeader H;
-                H.Name = fs::path(OutPathStr).lexically_relative(OutDir).replace_extension().string();
+                H.Name = Listed;
                 H.Is = DiskGame::SoundHeader::Form::Flac;
                 H.Stored = E.Size;
                 H.Rate = E.FrameRate, H.Channels = E.Channels, H.Frames = E.FrameCount;

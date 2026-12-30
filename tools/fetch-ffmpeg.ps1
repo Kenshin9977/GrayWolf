@@ -10,9 +10,9 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # The pin: bump all three together (the release's .sha256 asset gives the hash).
-$Tag    = 'v7'
+$Tag    = 'v8'
 $Name   = 'librempeg-07128d3748-patched-win64-shared'
-$Sha256 = 'ac8da572c10a1724f470854a18badb7b0d78be8cf3bcc62f4baea62d38283350'
+$Sha256 = 'b4d5f3ba7aa0004803f1719c46c0eedf3791ee5964b3d09cde5c515ae99f5f50'
 $Url    = "https://github.com/Kenshin9977/librempeg-windows-builds/releases/download/$Tag/$Name.zip"
 
 $Out = [IO.Path]::GetFullPath($Out)

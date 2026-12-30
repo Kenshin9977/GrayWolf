@@ -5,9 +5,10 @@
 // the zone's: Black Ops 7's operator voices are "english" in fra_global_stream_cfwd_mp (the name
 // index's) and "english_safe" in ens_ (not in it). A hash no index knows is tried against every
 // index name ending in one of the game's languages (or "all"), its last part replaced by each of
-// them; a name is kept only when its hash is the asset's. No table, no cache: the stems (86 286 of
-// the 2.1 M names Black Ops 7 loads, ~6 MB) are hashed once a run (~1 s), then 2.2 M FNV-1a tails
-// a zone with an unknown sound (~0.3 s).
+// them; a name is kept only when its hash is the asset's. The stems (86 286 of the 2.1 M names Black
+// Ops 7 loads, ~10 MB) are hashed once a run (one pass over the name index); a hash is then looked
+// up among them with each language undone from it (FNV-1a runs backwards): an install index asks it
+// of every zone, one at a time (hashing every stem with every language took 0.3 s a zone).
 
 #include <cstdint>
 #include <mutex>
@@ -34,12 +35,12 @@ public:
 private:
     struct Stem
     {
-        uint64_t Hash;      // FNV-1a state after the stem ("<path>.<codec>.<rate>.")
         uint32_t At, Length;    // the stem in Pool (copied: CoDAssets::CleanUpGame clears the index)
     };
     std::string Pool;
     std::vector<std::string_view> Suffixes;    // the languages and "all"
-    std::vector<Stem> Stems;
+    std::unordered_map<uint64_t, Stem> Stems;   // by the FNV-1a state after the stem ("<path>.<codec>.<rate>."), 63 bits
+    std::vector<bool> Held = std::vector<bool>(1u << 22);   // by a stem's state modulo its size (512 KB): most lookups end here
     std::once_flag Built;
     void Build();
 };

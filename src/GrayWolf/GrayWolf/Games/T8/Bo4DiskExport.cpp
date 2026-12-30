@@ -690,7 +690,11 @@ ExportStats ExportSounds(CoDPackageCache* Packages, const std::string& Zone, con
         Sound.AssetStatus = WraithAssetStatus::Loaded;
         Sound.IsFileEntry = true;
         if (Step && !Step(N, Banks.Entries.size(), Sound.AssetName)) break;
-        if (Wants && !Wants(Sound.AssetName)) continue;
+        // the name the asset list shows is its path ("zmb/ai/tiger/claw/claw_00", a language's under
+        // its folder); its file name alone, shared by many paths, still asks for all of them
+        const fs::path Dir = fs::path(OutDir) / Sound.FullPath;
+        const std::string Listed = (Dir / Sound.AssetName).lexically_relative(OutDir).string();
+        if (Wants && !Wants(Listed) && (Listed == Sound.AssetName || !Wants(Sound.AssetName))) continue;
         // a placeholder: no bank of its language holds samples for that key
         if (E.Size == 0)
         {
@@ -698,12 +702,11 @@ ExportStats ExportSounds(CoDPackageCache* Packages, const std::string& Zone, con
             continue;
         }
         S.Images++;
-        const fs::path Dir = fs::path(OutDir) / Sound.FullPath;
         if (Headers)
         {
             // a dry run: the entry as its bank's table gives it (a whole FLAC file)
             DiskGame::SoundHeader H;
-            H.Name = (Dir / Sound.AssetName).lexically_relative(OutDir).string();
+            H.Name = Listed;
             H.Is = DiskGame::SoundHeader::Form::Flac;
             H.Stored = E.Size;
             H.Rate = E.Rate, H.Channels = E.Channels, H.Frames = E.Frames;

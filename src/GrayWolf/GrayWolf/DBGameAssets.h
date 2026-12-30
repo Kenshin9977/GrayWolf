@@ -896,7 +896,7 @@ struct BO4XModel
     uint64_t TranslationsPtr;
     uint64_t PartClassificationPtr;
     uint64_t BaseMatriciesPtr;
-    uint64_t UnknownPtr1;
+    uint64_t BoneInfoPtr;   // GfxBoneInfo per bone (not the cosmetic ones): what bullets hit
 
     uint8_t Padding[0x28];
 

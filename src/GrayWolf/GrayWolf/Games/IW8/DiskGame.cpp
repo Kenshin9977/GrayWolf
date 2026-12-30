@@ -17,6 +17,7 @@
 #include "ExportWriters.h"
 #include "GameModernWarfare4.h"
 #include "MapLive.h"
+#include "SABSupport.h"
 #include "ScriptExport.h"
 #include "Games/Common/BakedPages.h"
 #include "Games/IW8/EntityKeys.h"
@@ -44,6 +45,7 @@
 #include <map>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <miniz/miniz.h>
 #include <nlohmann/json.hpp>
@@ -122,6 +124,17 @@ namespace
     {
         std::error_code Ec;
         return !Install.empty() && fs::is_directory(Install, Ec) && !fs::is_regular_file(fs::path(Install) / ".build.info", Ec);
+    }
+
+    // the banks a zone's sounds may be in, its patches' first (their entries replace the zone's)
+    std::vector<fs::path> BankFiles(const fs::path& Zone)
+    {
+        const std::string Stem = Zone.stem().string();
+        std::vector<fs::path> Out{ Zone.parent_path() / ("patch_" + Stem + ".sabs") };
+        if (const size_t Under = Stem.find('_'); Under != std::string::npos)
+            Out.push_back(Zone.parent_path() / (Stem.substr(0, Under) + "_patch_" + Stem.substr(Under + 1) + ".sabs"));
+        for (const char* Ext : { ".sabs", ".sabl" }) Out.push_back(fs::path(Zone).replace_extension(Ext));
+        return Out;
     }
 
     // A zone of an in-place install by its file name: in its root, else in one of its folders (the
@@ -592,6 +605,71 @@ namespace
             }
             Local(Zone.parent_path() / (Patch + ".sabs"), Patches);
             ExportSoundBanks(Banks, C, T, Patches);
+        }
+
+        // its sounds from its banks' tables: beside the zone in a Steam install, else read in the CASC
+        // storage where they are, none extracted (ExportSounds pulls them whole: gigabytes)
+        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out) const override
+        {
+            const fs::path Zone(FastFilePath());
+            std::unordered_set<std::string> Done;
+            for (const fs::path& Bank : BankFiles(Zone))
+            {
+                std::vector<SABSupport::BankEntry> Entries;
+                if (std::error_code Ec; fs::exists(Bank, Ec))
+                {
+                    std::ifstream In(Bank, std::ios::binary);
+                    SABSupport::ListBank([&](uint64_t Offset, void* To, size_t Size) {
+                        In.clear();
+                        In.seekg((std::streamoff)Offset);
+                        In.read((char*)To, (std::streamsize)Size);
+                        return (size_t)In.gcount();
+                    }, Entries);
+                }
+                else if (CamoPackages != nullptr && CamoPackages->GetFileSystem() != nullptr)
+                {
+                    // (the storage, one worker of an index build at a time)
+                    const std::lock_guard<std::mutex> G(DiskGame::IndexPackageLock());
+                    CoDFileSystem& FS = *CamoPackages->GetFileSystem();
+                    const std::string Stored = StoredBank(CamoPackages, Bank.filename().string());
+                    const HANDLE H = Stored.empty() ? NULL : FS.OpenFile(Stored, "r");
+                    if (H == NULL) continue;
+                    SABSupport::ListBank([&](uint64_t Offset, void* To, size_t Size) {
+                        FS.Seek(H, Offset, FILE_BEGIN);
+                        return FS.Read(H, (uint8_t*)To, 0, Size);   // (its offset is the buffer's)
+                    }, Entries);
+                    FS.CloseHandle(H);
+                }
+                for (const auto& E : Entries)
+                {
+                    DiskGame::SoundHeader H;
+                    H.Name = fs::path(SoundBankFile(E.Name, "")).make_preferred().string();
+                    if (!Done.insert(H.Name).second) continue;
+                    H.Is = DiskGame::SoundHeader::Form::Opus;
+                    H.Stored = E.Size, H.Rate = E.Rate, H.Channels = E.Channels, H.Frames = E.Frames;
+                    Out.push_back({ { DiskGame::Kind::Sound, H.Name }, DiskGame::Sizes::SoundWeight(H) });
+                }
+            }
+            return true;
+        }
+
+        // a bank's name in the storage by its file name ("" when it has none): the storage's banks
+        // listed once (each EnumerateFiles goes through all of its names). Under IndexPackageLock
+        static std::string StoredBank(const std::shared_ptr<CoDPackageCache>& Packages, const std::string& File)
+        {
+            static std::weak_ptr<CoDPackageCache> Of;
+            static std::unordered_map<std::string, std::string> Banks;
+            if (Of.lock() != Packages)
+            {
+                Of = Packages;
+                Banks.clear();
+                for (const char* Pattern : { "*.sabs", "*.sabl" })
+                    Packages->GetFileSystem()->EnumerateFiles(Pattern, [&](const std::string& N, const size_t) {
+                        Banks.emplace(ExportNaming::Lower(fs::path(N).filename().string()), N);
+                    });
+            }
+            const auto It = Banks.find(ExportNaming::Lower(File));
+            return It == Banks.end() ? std::string() : It->second;
         }
 
         // File's name in the storage (its folder with it), "" when it has none
@@ -1208,6 +1286,13 @@ namespace
         IwVision::Look(Scene, LightCount);
         AddMapEnts(Scene);
         AddVehicleModels(Scene, Models);   // a vehicle kept as a script_model of its model
+        // the placed models whose mesh neither this zone nor its transient ones hold: as the model kind's, which
+        // may have run on this zone or may run after (what is linked is not looked up again)
+        std::set<int64_t> Placed;
+        for (const auto& [ModelName, Address] : Models) Placed.insert(Off(Address));
+        MeshZonesTried = false;
+        LoadMeshesBeside(ModelLods(), [&](int64_t Pos) { return Placed.count(Pos) != 0; }, std::max(Transients.End(), MeshZones.End()));
+        MeshZonesTried = false;
         for (const auto& [Number, Key] : IW8Keys::EntityKeys) Scene.EntityKeys[std::to_string(Number)] = Key;
         return true;
     }
@@ -1284,6 +1369,18 @@ namespace
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }
+        // its sounds listed from the zones' banks (SoundHeaders), beside the index
+        bool SoundsBesideIndex() const override { return true; }
+        // a zone with no bank beside it has no sound: not opened for them (in a CASC storage the banks are
+        // not beside: every zone is read)
+        bool HeadCounts(const std::string& Path, std::map<DiskGame::Kind, size_t>& Out) const override
+        {
+            std::error_code Ec;
+            if (!InstallFile(Path)) return false;
+            const auto Banks = BankFiles(Path);
+            Out[DiskGame::Kind::Sound] = std::any_of(Banks.begin(), Banks.end(), [&](const fs::path& B) { return fs::exists(B, Ec); });
+            return true;
+        }
         // the zones holding camos (global_mp 639 of 653, its ww_, sa_, kr15_, jp_ twins), which an
         // index of before them reads again
         bool IndexRereads(DiskGame::Kind K, const std::string& Zone) const override
@@ -1363,6 +1460,14 @@ namespace
         }
 
     private:
+        // whether a zone file is a folder install's own (its exe beside it, or above its language folder),
+        // not one pulled from a CASC storage into the cache
+        static bool InstallFile(const std::string& Path)
+        {
+            std::error_code Ec;
+            const fs::path Dir = fs::path(Path).parent_path();
+            return fs::exists(Dir / "ModernWarfare.exe", Ec) || fs::exists(Dir.parent_path() / "ModernWarfare.exe", Ec);
+        }
         static std::string FastFileDir(const DiskGame::ExportOptions& Options)
         {
             return !Options.Cache.empty() ? Options.Cache : (fs::temp_directory_path() / "greyhound_iw8ff").string();

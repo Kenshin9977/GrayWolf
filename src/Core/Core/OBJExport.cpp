@@ -38,7 +38,7 @@ void WavefrontOBJ::ExportOBJ(const WraithModel& Model, const std::string& FileNa
             "g {}\n"
             "usemtl {}",
             Material.MaterialName.c_str(),
-            Material.MaterialName.c_str(),
+            Submesh.Name.empty() ? Material.MaterialName.c_str() : Submesh.Name.c_str(),
             Material.MaterialName.c_str()
             ) << '\n';
         UniqueMaterials.insert(Submesh.MaterialIndicies[0]);

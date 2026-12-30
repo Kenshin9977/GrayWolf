@@ -625,19 +625,36 @@ namespace
         // GameBlackOps6::ReadXSound (Games/IW/IwctxReaders' export, shared with Black Ops 7)
         void ExportSounds(const Context& C, Totals& T)
         {
-            static IwLanguageNames ByLanguage({ std::begin(GameBlackOps6::Languages), std::end(GameBlackOps6::Languages) });
             std::vector<IwctxReaders::SoundEntry> Found;
+            if (const size_t N = FindSounds(Found)) Counter("sounds_named_by_language") += N;
+            for (auto& E : Found) E.Address = Live().Addr((uint64_t)E.Pos);
+            IwctxReaders::ExportSounds(C, T, Name(), Found);
+        }
+
+        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out) const override
+        {
+            std::vector<IwctxReaders::SoundEntry> Found;
+            FindSounds(Found);
+            IwctxReaders::TellSounds(Image(), Found, Out);
+            return true;
+        }
+
+        // the zone's sndassets, named; how many another language's name named
+        size_t FindSounds(std::vector<IwctxReaders::SoundEntry>& Found) const
+        {
+            static IwLanguageNames ByLanguage({ std::begin(GameBlackOps6::Languages), std::end(GameBlackOps6::Languages) });
+            constexpr int64_t CampaignChannels = 0x3a;
             std::vector<uint64_t> Hashes;
             const int64_t Rate = (Campaign ? GameBlackOps6::Campaign : GameBlackOps6::Multiplayer).SoundRate;
             for (const auto& I : Walk().Instances)
                 if (OwnerIs(I, "sndasset"))
                 {
                     Hashes.push_back(At<uint64_t>(Image(), I.Pos));
-                    Found.push_back({ GameBlackOps6::HashedName("xsound", Hashes.back()), Live().Addr((uint64_t)I.Pos),
-                                      At<uint16_t>(Image(), I.Pos + Rate), At<uint32_t>(Image(), I.Pos + GameBlackOps6::SoundFrames) });
+                    Found.push_back({ GameBlackOps6::HashedName("xsound", Hashes.back()), 0,
+                                      At<uint16_t>(Image(), I.Pos + Rate), At<uint32_t>(Image(), I.Pos + GameBlackOps6::SoundFrames), I.Pos,
+                                      At<uint8_t>(Image(), I.Pos + (Campaign ? CampaignChannels : IwctxReaders::SoundChannels)) });
                 }
-            if (const size_t N = ByLanguage.Rename(Hashes, Found)) Counter("sounds_named_by_language") += N;
-            IwctxReaders::ExportSounds(C, T, Name(), Found);
+            return ByLanguage.Rename(Hashes, Found);
         }
 
         void ExportImages(const Context& C, Totals& T)
@@ -1341,6 +1358,8 @@ namespace
         // its zones open on the index's workers: their decompression and walk share nothing, its
         // handlers and fixups run under the session lock, ResolveZones is serialized
         bool IndexInParallel() const override { return true; }
+        // its sounds listed from the zones' own sndassets (SoundHeaders), beside the index
+        bool SoundsBesideIndex() const override { return true; }
         // a zone's camos and films counted by its own asset list (IwHeadList)
         bool HeadCounts(const std::string& Path, std::map<Kind, size_t>& Out) const override
         {

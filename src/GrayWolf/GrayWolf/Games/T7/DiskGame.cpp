@@ -97,24 +97,29 @@ namespace
     // folder across its packages (the MP maps' DLC holds no base.xpak): the same folder in the
     // game's other packages too.
     // Shared: a zone of another folder opened meanwhile (the install index built, a material book
-    // read while a model is exported) or on another thread replaces the folder's packages, and
-    // whoever still reads the previous ones keeps them alive until done.
+    // read while a model is exported) or on another thread replaces the older folder's packages, and
+    // whoever still reads them keeps them alive until done. The last two folders are kept: a map of the
+    // game with models of a usermap goes from one to the other and back, a minute each time.
     std::shared_ptr<XPAKCache> PackagesFor(const std::string& FastFilePath, const std::string& Install = std::string())
     {
         static std::mutex Lock;
-        static std::string Dir;
-        static std::shared_ptr<XPAKCache> Cache;
+        static std::vector<std::pair<std::string, std::shared_ptr<XPAKCache>>> Kept;   // the last used first
         std::lock_guard<std::mutex> Guard(Lock);
         const std::string Want = fs::path(FastFilePath).parent_path().string();
-        if (!Cache || Dir != Want)
+        // (one folder however its path is written: as the user gave it, as the install index does)
+        const std::string Key = ExportNaming::Lower(fs::path(Want).lexically_normal().string());
+        auto It = std::find_if(Kept.begin(), Kept.end(), [&](const auto& K) { return K.first == Key; });
+        if (It == Kept.end())
         {
-            Cache = std::make_shared<XPAKCache>();
+            if (Kept.size() > 1) Kept.pop_back();
+            auto Cache = std::make_shared<XPAKCache>();
             Cache->LoadPackagesIn(Want);
             for (const auto& Other : XboxPackages::SameFolderInGame(Want)) Cache->LoadPackagesIn(Other);
             if (const std::string Game = GameZoneFolder(Want, Install); !Game.empty()) Cache->LoadPackagesIn(Game);
-            Dir = Want;
+            It = Kept.emplace(Kept.end(), Key, std::move(Cache));
         }
-        return Cache;
+        std::rotate(Kept.begin(), It, std::next(It));
+        return Kept.front().second;
     }
 
     class T7Zone final : public ZonekitZone
@@ -429,7 +434,9 @@ namespace
             return In(*Languages);
         };
         const size_t Written = Bo3ExportZoneSounds(FastFilePath(), C.KindDir(DiskGame::Kind::Sound), C.NameFilter,
-                                                   AudioFormat, Report, &Files, C.OnSoundHeader, NameOf);
+                                                   AudioFormat, Report, &Files, C.OnSoundHeader, NameOf,
+                                                   C.Only ? [&C](const std::string& N) { return C.Wants(DiskGame::Kind::Sound, N); }
+                                                          : std::function<bool(const std::string&)>());
         // how the entries were named, as counters (sounds_named_by_bank, ..._aliases, ..._index, sounds_unnamed)
         for (const char* Key : { "named_by_bank", "named_by_aliases", "named_by_index", "unnamed", "name_collisions" })
         {
@@ -1321,7 +1328,7 @@ namespace
         // volumes, Treyarch::ProbeLight; Hidden: the GUI always bakes state 0, the command line's --map-lighting chooses)
         const std::vector<DiskGame::Setting>& Settings() const override
         {
-            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::MapLighting, DiskGame::MapLightingState };
+            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::ModelHitboxes, DiskGame::MapLighting, DiskGame::MapLightingState };
             return Own;
         }
         void AnimOwners(const DiskGame::ExportOptions& Options, const std::vector<AnimZone>& Zones, ::AnimOwners::Book& Out) const override

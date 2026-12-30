@@ -2,6 +2,7 @@
 
 #include <string>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "WraithNameIndex.h"
@@ -16,6 +17,17 @@ class SABSupport
 public:
 
     static bool ParseSAB(const std::string& FilePath);
+
+    // An entry of a bank as its tables tell it: its name (its path in the bank), its data's size and shape
+    struct BankEntry
+    {
+        std::string Name;
+        uint32_t Size = 0, Rate = 0, Channels = 0, Frames = 0;
+    };
+    // The entries of a version 10 bank (Modern Warfare 2019's, Opus packets), from its header and
+    // its name and entry tables alone, named as ParseSAB names them: ReadAt gives Size bytes at Offset
+    // (how many it read), so that a bank inside a storage is not extracted. False: not such a bank, or cut short
+    static bool ListBank(const std::function<size_t(uint64_t Offset, void* To, size_t Size)>& ReadAt, std::vector<BankEntry>& Out);
 
     static std::unique_ptr<XSound> LoadSound(const CoDSound_t* SoundAsset);
     // A bank entry's Opus packets (OpusPackets), the game's pre-skip with them

@@ -389,7 +389,7 @@ void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGa
     // the index as it is kept; its side file, when stale, caught up behind (StartCatchUp)
     auto Ix = DiskGame::ZoneIndex::Kept(Game, Options, Install);
     if (Ix) DiskGame::CamoIndex::Of(Game, Options, Install, Ix.get());   // (what the previews' lists of camos read of it)
-    if (Ix && (!Ix->SideKept() || !Game.CamosKept(Options) || !Ix->EffectsKept())) StartCatchUp(Game, Options, Install);
+    if (Ix && (!Ix->SideKept() || !Game.CamosKept(Options) || !Ix->EffectsKept() || !Ix->SoundsKept())) StartCatchUp(Game, Options, Install);
     std::vector<std::string> Listed;
     {
         std::lock_guard<std::mutex> Lk(Mutex);
@@ -481,15 +481,18 @@ void LoadGamePanel::StartCatchUp(const DiskGame::IDiskGame& Game, const DiskGame
         auto Ix = DiskGame::ZoneIndex::Kept(Game, O, Install, true, Step, &CatchUpCancel);
         Game.KeepCamos(O, Step, &CatchUpCancel);
         bool Made = Ix && Ix->SideKept();
-        // then the effects, a longer read (most zones hold some): what is made already is listed meanwhile
-        if (Made && !Ix->EffectsKept() && !CatchUpCancel.load())
-        {
+        // then the sounds and the effects, longer reads (most zones hold some): what is made already is
+        // listed meanwhile
+        const auto Then = [&](const char* Text, bool DiskGame::ExportOptions::*Asked, bool (DiskGame::ZoneIndex::*Has)() const) {
+            if (!Made || ((*Ix).*Has)() || CatchUpCancel.load()) return;
             CaughtUp.store(true);
-            What = "effects";
-            O.EffectsIndexed = true;
+            What = Text;
+            O.*Asked = true;
             Ix = DiskGame::ZoneIndex::Kept(Game, O, Install, true, Step, &CatchUpCancel);
-            Made = Ix && Ix->EffectsKept();
-        }
+            Made = Ix && ((*Ix).*Has)();
+        };
+        Then("sounds", &DiskGame::ExportOptions::SoundsIndexed, &DiskGame::ZoneIndex::SoundsKept);
+        Then("effects", &DiskGame::ExportOptions::EffectsIndexed, &DiskGame::ZoneIndex::EffectsKept);
         AppLog::Log().info("load game: the {} install index caught up: {} in {}", Game.Id(), Made ? "done" : "not made",
                            Clock(std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count()));
         {
@@ -744,7 +747,8 @@ void LoadGamePanel::DoDiskExport()
         LastRun.MapAlso = DiskGame::MapAlsoAvailable(Options.Settings, &Game);
     }
     const size_t Picked = C.Only ? C.Only->size() + ExportFilms.size() : 0;
-    const std::string What = C.Only ? Thousands(Picked) + (Picked == 1 ? " asset" : " assets")
+    const std::string Got = T.NotFound ? Thousands(Picked - std::min(Picked, T.NotFound)) + " of " : std::string();
+    const std::string What = C.Only ? Got + Thousands(Picked) + (Picked == 1 ? " asset" : " assets")
                                     : std::to_string(T.ZonesWalked) + (T.ZonesWalked == 1 ? " zone" : " zones");
     size_t Pulled = 0;
     for (const auto& [K, N] : T.Pulled) Pulled += N;
@@ -1526,7 +1530,7 @@ void LoadGamePanel::DrawLastRun()
         }
         if (R.Failures > 0)
         {
-            ImGui::TextColored(Amber, "%s assets could not be written (see the export log)", Thousands(R.Failures).c_str());
+            ImGui::TextColored(Amber, "%s could not be written (see the export log)", (Thousands(R.Failures) + (R.Failures == 1 ? " asset" : " assets")).c_str());
             // the causes, the largest first (the log has each one)
             ImGui::PushTextWrapPos(0.0f);
             for (size_t K = 0; K < R.Causes.size() && K < 4; K++)

@@ -94,11 +94,3 @@ bool CodLuaJitDecompileDir(const std::string& Exe, const std::vector<std::string
                            const std::string& OutDir, std::string& Log);
 bool CodLuaDecompileDir(const std::string& Exe, const std::string& InDir, const std::string& OutDir, std::string& Log);
 
-// ffmpeg (an external process like the decompilers; GrayWolf ships none): the WMA sounds' decoder
-// (WmaSounds.h). Hint if it exists (--ffmpeg-exe, the ffmpeg_exe setting), else ffmpeg.exe beside
-// GrayWolf's exe, on PATH, or where WinGet (its Links, then Gyan.FFmpeg* packages' */bin), Chocolatey
-// or Scoop install it. Empty if none.
-std::string FfmpegFindExe(const std::string& Hint);
-// ffmpeg decoding InPath's first audio stream to a 16-bit PCM WAV at OutPath (no metadata chunk);
-// true when it exited 0 and wrote it. Log is its output (errors only).
-bool FfmpegDecodeToWav(const std::string& Exe, const std::string& InPath, const std::string& OutPath, std::string& Log);

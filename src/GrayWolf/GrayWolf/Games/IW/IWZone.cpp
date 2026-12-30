@@ -539,7 +539,9 @@ void IWZone::ExportSoundBanks(const std::vector<std::string>& Banks, const DiskG
         const auto* Sound = dynamic_cast<const CoDSound_t*>(Loaded[N]);
         if (Sound == nullptr) continue;
         if (!C.Advance(N, Loaded.size(), Sound->AssetName)) break;
-        if (!C.Wants(DiskGame::Kind::Sound, Sound->AssetName)) continue;
+        // the name the asset list shows is its path in the export; its file name alone still asks for it
+        const std::string Listed = (SoundBankFolder(Sound->FullPath) / ExportNaming::SafeFileName(Sound->AssetName)).string();
+        if (!C.Wants(DiskGame::Kind::Sound, Listed) && (Listed == Sound->AssetName || !C.Wants(DiskGame::Kind::Sound, Sound->AssetName))) continue;
         if (Replaced(N, *Sound))
         {
             Counter("sounds_replaced_by_patch")++;

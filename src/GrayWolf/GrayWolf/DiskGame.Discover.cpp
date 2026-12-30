@@ -124,6 +124,7 @@ const std::vector<SearchSynonym>& SearchSynonyms()
         { "foliage grass props", { "map_props" }, "" },
         { "limits fit", { "map_fit" }, "" },
         { "head heads body", { "char_heads" }, "" },
+        { "hitbox hitboxes hit box collision bounds", { "model_hitboxes" }, "" },
         { "filter names", { "name_filter" }, "" },
     };
     return All;
