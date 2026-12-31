@@ -84,6 +84,7 @@ struct CliOptions
     bool KeepImages = false; // --keep-images: an image file already there is neither written nor pulled again
     bool CdnImages = false;  // --cdn-images: the high mips only the game's CDN holds fetched from it (setting cdn_images)
     std::string CdnDir;      // --cdn-dir <dir>: where they are kept, this run (setting cdn_dir)
+    std::string TempDir;     // --temp-dir <dir>: the temporary files' folder, this run (setting temp_dir)
     std::string UiRes;       // --ui-res: 4k|1080|all, which BO4 UI resolution zones to read (4k)
     std::string MapPng;      // --map-png: on|off, PNG copies of map textures for glTF tools (off)
     std::string MapCast;     // --map-cast: on|off, the map also as a Cast scene (off)

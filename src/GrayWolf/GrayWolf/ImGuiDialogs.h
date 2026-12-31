@@ -20,3 +20,8 @@ bool ContainsNoCase(const std::string& Haystack, const char* Needle);
 // taken by TakePickedCdnFolder, once a frame whatever is drawn.
 bool CdnFolderRow();
 void TakePickedCdnFolder();
+
+// The temporary files' folder (TempFolder.h) the same way, used from the next start, and the box of
+// their cleanup (setting temp_cleanup). Drawn under the downloads folder and in Settings > Temporary files.
+void TempFolderRow();
+void TakePickedTempFolder();

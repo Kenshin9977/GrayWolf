@@ -1472,10 +1472,10 @@ namespace AnimRigs
         }
 
         // the names an export was last tried with (tried.txt): a name the install lacks is not asked again each session.
-        // "2|": tried since a model's mesh in another zone is read (a meshless hands model is asked again once)
+        // "3|": tried since the zones are asked of the binary index (before, nothing was found without a text one)
         static std::string Signature(const Lists& Names)
         {
-            std::string S = "2|";
+            std::string S = "3|";
             for (const auto& L : Names)
                 for (const auto& N : L) S += N + ",";
             return S;
@@ -1538,42 +1538,32 @@ namespace AnimRigs
             return Done && Code == 0;
         }
 
-        // The fewest zones the install index file has the names in (the file read as it is: an index
-        // kept before a game update still names zones that are there, and listing the install to
-        // check it takes long). False when there is no index file.
+        // The fewest zones the install index kept has the names in; false when none is kept for the
+        // install's zones as they are.
         // Skip: per lower-case name, the zones not to take it from (one gave it without its mesh)
         using ZoneSkips = std::map<std::string, std::set<std::string>>;
-        static bool ZonesOf(const std::string& IndexFile, const Lists& Names,
-                            std::map<std::string, std::vector<std::string>>& ByZone, const ZoneSkips* Skip = nullptr)
+        static bool ZonesOf(const DiskGame::IDiskGame& Game, const DiskGame::ExportOptions& Options, const Lists& Names,
+                            std::map<std::string, std::vector<std::string>>& ByZone, std::string& IndexFile, const ZoneSkips* Skip = nullptr)
         {
-            // binary: text mode ends the file at a Ctrl+Z byte (a hashed image name may hold one)
-            std::ifstream In(IndexFile, std::ios::binary);
-            if (!In) return false;
+            const auto Index = DiskGame::ZoneIndex::Kept(Game, Options, Options.Install);
+            if (!Index) return false;
+            IndexFile = Index->File;
             std::map<std::string, std::vector<std::string>> Holders;   // lower-case name -> the zones holding it
-            for (const auto& List : Names)
-                for (const auto& N : List) Holders[Lower(N)];
             std::map<std::string, uint64_t> Sizes;                     // a holding zone's size
-            std::string Line, Zone;
-            uint64_t Size = 0;
-            while (std::getline(In, Line))
-            {
-                if (!Line.empty() && Line.back() == '\r') Line.pop_back();
-                if (Line.rfind("zone\t", 0) == 0)
+            for (const auto& List : Names)
+                for (const auto& N : List)
                 {
-                    const auto A = Line.find('\t', 5);
-                    Size = std::strtoull(Line.c_str() + 5, nullptr, 10);
-                    Zone = A == std::string::npos ? std::string() : Line.substr(A + 1);
+                    const auto [It, New] = Holders.try_emplace(Lower(N));
+                    if (!New) continue;
+                    for (const size_t Z : Index->DefinedIn({ DiskGame::Kind::Model, N }))
+                    {
+                        const std::string& Zone = Index->Zones()[Z];
+                        if (Skip)
+                            if (const auto S = Skip->find(It->first); S != Skip->end() && S->second.count(Zone)) continue;
+                        It->second.push_back(Zone);
+                        Sizes.emplace(Zone, Index->Footprint(Z));
+                    }
                 }
-                else if (Line.rfind("model\t", 0) == 0)
-                {
-                    const auto It = Holders.find(Lower(Line.substr(6)));
-                    if (It == Holders.end() || Zone.empty()) continue;
-                    if (Skip)
-                        if (const auto S = Skip->find(It->first); S != Skip->end() && S->second.count(Zone)) continue;
-                    It->second.push_back(Zone);
-                    Sizes.emplace(Zone, Size);
-                }
-            }
             // each list's first name some zone holds
             std::vector<std::string> Wanted;
             for (const auto& List : Names)
@@ -1608,11 +1598,12 @@ namespace AnimRigs
 
         // Game's reference models exported from its install, each from the smallest zone the install index has it in
         // Skip: zones a name is not taken from; From: the zone each name was asked of (lower-case name -> zone)
-        void Export(const std::string& Game, const Lists& Names, std::string& Note, const ZoneSkips* Skip = nullptr,
+        // False when no install could be asked (none, or none indexed): to try again another day
+        bool Export(const std::string& Game, const Lists& Names, std::string& Note, const ZoneSkips* Skip = nullptr,
                     std::map<std::string, std::string>* From = nullptr)
         {
             const DiskGame::IDiskGame* G = DiskGame::Find(Game);
-            if (G == nullptr) { Note = "this game is not supported"; return; }
+            if (G == nullptr) { Note = "this game is not supported"; return true; }
             static const std::vector<GameInstalls::Install> Detected = GameInstalls::Detect();
             DiskGame::ExportOptions Defaults;
             for (const DiskGame::Setting* S : G->AllSettings()) Defaults.Settings[S->Key] = S->Default;
@@ -1637,18 +1628,20 @@ namespace AnimRigs
                     Note.clear();
                     const bool Ok = ExportFrom(Game, I.Path, I.Path, All, Note);
                     AppLog::Log().info("anim rigs: {} references from the install {}: {}", Game, I.Path, Ok ? "exported" : Note);
-                    return;
+                    return true;
                 }
-                return;
+                return false;
             }
             Note = "no install index (Extract: index the install)";
+            bool Asked = false;
             for (const auto& I : Installs)
             {
                 DiskGame::ExportOptions O = Defaults;
                 O.Install = I.Path;
                 std::map<std::string, std::vector<std::string>> ByZone;
-                const std::string IndexFile = DiskGame::KeptFile(*G, O, I.Path, ".idx");
-                if (!ZonesOf(IndexFile, Names, ByZone, Skip)) continue;
+                std::string IndexFile;
+                if (!ZonesOf(*G, O, Names, ByZone, IndexFile, Skip)) continue;
+                Asked = true;
                 AppLog::Log().info("anim rigs: {} references from the index {}: {} zones", Game, IndexFile, ByZone.size());
                 if (ByZone.empty()) { Note = "the install index of " + I.Path + " holds none of the names"; continue; }
                 Note.clear();
@@ -1669,8 +1662,9 @@ namespace AnimRigs
                         AppLog::Log().info("anim rigs: {} reference {} from {}: {}", Game, Names.front(), Input, Ok ? "exported" : Note);
                     }
                 }
-                return;
+                return true;
             }
+            return Asked;
         }
 
         void RefLoop()
@@ -1704,8 +1698,7 @@ namespace AnimRigs
                 if (Kept.size() < Names.size() && !Tried(Game, Names))
                 {
                     AppLog::Timer T("anim rigs: reference models of " + Game, spdlog::level::info, 0);
-                    Export(Game, Names, Note);
-                    MarkTried(Game, Names);
+                    if (Export(Game, Names, Note)) MarkTried(Game, Names);
                     Lk.lock();
                     Kept = KeptRefs(Game);
                     Lk.unlock();
@@ -1965,10 +1958,10 @@ namespace AnimRigs
                 It = OwnerQueue.erase(It);
             }
             Lk.unlock();
-            // what was asked of the install before (owners_tried.txt): not again each session
+            // what was asked of the install before (owners_tried_2.txt): not again each session
             std::set<std::string> Tried;
             {
-                std::ifstream In(RigsRoot() / Game / "owners_tried.txt");
+                std::ifstream In(RigsRoot() / Game / "owners_tried_2.txt");
                 for (std::string Line; std::getline(In, Line);) Tried.insert(Line);
             }
             Lists Asked;
@@ -1983,10 +1976,12 @@ namespace AnimRigs
                 ZoneSkips Skip;
                 Lists Now = Asked;
                 std::error_code Ec;
+                bool Any = false;
                 for (int Try = 0; Try < 3 && !Now.empty() && !Stopping.load(); Try++)
                 {
                     std::map<std::string, std::string> From;
-                    Export(Game, Now, Note, &Skip, &From);
+                    if (!Export(Game, Now, Note, &Skip, &From)) break;
+                    Any = true;
                     Lists Again;
                     for (const auto& L : Now)
                     {
@@ -1998,9 +1993,12 @@ namespace AnimRigs
                     }
                     Now = std::move(Again);
                 }
-                fs::create_directories(RigsRoot() / Game, Ec);
-                std::ofstream Out(RigsRoot() / Game / "owners_tried.txt", std::ios::app);
-                for (const auto& L : Asked) Out << Lower(L.front()) << '\n';
+                if (Any)
+                {
+                    fs::create_directories(RigsRoot() / Game, Ec);
+                    std::ofstream Out(RigsRoot() / Game / "owners_tried_2.txt", std::ios::app);
+                    for (const auto& L : Asked) Out << Lower(L.front()) << '\n';
+                }
                 T.Detail(": " + Names.front() + (Note.empty() ? "" : ", " + Note));
             }
             Lk.lock();

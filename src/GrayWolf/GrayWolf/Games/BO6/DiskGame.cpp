@@ -1351,6 +1351,12 @@ namespace
             return Root.empty() ? IDiskGame::InstallOfZone(Zone) : Root;
         }
 
+        // a zone in sp24 is the campaign's whichever is asked (its tables, its index), one in cod24 not
+        const DiskGame::IDiskGame& GameOfZone(const std::string& Zone) const override
+        {
+            return DiskGame::OfFolder(*this, Zone, { { "sp24", "bo6sp" }, { "cod24", "bo6" } });
+        }
+
         // (the index opens every zone, the multiplayer's 9 649 transient (_tr) ones included: a
         // map's transient zones and some of its models' meshes are there; 0.8 GB of fast files,
         // read by the index's workers)

@@ -264,6 +264,7 @@ namespace
                                         "same way and keeps them in the folder below. The game's own cache (xpak_cache) is read either way.\n"
                                         "Modern Warfare 4's Warzone cosmetic zones marked CDN in the zone list are downloaded the same way.");
             CdnFolderRow();
+            TempFolderRow();
         }
         if (Sounds)
             FormatRow("Sound format", "Also in Settings > Sounds", "##fmtsound", ExportFormats::SoundSetting, ExportFormats::SoundDefault,

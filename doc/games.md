@@ -40,7 +40,10 @@ assets by the name players know, whatever its punctuation (`AK-27`, `ak27`, `.35
 beside them. Names are English; every game with weapons has them except `codol`. They are matched by
 the assets' code names: an asset whose name does not hold one is not found.
 
-`_sp` / `sp` ids are the campaigns. A few games were tested on part of the game only:
+`_sp` / `sp` ids are the campaigns, other builds of their games. You need not choose: a zone in the
+campaign's own folder (`sp22`, `sp23`, `sp24`, `sp26`) is read as the campaign, with the campaign's
+materials, whichever of the two ids is given, and a multiplayer zone as multiplayer. One export can
+take both. A few games were tested on part of the game only:
 [below](#tested-on-part-of-the-game).
 
 **Warzone** has no install of its own: it is part of the Call of Duty HQ install, its content

@@ -43,6 +43,11 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                    "%LOCALAPPDATA%\\GrayWolf\\cdn). Those already in the default folder or in one used before are read from there, "
                    "not downloaded again; a folder that cannot be written downloads nothing and the report says so")
         ->group("Shared options");
+    App.add_option("--temp-dir", Options.TempDir,
+                   "The folder of GrayWolf's temporary files (install indexes, extracted zones...) for this run, made when missing "
+                   "(setting temp_dir; by default the system's, %TEMP%). One that cannot be used leaves the system's in use and the "
+                   "report says so (temp_dir_problem=)")
+        ->group("Shared options");
     App.add_option("--image-cache", Options.ImageCache,
                    "a folder of image files shared by exports of one game (a sweep over its maps): an image an earlier export "
                    "wrote in the same format, from the same install and GrayWolf build, is hard-linked from there instead of "

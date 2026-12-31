@@ -22,6 +22,9 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   that folder for the run (setting `cdn_dir`):
   [Full-size images](updates-and-network.md#full-size-images-from-the-games-cdn). In the report, `cdn_dir_problem=`
   says why the folder cannot be written; nothing is downloaded then.
+- `--temp-dir <folder>` keeps the temporary files (install indexes, extracted zones...) in that folder for the run
+  (setting `temp_dir`): [Temporary files](updates-and-network.md#temporary-files). In the report, `temp_dir_problem=` says
+  why it cannot be used; the run then uses `%TEMP%`. `--cache`, when given, still comes first for what it keeps.
 - `--name-filter a,b`: the assets whose name contains `a` or `b`, `=name` that name only. A weapon's
   whole in-game name (`AK-27`, `ak27`, `"ak 27"`) keeps the assets of its code name (`ar_kite`) too.
 - The output does not reach a pipe: use `--report <file>` to read a run's result from a script.

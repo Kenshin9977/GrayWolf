@@ -27,6 +27,7 @@
 #include "CliOptions.h"
 #include "CliCommands.h"
 #include "CliSupport.h"
+#include "TempFolder.h"
 
 #include <dbghelp.h>
 #include <filesystem>
@@ -45,11 +46,6 @@ static void CleanupFilesystem()
     std::filesystem::remove((std::filesystem::path(CurrentPath) / "latest_log.txt").string(), Ec);
     std::filesystem::remove((std::filesystem::path(CurrentPath) / "settings.dat").string(), Ec);
     std::filesystem::remove((std::filesystem::path(CurrentPath) / "Wraith.exe").string(), Ec);
-
-    // Old cache
-    std::filesystem::remove_all((std::filesystem::path(CurrentPath) / "data").string(), Ec);
-    // Old update cache
-    std::filesystem::remove_all((std::filesystem::path(CurrentPath) / "Temp").string(), Ec);
 }
 
 // Set once a CLI subcommand runs: no one is there to click a dialog, and a modal box on a crashed
@@ -335,6 +331,8 @@ static int RunHeadlessCli(int argc, char** argv, bool& CliInvoked)
     }
 
 
+    TempFolder::Start(Options.TempDir);   // before anything asks for a temporary folder, the GUI too
+
     if (App.get_subcommands().empty())
     {
         // No subcommand was invoked (a plain launch) - fall through to the classic GUI.
@@ -421,6 +419,8 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
             // the high mips Modern Warfare III, Black Ops 6 and 7 stream from their CDN (XSUBCache)
             { "cdn_images", "ask" },   // ask (the GUI asks once), on, off
             { "cdn_dir", "" },   // the folder they are kept in; empty: %LOCALAPPDATA%\GrayWolf\cdn (CdnObjects)
+            { "temp_dir", "" },   // the temporary files' folder; empty: the system's (TempFolder)
+            { "temp_cleanup", "on" },   // on, off: the old ones removed once a day (KeptFiles)
             { "patchnormals", "true" },
             { "patchcolor", "true" },
             { "showxanim", "true" },

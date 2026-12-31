@@ -87,6 +87,12 @@
     <ClCompile Include="CdnObjects.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TempFolder.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UserFolder.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="CoDAssets.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -223,6 +229,12 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CdnObjects.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TempFolder.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UserFolder.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CoDAssets.h">

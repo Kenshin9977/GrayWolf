@@ -622,7 +622,7 @@ namespace MWIIIFamily
         if (&Build == &Solo && !CampaignReadable(Error)) return nullptr;
         auto Zone = MakeZone(Path, Build);
         Zone->ServesPackages(std::move(Packages));
-        Zone->SetInstall(this, Options, Options.Install);
+        Zone->SetInstall(&GameOfZone(Path), Options, Options.Install);   // (its build's index)
         if (!Zone->Open(Error)) return nullptr;
         return Zone;
     }

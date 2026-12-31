@@ -12,13 +12,18 @@
 #include <vector>
 
 #include "CliSupport.h"
+#include "TempFolder.h"
 #include "SettingsManager.h"
 #include "Strings.h"
 #include "CliOptions.h"
 
 // Writes the report to the parent console when there is one, and to --report when asked
-void CliReport(const CliOptions& Options, const std::string& Report)
+void CliReport(const CliOptions& Options, const std::string& Text)
 {
+    // the temporary folder asked for not used: said in every report of lines (not in one that is a JSON document)
+    const bool Lines = Text.empty() || (Text[0] != '{' && Text[0] != '[');
+    const std::string Problem = Lines ? TempFolder::ReportLines() : std::string();
+    const std::string Report = Problem.empty() || Text.empty() || Text.back() == '\n' ? Text + Problem : Text + "\n" + Problem;
     if (AttachConsole(ATTACH_PARENT_PROCESS))
     {
         FILE* Out = nullptr;

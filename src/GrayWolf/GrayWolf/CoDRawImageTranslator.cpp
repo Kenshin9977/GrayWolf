@@ -25,6 +25,8 @@ std::unique_ptr<XImageDDS> CoDRawImageTranslator::TranslateBC(const std::unique_
     case 49: ImageDataFormat = ImageFormat::DDS_Standard_R8G8_UNORM; break;
     case 67: ImageDataFormat = ImageFormat::DDS_Standard_R9G9B9E5; break;
     case 34: ImageDataFormat = ImageFormat::DDS_Standard_R16G16_FLOAT; break;
+    case 42: ImageDataFormat = ImageFormat::DDS_Standard_R32_UINT; break;   // Vanguard's <map>_cutout_<n> (129x257 words)
+    case 54: ImageDataFormat = ImageFormat::DDS_Standard_R16_FLOAT; break;   // Vanguard's eye_irradiance_* and *fogsplineimage_*
     case 56: ImageDataFormat = ImageFormat::DDS_Standard_R16_UNORM; break;   // BO3's sstMinMax_* (written as BC1 before)
     // R16_UINT (MW4's 60x66 lookups, 0 to 65535): its bits as R16_UNORM, which a PNG keeps as 16-bit grey
     // (as an integer format every value past 0 saturates to white)

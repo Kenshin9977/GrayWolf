@@ -672,7 +672,7 @@ namespace
 
     // An Infinity Ward line element's extended def at A by its own type (OAT's FxTrailDef,
     // FxSparkFountainDef, FxSpotLightDef), keyed as the 64-bit games' (Games/IW/IwEffects.cpp
-    // Extended): CoD4's and World at War's trail (3) with an int split distance, MW2's and MW3's
+    // Extended): CoD4's (3) and World at War's (4) trail with an int split distance, MW2's and MW3's
     // with the inverse ones and their spark fountain (6), MW3's spot light (9); the original
     // 32-bit builds' trail with 4-byte pointers (vertCount 0x14, verts 0x18, indCount 0x1c, inds
     // 0x20: the iw4x86 table fe4090, iw5x86 fbbfd0)
@@ -680,7 +680,7 @@ namespace
     {
         if (A == 0) return;
         const bool Iw4 = MwLine(L);
-        if (Type == 3 && !Iw4)
+        if (Type == (L == EffectLayout::T4 ? 4 : 3) && !Iw4)
         {
             // scrollTimeMsec, repeatDist, splitDist, vertCount, verts, indCount, inds
             int32_t T[7];
@@ -689,7 +689,7 @@ namespace
                                     { "vertCount", T[3] }, { "indCount", T[5] } };
             TrailProfile(R, (uint32_t)T[4], T[3], (uint32_t)T[6], T[5], Out["trailDef"]);
         }
-        else if (Type == 3)
+        else if (Type == 3 && Iw4)
         {
             // ... invSplitTime, vertCount 0x14, verts 0x18, indCount 0x20, inds 0x28 (32-bit:
             // 0x1c, 0x20; 0x24 bytes)
@@ -746,17 +746,17 @@ namespace
         E C{};
         if (!R.Struct(A, C)) return false;
         // their types as Black Ops' (billboard, oriented, tail, trail, cloud, model, omni light,
-        // spot light, sound, decal, runner); World at War's spark cloud after the cloud, MW2's
-        // and MW3's spark cloud and fountain: sprites, named as theirs
+        // spot light, sound, decal, runner); World at War's line after the tail, MW2's and MW3's
+        // spark cloud and fountain after the cloud: sprites, named as theirs
         static const uint8_t Iw3Types[] = { 0, 1, 3, 5, 6, 7, 8, 9, 10, 11, 12 };
-        static const uint8_t T4Types[] = { 0, 1, 3, 5, 6, 0, 7, 8, 9, 10, 11, 12 };
+        static const uint8_t T4Types[] = { 0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
         static const uint8_t Iw4Types[] = { 0, 1, 3, 5, 6, 0, 0, 7, 8, 9, 10, 11, 12 };
         const bool T4 = L == EffectLayout::T4, Iw3 = L == EffectLayout::Iw3;
         const uint8_t* Types = Iw3 ? Iw3Types : T4 ? T4Types : Iw4Types;
         const size_t Count = Iw3 ? std::size(Iw3Types) : T4 ? std::size(T4Types) : std::size(Iw4Types);
         const auto X = BlackOpsOf(C, Types, Count);
         Out.update(Common(R, L, X));
-        if (C.ElemType == 5 && !Iw3) Out["type"] = "sparkCloud";
+        if (C.ElemType == 5 && !Iw3 && !T4) Out["type"] = "sparkCloud";
         if (C.ElemType == 6 && !Iw3 && !T4) Out["type"] = "sparkFountain";
         for (const char* Gone : { "rotationAxisPacked", "windInfluence", "fxAttached", "alphaFadeTimeMsec", "maxWindStrength",
                                   "spawnIntervalAtMaxWind", "lifespanAtMaxWind", "billboard", "billboardPivot", "spawnSound" })

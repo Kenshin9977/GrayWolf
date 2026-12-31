@@ -58,6 +58,9 @@ ask questions nothing is downloaded, and the export's result says how many image
 lower size and how to turn the download on. A string table may be downloaded once per game build
 ([Updates and network](updates-and-network.md#string-tables)).
 
+The server and its exports keep their temporary files in the `temp_dir` folder, or in the one of
+`--temp-dir <folder>` given to the server ([Temporary files](updates-and-network.md#temporary-files)).
+
 ## Reading these docs
 
 Each page here is short and stands alone: [Games](games.md) for what a game exports and the

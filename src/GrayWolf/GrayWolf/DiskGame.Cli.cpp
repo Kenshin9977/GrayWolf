@@ -703,7 +703,7 @@ namespace
             ExportOptions Indexing = O;
             Indexing.Indexing = true;
             std::string Why;
-            const auto Zone = Game->Open(Path, Indexing, Why);
+            const auto Zone = Game->GameOfZone(Path).Open(Path, Indexing, Why);
             if (!Zone) return Fail("the zone did not open: " + Why);
             WeighAll(*Zone, Weighed);
         }
@@ -877,7 +877,7 @@ namespace
         }
         if (Zones.empty()) return Fail("no zone in " + Input);
         const auto T0 = std::chrono::steady_clock::now();
-        auto Opened = Game->Open(Zones.front(), O, Error);
+        auto Opened = Game->GameOfZone(Zones.front()).Open(Zones.front(), O, Error);
         if (!Opened) return Fail("did not open: " + Error);
         auto* Z = dynamic_cast<ZonekitZone*>(Opened.get());
         if (Z == nullptr) return Fail("not a zonekit zone");

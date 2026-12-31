@@ -1454,9 +1454,48 @@ PartialScope::~PartialScope() { PartialWanted = Previous; }
 
 const Selection* PartialScope::Wanted() { return PartialWanted.get(); }
 
-Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vector<std::string>& Zones,
+const IDiskGame& OfFolder(const IDiskGame& Asked, const std::string& Zone, std::initializer_list<std::pair<const char*, const char*>> Builds)
+{
+    const std::string Folder = ExportNaming::Lower(fs::path(Zone).parent_path().filename().string());
+    for (const auto& [Its, Id] : Builds)
+        if (Folder == Its)
+            if (const IDiskGame* G = Find(Id)) return *G;
+    return Asked;
+}
+
+namespace
+{
+    // A build the run's zones are of (IDiskGame::GameOfZone): its tables, its first zone (whose install
+    // is its own), its install index's materials and what its zones need of it
+    struct Build
+    {
+        const IDiskGame* Game = nullptr;
+        std::string First;
+        std::set<Kind> Declared;
+        std::string ReaderKey;
+        std::optional<MaterialLookup> Materials;
+        Wanted Pending;
+    };
+    std::vector<Build> BuildsOf(const IDiskGame& Asked, const std::vector<std::string>& Zones)
+    {
+        std::vector<Build> Out;
+        const auto Add = [&Out](const IDiskGame& G, const std::string& Zone) {
+            if (std::none_of(Out.begin(), Out.end(), [&](const Build& B) { return B.Game == &G; })) Out.push_back({ &G, Zone, G.Kinds(), {}, {}, {} });
+        };
+        for (const auto& Z : Zones) Add(Asked.GameOfZone(Z), Z);
+        if (Out.empty()) Add(Asked, {});
+        return Out;
+    }
+}
+
+Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std::vector<std::string>& Zones,
               const Context& C, const ProgressFn& OnProgress, const std::atomic<bool>* Cancel)
 {
+    // zones all of one build are read as its game whichever was asked (a campaign's zone given to the
+    // multiplayer's id: its own index names what the zone leaves to others); the output folder stays
+    // the asked game's. Of several builds: each zone, and what it needs, by its own
+    std::vector<Build> Builds = BuildsOf(AskedGame, Zones);
+    const IDiskGame& Game = Builds.size() == 1 ? *Builds.front().Game : AskedGame;
     ExportOptions Options = Asked;   // ForcedSettings may change the sounds' format
     Totals T;
     Progress P;
@@ -1470,7 +1509,7 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     }
     // the image cache (--image-cache): what besides an image's content key decides its file, so
     // that an entry is never served to a run that would write other bytes: the game, its install's
-    // files (an update), this exe; the reader's tables added once a zone opened (ReaderKey below)
+    // files (an update), this exe; the reader's tables added once a zone opened (Build::ReaderKey)
     std::optional<ExportWriters::ImageCacheScope> ImageCache;
     if (!ExportWriters::ImageCacheDir().empty())
     {
@@ -1675,25 +1714,27 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     L.Wire(Run);
     std::vector<std::pair<std::function<void()>, std::string>> Later;   // Context::After: the work, what it does
     Run.OnAfter = [&Later](std::function<void()> Work, const std::string& What) { Later.emplace_back(std::move(Work), What); };
-    Wanted Pending;
-    std::string ReaderKey;
     // a model's name-only material headers, from the zones that define them (DiskGame.Materials.h);
     // the install index the first lookup builds (minutes, the first time) reported as it goes, not a
     // stall of the asset asking
     if (C.PullDependencies && !Zones.empty())
-    {
-        const MaterialLookup Lookup(Game, Options, !Options.Install.empty() ? Options.Install : Game.InstallOfZone(Zones.front()),
-                                                ReaderKey, T, [&](size_t Done, size_t Count) {
-                                                    Mon.Touch();
-                                                    if (!OnProgress) return;
-                                                    Progress I = P;
-                                                    I.Asset = "indexing the install, for materials other zones define: zone " +
-                                                              std::to_string(std::min(Done + 1, Count)) + "/" + std::to_string(Count);
-                                                    OnProgress(I);
-                                                });
-        Run.MaterialsElsewhere = Lookup;
-        Run.ReadElsewhere = [Lookup, &Run](const IDiskZone& Asking, const Selection& Wanted, const Context::ZoneReader& Read) { Lookup.Read(Asking, Wanted, Read, Run); };
-    }
+        for (Build& B : Builds)
+            B.Materials.emplace(*B.Game, Options, !Options.Install.empty() ? Options.Install : B.Game->InstallOfZone(B.First),
+                                B.ReaderKey, T, [&](size_t Done, size_t Count) {
+                                    Mon.Touch();
+                                    if (!OnProgress) return;
+                                    Progress I = P;
+                                    I.Asset = "indexing the install, for materials other zones define: zone " +
+                                              std::to_string(std::min(Done + 1, Count)) + "/" + std::to_string(Count);
+                                    OnProgress(I);
+                                });
+    // the run's zones look elsewhere in their own build's install from here on
+    const auto LookIn = [&Run](const Build& B) {
+        if (!B.Materials) return;
+        Run.MaterialsElsewhere = *B.Materials;
+        Run.ReadElsewhere = [Lookup = *B.Materials, &Run](const IDiskZone& Asking, const Selection& Wanted, const Context::ZoneReader& Read) { Lookup.Read(Asking, Wanted, Read, Run); };
+    };
+    LookIn(Builds.front());
     // the string cipher's table rebuilt from the install's zones when the game's profile has none
     // and neither the install index's build nor an earlier run kept one (about a minute, once per
     // install), its own phase on the progress, stopped by the run's cancel; only for a run of kinds
@@ -1702,7 +1743,7 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     std::vector<std::pair<const IDiskGame*, std::string>> Ciphered;
     if (NeedsStringCipher(C.Kinds))
         for (const auto& Z : Zones)
-            if (const IDiskGame& G = Game.GameOfZone(Z);
+            if (const IDiskGame& G = AskedGame.GameOfZone(Z);
                 G.CipherStrings() != nullptr && std::none_of(Ciphered.begin(), Ciphered.end(), [&](const auto& B) { return B.first == &G; }))
                 Ciphered.emplace_back(&G, Z);
     if (!Ciphered.empty())
@@ -1726,7 +1767,8 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         if (OnProgress) OnProgress(P);
     }
     // what the game's readers do not export is reported unsupported; with nothing left, no zone opens
-    const std::set<Kind> Declared = Game.Kinds();
+    std::set<Kind> Declared;
+    for (const Build& B : Builds) Declared.insert(B.Declared.begin(), B.Declared.end());
     bool Any = false;
     for (Kind K : C.Kinds)
         if (Declared.count(K)) Any = true;
@@ -1743,6 +1785,9 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
     for (size_t I = 0; Any && I < Zones.size() && !Cancelled(); I++)
     {
         const auto& Path = Zones[I];
+        const IDiskGame& Its = AskedGame.GameOfZone(Path);
+        Build& Own = *std::find_if(Builds.begin(), Builds.end(), [&](const Build& B) { return B.Game == &Its; });
+        if (Builds.size() > 1) LookIn(Own);
         P.Zone = I;
         P.ZoneName = fs::path(Path).stem().string();
         Notify(std::nullopt);
@@ -1766,7 +1811,7 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         else
         {
             if (Hold) C.Held->Zone.reset();
-            Zone = OpenZone(Game, Path, Options, Asked, Error, FirstS);
+            Zone = OpenZone(Its, Path, Options, Asked, Error, FirstS);
         }
         if (FirstS > 0)
         {
@@ -1789,11 +1834,11 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         {
             if (Stopped++ == 0) FirstStop = P.ZoneName + " (" + Why + ")";
         }
-        if (ReaderKey.empty()) ReaderKey = Zone->IndexKey();
-        if (ImageCache) ExportWriters::ImageCacheScope::More("reader " + ReaderKey);
+        if (Own.ReaderKey.empty()) Own.ReaderKey = Zone->IndexKey();
+        if (ImageCache) ExportWriters::ImageCacheScope::More("reader " + Own.ReaderKey);
         for (Kind K : AllKinds())
         {
-            if (!C.Kinds.count(K) || !Declared.count(K) || Cancelled()) continue;
+            if (!C.Kinds.count(K) || !Own.Declared.count(K) || Cancelled()) continue;
             // a run asking for a few assets: only the kinds it asks (as the dependencies' rounds do);
             // a map's or a sound bank's reader would write its whole kind
             if (C.Only && std::none_of(C.Only->begin(), C.Only->end(), [K](const AssetId& A) { return A.K == K; })) continue;
@@ -1820,9 +1865,9 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
             Mon.AddKind(KindName(K), S);
             Mon.Log("  " + P.ZoneName + " " + KindName(K) + ": " + S.Describe());
         }
-        ExportBrought(*Zone, P.ZoneName, Declared, Run, L, T, Cancelled, Mon);
+        ExportBrought(*Zone, P.ZoneName, Own.Declared, Run, L, T, Cancelled, Mon);
         Zone->Measures(T);   // after the exports, which measure too
-        if (OwnAnims && !T.Cancelled) NoteAnimZone(Game, *Zone, Path, L.Met, L.Asked, AnimZones);
+        if (OwnAnims && !T.Cancelled) NoteAnimZone(Its, *Zone, Path, L.Met, L.Asked, AnimZones);
         const auto Closing = std::chrono::steady_clock::now();
         // a partial open's needs may be its own assets it did not walk: it may be asked them
         const bool AskAgain = Zone->OpenedPartially();
@@ -1835,7 +1880,7 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
         Mon.AddTime("close", Seconds(Closing));
         for (const auto& A : L.Settle())
         {
-            auto& Not = Pending[A];
+            auto& Not = Own.Pending[A];
             if (!AskAgain) Not.insert(Stem(Path));
         }
     }
@@ -1850,14 +1895,15 @@ Totals Export(const IDiskGame& Game, const ExportOptions& Asked, const std::vect
                              ": the game's files may be newer than GrayWolf's tables for it (a game update)");
 
     // what a later zone exported is no dependency; the rest comes from the install
-    for (auto It = Pending.begin(); It != Pending.end();)
-        It = L.Exported.count(It->first) ? Pending.erase(It) : std::next(It);
-    if (C.PullDependencies && !Pending.empty() && !Cancelled())
+    for (Build& B : Builds)
     {
-        const std::string Install = !Options.Install.empty() ? Options.Install : Game.InstallOfZone(Zones.front());
+        std::erase_if(B.Pending, [&](const auto& W) { return L.Exported.count(W.first) != 0; });
+        if (!C.PullDependencies || B.Pending.empty() || Cancelled()) continue;
+        const std::string Install = !Options.Install.empty() ? Options.Install : B.Game->InstallOfZone(B.First);
+        if (Builds.size() > 1) LookIn(B);
         P.Zone = Zones.size() - 1;
         const auto Start = std::chrono::steady_clock::now();
-        PullDependencies(Game, Options, Install, ReaderKey, std::move(Pending), Run, L, T, P, OnProgress, Cancelled, Mon);
+        PullDependencies(*B.Game, Options, Install, B.ReaderKey, std::move(B.Pending), Run, L, T, P, OnProgress, Cancelled, Mon);
         Mon.AddTime("deps_total", Seconds(Start));
     }
     if (!Later.empty())

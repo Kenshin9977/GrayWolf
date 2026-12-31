@@ -4,6 +4,7 @@
 
 #include "CastReader.h"
 #include "CdnObjects.h"
+#include "TempFolder.h"
 #include "CliCommands.h"
 #include "CliOptions.h"
 #include "GameInstalls.h"
@@ -110,6 +111,7 @@ namespace
     fs::path g_Exe;           // this exe: every tool runs it
     fs::path g_OutRoot;       // every export writes under it
     std::string g_CdnDir;     // --cdn-dir as given to the server, for its children (empty: they read the setting)
+    std::string g_TempDir;    // --temp-dir, the same
     HANDLE g_Job = nullptr;   // the children; closing it (or this process dying) kills them
 
     const std::vector<std::string> kKinds = { "model", "anim", "image", "sound", "rawfile", "data", "localize", "map", "script", "material", "fx" };
@@ -183,6 +185,7 @@ namespace
         std::wstring Cmd = Quote(g_Exe.wstring());
         for (const auto& A : Args) Cmd += L" " + Quote(Wide(A));
         if (!g_CdnDir.empty()) Cmd += L" --cdn-dir " + Quote(Wide(g_CdnDir));
+        if (!g_TempDir.empty()) Cmd += L" --temp-dir " + Quote(Wide(g_TempDir));
         Cmd += L" --report " + Quote(ReportPath);
 
         SECURITY_ATTRIBUTES Sa{ sizeof(Sa), nullptr, TRUE };
@@ -569,6 +572,7 @@ namespace
             {
                 CdnSkipped += ToInt(R.Get("cdn_images_skipped", "0"));
                 if (CdnFolder.empty()) CdnFolder = R.Get("cdn_dir_problem", "");
+                if (const std::string Temp = R.Get("temp_dir_problem", ""); !Temp.empty()) S["temp_dir_problem"] = Temp;
             }
             if (!CdnFolder.empty()) S["cdn_dir_problem"] = CdnFolder;
             if (CdnSkipped > 0)
@@ -1683,6 +1687,8 @@ int RunMcp(const CliOptions& Options)
     g_Exe = fs::path(std::wstring(Self.data()));
     g_OutRoot = PickOutRoot(Options);
     if (!Options.CdnDir.empty()) g_CdnDir = CdnObjects::Dir();
+    if (!Options.TempDir.empty()) g_TempDir = TempFolder::Dir();
+    if (const std::string Problem = TempFolder::Problem(); !Problem.empty()) Mcp::Log(Problem);
     std::error_code Ec;
     fs::create_directories(g_OutRoot, Ec);
 

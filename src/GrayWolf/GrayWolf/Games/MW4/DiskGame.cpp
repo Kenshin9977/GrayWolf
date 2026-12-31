@@ -170,6 +170,11 @@ namespace
             static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::VideoHdr };
             return Own;
         }
+        // a zone in sp26 is the campaign's whichever is asked (its tables, its index), one in cod26 not
+        const DiskGame::IDiskGame& GameOfZone(const std::string& Zone) const override
+        {
+            return DiskGame::OfFolder(*this, Zone, { { "sp26", "mw4sp" }, { "cod26", "mw4" } });
+        }
         // video:3, the films' HDR and SDR-twin bits in their weight (read again from an index of video:2)
         int SideVersion(DiskGame::Kind K) const override { return K == DiskGame::Kind::Video ? 3 : Game::SideVersion(K); }
         // its maps by the presence strings (code_post_gfx's map table names mp_rex_nautical

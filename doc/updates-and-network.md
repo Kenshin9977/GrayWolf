@@ -98,6 +98,23 @@ report counts it (`films_not_downloaded`).
 
 ## Temporary files
 
-GrayWolf keeps what it worked out from the games in `%TEMP%\greyhound_*`, so that the next start and the next
-export are faster. Once a day, in the background, it removes what was not used for 30 days, and the oldest files
-of a folder that grew too large. You can delete these folders yourself while GrayWolf is closed: they are made again.
+GrayWolf keeps what it worked out from the games (install indexes, extracted zones, names...) in `greyhound_*` and
+`graywolf_*` folders, so that the next start and the next export are faster. They are in Windows' temporary folder
+(`%TEMP%`), or in the folder you choose, on any drive:
+
+- **GUI**: **Temporary files folder…** in **Settings > Temporary files**, and under **Downloads folder…** in the export
+  formats. It is used from the next start of GrayWolf.
+- `"temp_dir"` in `graywolf.json` (empty: `%TEMP%`; a relative path starts from GrayWolf's folder), or
+  `--temp-dir <folder>` for one run (a relative path starts from the current folder).
+
+The folder is made when missing. Everything temporary goes there, that of the programs GrayWolf starts (Blender, FFmpeg,
+the script decompilers) included. Nothing is moved or deleted when you change it: to keep the indexes already made, close
+GrayWolf and move the `greyhound_*` folders from the old folder into the new one; else they are made again. When the folder
+cannot be used (its drive is absent, no rights, a path over 120 characters, a name Windows' language settings cannot
+write), GrayWolf says so, uses `%TEMP%` for that run and keeps your setting; a command's report says it on a
+`temp_dir_problem=` line. `--cache <folder>` still takes the indexes and extracted zones of a run that gives it.
+
+Once a day, in the background, GrayWolf removes from its own folders what was not used for 30 days, and the oldest files
+of a folder that grew too large; the install indexes always stay. Untick **Clean up old temporary files** (same places, or
+`"temp_cleanup": "off"`) to keep everything: the folder then only grows. The working files a run makes for itself alone
+still go at its end. You can delete these folders yourself while GrayWolf is closed: they are made again.

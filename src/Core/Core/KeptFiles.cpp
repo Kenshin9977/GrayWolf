@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "KeptFiles.h"
+#include "SettingsManager.h"
 
 #include <Windows.h>
 
@@ -156,10 +157,14 @@ namespace
         }
     }
 
+    // the setting temp_cleanup ("Clean up old temporary files")
+    bool Wanted() { return SettingsManager::GetSetting("temp_cleanup", "on") != "off"; }
+
     // %TEMP%/greyhound_sweep.txt: held by the process sweeping, written once it is done (what it did).
     // A process that ends before leaves it unwritten: the next one goes on.
     void Sweep()
     {
+        if (!Wanted()) return;
         // (not THREAD_MODE_BACKGROUND_BEGIN: its reads and deletions, slowed, would hold the folder an export writes in)
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         std::error_code Ec;
@@ -172,6 +177,7 @@ namespace
         std::string Told;
         for (const Folder& Of : Folders())
         {
+            if (!Wanted()) return;   // turned off meanwhile: the next sweep goes on
             Count N;
             SweepFolder(Temp, Of, N);
             if (N.Seen == 0) continue;

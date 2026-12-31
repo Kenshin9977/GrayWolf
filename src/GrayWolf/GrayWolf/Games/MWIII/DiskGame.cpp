@@ -145,17 +145,16 @@ namespace
             }
             // the weapon assets as struct dumps: a weapon's name at 8, its definition inline behind 0x20
             // (no weapontunables asset), an attachment's name at 8; the fields the weapon stats prove
-            // named (StatsLayout; the campaign's build by offset only)
+            // named (StatsLayout)
             {
                 const auto& L = StatsLayout();
-                const auto Named = [&](const char* Type) { return S.Campaign ? std::map<std::string, DumpField>{} : IwWeaponStats::DumpFields(L, Type); };
+                const auto Named = [&](const char* Type) { return IwWeaponStats::DumpFields(L, Type); };
                 ExportsStructDumps(Kind::Weapons,
                                    { { "weapon", 8, Named("weapon") }, { "attachment", 8, Named("attachment") }, { "weaponaccuracy" },
                                      { "weapontrigger" }, { "weaponblueprint" }, { "attachmentblueprint" }, { "animpkg", -1, Named("animpkg") },
                                      { "suit" } },
                                    Decrypt);
             }
-            if (S.Campaign) return;
             // the weapon stats table: this zone's facts, then the table rebuilt from every zone's
             Exports(Kind::WeaponStats, [this](const Context& C, Totals& T) {
                 LearnPartModelNames();
@@ -174,6 +173,7 @@ namespace
                 };
                 IwWeaponStats::Export(StatsLayout(), V, fs::path(FastFilePath()).stem().string(), C, T);
             });
+            if (S.Campaign) return;
             // scriptbundle (0x30): its table at 0x10 {u32 count 0, keys' FNV-1a 64 8, script identifier
             // hashes 0x10, entries {u8 type, value at 8} 0x18}. The types as getscriptbundle's converter
             // 0x315a600 hands them to script: 1 and 2 an int (two adders with the same code), 3 a float,
@@ -225,7 +225,9 @@ namespace
         IwAnimOwners::Facts AnimOwnerFacts() const;
 
         // the weapon stats' layout (Games/IW/IwWeaponStats.h)
-        static const IwWeaponStats::Layout& StatsLayout();
+        const IwWeaponStats::Layout& StatsLayout() const { return S.Campaign ? CampaignStats() : MultiplayerStats(); }
+        static const IwWeaponStats::Layout& MultiplayerStats();
+        static const IwWeaponStats::Layout& CampaignStats();
         static std::unordered_map<uint64_t, std::string>& PartModelNames();
         void LearnPartModelNames() const;
 
@@ -412,7 +414,7 @@ namespace
         });
     }
 
-    const IwWeaponStats::Layout& MWIIIZone::StatsLayout()
+    const IwWeaponStats::Layout& MWIIIZone::MultiplayerStats()
     {
         static const IwWeaponStats::Layout L = [] {
             using F = IwWeaponStats::Field;
@@ -422,11 +424,7 @@ namespace
             // keys are); 16 slots at 0x58 + slot * 0x10 {u32 count 0, attachment ** 8} (0x640d390)
             L.WeaponName = 8, L.WeaponDef = 0x20, L.WeaponDisplay = 0x40, L.Slots = 0x58, L.SlotList = 8, L.SlotCountAt = 0, L.SlotCount = 16;
             L.DisplayIsKey = true, L.StringIdMask = HashMask;
-            L.LocalizeHash = [](const std::string& Key) {
-                uint64_t H = 0xCBF29CE484222325ull;
-                for (const char C : Key) H = (H ^ (uint8_t)std::tolower((unsigned char)C)) * 0x100000001B3ull;
-                return H & HashMask;
-            };
+            L.LocalizeHash = [](const std::string& Key) { return IwctxReaders::AssetHash(Key) & HashMask; };   // (a localize key's hash is an asset name's)
             // definition: class i32 0x39c (weaponclass, 0x640d890), base animation package 0xb8 (0x640e260)
             L.DefClass = 0x39c, L.DefAnimPkg = 0xb8;
             // weaponfiretime (0x6aa5cc0 -> 0x63fbbe0): definition 0x31c (0x334 under u8 0x3f3a and a player
@@ -522,6 +520,72 @@ namespace
                 "- clip_size: the i32 at 8 of an attachment's block 0x3a8 when >= 0, else (int)(clip x (1 + sum(attachment\n"
                 "  0x7f0 - 1))) (0x63f9fe0).\n"
                 "- The animation package overrides, the modifier table and the ADS overrides are not read for this game.\n";
+            return L;
+        }();
+        return L;
+    }
+
+    // The campaign's build: the same weapon (0x578, its slots and defaults as the multiplayer's), an
+    // older definition (0x3da8), attachment (0xa10) and animation package (0x688, its times 0x1a
+    // earlier). Each offset is read in the campaign's own exe (mwiii_sp_flat.exe), in the function that
+    // stands for the multiplayer's: the same instructions but for the offsets
+    const IwWeaponStats::Layout& MWIIIZone::CampaignStats()
+    {
+        static const IwWeaponStats::Layout L = [] {
+            using F = IwWeaponStats::Field;
+            constexpr auto Def = F::In::Def, Weapon = F::In::Weapon;
+            IwWeaponStats::Layout L = MultiplayerStats();
+            // slots 0x58 (0x5bbfad0), class 0x2ec (0x5bbff70), base package 0xb0 (0x5bc0960), fire time 0x270
+            // (0x5baeef0, 0x288 under u8 0x3c89), burst 0x320 (0x5bbfdd0), fire type 0x318 (0x5bc0ca0), clip
+            // (0x5baddb0), start ammo 0x524 (0x5bd7db0), max ammo 0x544 (0x5c870c0), ADS times (0x5ba6e50),
+            // reload type 0x344 (0x5bb9650), explosion radius 0x195c, 0x19f4 (0x5ba4940) when u8 0x2669
+            // (0x5ba4b89), sprint-out scale 0x284 (0x5b9ce90, 0x298 under u8 0x3c89)
+            L.DefClass = 0x2ec, L.DefAnimPkg = 0xb0;
+            L.FireTime = F(0x270, Def), L.BurstCount = F(0x320, Def), L.FireType = F(0x318, Def), L.ClipSize = F(0x4d8, Weapon),
+            L.StartAmmo = F(0x524, Def), L.MaxAmmo = F(0x544, Def), L.AdsTime = F(0x4b8, Weapon), L.AdsOutTime = F(0x4bc, Weapon),
+            L.ReloadType = F(0x344, Def), L.ExplosionRadius = F(0x195c, Def), L.ExplosionRadiusAlt = F(0x19f4, Def), L.ExplosionAlt = F(0x2669, Def),
+            L.SprintOutScale = F(0x284, Def);
+            // the damage records of 0x28 at D 0x100 (0x5bb7160, 0x5bba083: 0x178 in the other mode), the hit
+            // multipliers at D 0x2690 (0x5bb55a0; 0x26e8 the next set)
+            L.Damage = F(0x100, Def), L.Hit = F(0x2690, Def);
+            // attachment: clip scale 0x7d8, override block 0x398 (0x5baddb0), explosion block 0x4a0 (0x5ba4940);
+            // models counted at 0x170 (0x5bac4c0), at the multiplayer's places
+            L.AttClipScale = 0x7d8, L.AttClipOverride = 0x398, L.AttExplosion = 0x4a0, L.AttModelCount = 0x170;
+            // (reload_empty 0x5bd3930, reload 0x5bd5b10, start 0x5bd5a10, end 0x5bd3d10, sprint-outs 0x5bd7b40, 0x5bd8410)
+            L.PkgReloadEmpty = 0x52, L.PkgReload = 0x54, L.PkgReloadStart = 0x6a, L.PkgReloadEnd = 0x92, L.PkgSprintOut = 0x288, L.PkgSuperSprintOut = 0x28a;
+            L.Title = "Modern Warfare III (campaign) weapon stats";
+            L.Columns =
+                "\nThe campaign's weapons are in sp23\\global_sp_jup and its levels' zones, with their animation packages; the\n"
+                "display names in the language's zones. A value its zone was not read for stays empty: export those zones\n"
+                "into the same --out and the table is rebuilt from every facts file.\n\n"
+                "Columns and units (RVAs of mwiii_sp_flat.exe, the campaign's exe). One set per weapon, its fields in the\n"
+                "weapon (W) and its definition (D, behind weapon 0x20). Each is computed as the multiplayer's.\n"
+                "- fire_time_ms: D 0x270 (0x5baeef0; 0x288 in some states). rpm = 60000 / fire_time_ms.\n"
+                "- burst_count: D 0x320 (0x5bbfdd0). fire_type: D i32 0x318 (0x5bc0ca0): 0 auto, 2 burst, 5 beam, 1, 3, 4\n"
+                "  semi-auto.\n"
+                "- clip_size: W 0x4d8 (0x5baddb0). start_ammo: D 0x524 (0x5bd7db0). max_ammo: D 0x544 (0x5c870c0).\n"
+                "- reload_ms, reload_empty_ms: the base animation package (D 0xb0, 0x5bc0960), u16 0x54 (0x5bd5b10) and 0x52\n"
+                "  (0x5bd3930) of its time block, before attachments and perks; 0xffff is none (empty).\n"
+                "- reload_type: D 0x344 (0x5bb9650). For 1 (per round): reload_start_ms (u16 0x6a, 0x5bd5a10) and\n"
+                "  reload_end_ms (u16 0x92, 0x5bd3d10).\n"
+                "- sprint_to_fire_ms = max(1, (int)(u16 0x288 x D 0x284)) (0x5bd7b40, 0x5b9ce90), super_sprint_to_fire_ms the\n"
+                "  same with u16 0x28a (0x5bd8410).\n"
+                "- ads_time_ms: W 0x4b8, ads_out_time_ms: W 0x4bc (0x5ba6e50).\n"
+                "- explosion_radius_m: D 0x195c, or 0x19f4 when u8 D 0x2669 is set (0x5ba4940). Inches / 39.37. Empty when 0.\n"
+                "- damage_max .. damage_min at range_*: D 0x100, the first record (0x5bb7160, 0x5bba083). Ranges in inches /\n"
+                "  39.37, a range of 0 unused. The record at D 0x178 (the other mode) and the attachments' are not applied.\n"
+                "- hit_*: 22 f32 at D 0x2690 (0x5bb55a0), by hit location. The set at 0x26e8 and the attachments' are not\n"
+                "  applied.\n"
+                "- Not proven (empty): muzzle velocity, movement scales and speeds, raise, drop and reload add times.\n";
+            L.DefaultPartsNotes =
+                "\nweapon_default_parts.csv: the parts a weapon is built with when no blueprint is chosen: one row per default\n"
+                "attachment (W 0x2c0, 17 entries, 0x5bc0160), with that attachment's own models: the first of its xmodel arrays\n"
+                "+0x180 (view) and +0x178 (world), u32 +0x170 entries (0x5bac4c0). Empty: no model.\n";
+            L.AttachmentNotes =
+                "\nweapon_attachments.csv: each weapon with one attachment (every slot's list, 0x5bbfad0).\n"
+                "- clip_size: the i32 at 8 of an attachment's block 0x398 when >= 0, else (int)(clip x (1 + sum(attachment\n"
+                "  0x7d8 - 1))) (0x5baddb0).\n"
+                "- The animation package overrides, the modifier table and the ADS overrides are not read.\n";
             return L;
         }();
         return L;

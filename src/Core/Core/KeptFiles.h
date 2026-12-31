@@ -4,7 +4,8 @@
 
 // The files GrayWolf keeps between runs under %TEMP% (greyhound_resume, greyhound_names, ...), named
 // by a hash of what they were made from: a change of it (a table, a zone, where the exe is) leaves the
-// old file behind, which nothing asks for again. Swept here, for every such folder (KeptFiles.cpp lists them).
+// old file behind, which nothing asks for again. Swept here, for every such folder (KeptFiles.cpp lists them),
+// unless the setting temp_cleanup is off.
 namespace KeptFiles
 {
     // A kept file is about to be read or written: its last access is set (at most once a day; its time

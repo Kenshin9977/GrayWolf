@@ -207,8 +207,8 @@ namespace MWIIIFamily
     };
 
     // A title's game: its multiplayer's zones, or its campaign's (another build, its own profile). A zone
-    // in the campaign's folder reads as the campaign's whichever is asked; the game picks the install
-    // index (each indexes its own zones)
+    // in the campaign's folder reads as the campaign's whichever is asked, its install index too
+    // (GameOfZone; each indexes its own zones)
     // a weapon part's transient zone (mp_av_, mp_aw_, mp_ww_, mp_wv_ ... _tr), whose models the index lists
     bool WeaponPartZone(const std::string& Zone);
 

@@ -163,6 +163,8 @@
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="CdnObjects.cpp" />
+    <ClCompile Include="TempFolder.cpp" />
+    <ClCompile Include="UserFolder.cpp" />
     <ClCompile Include="CoDAssets.cpp" />
     <ClCompile Include="LiveGames.cpp" />
     <ClCompile Include="LiveExport.cpp" />
@@ -365,6 +367,8 @@
     <ClInclude Include="AppLog.h" />
     <ClInclude Include="CascFileSystem.h" />
     <ClInclude Include="CdnObjects.h" />
+    <ClInclude Include="TempFolder.h" />
+    <ClInclude Include="UserFolder.h" />
     <ClInclude Include="CoDAssets.h" />
     <ClInclude Include="LiveExport.h" />
     <ClInclude Include="PackageFileMode.h" />

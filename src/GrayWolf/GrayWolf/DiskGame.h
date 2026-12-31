@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -23,6 +24,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json_fwd.hpp>
@@ -927,9 +929,9 @@ namespace DiskGame
         // pulled from. By default the zone's folder; a game whose zones sit in a subfolder of the
         // install (Black Ops 6's cod24\, sp24\) names the install above it.
         virtual std::string InstallOfZone(const std::string& Zone) const;
-        // The game whose build a zone is of: a title's other one when it opens that one's zones too (a
-        // campaign zone given to its multiplayer's id). A run reads a zone's strings with the cipher of
-        // that game (EnsureStringCipher). By default this one.
+        // The game whose build a zone is of: a title's other one for a zone of its folder (a campaign
+        // zone given to its multiplayer's id, OfFolder). A run opens the zone with that game, pulls what
+        // it needs from that game's index and reads its strings with that game's cipher. By default this one.
         virtual const IDiskGame& GameOfZone(const std::string&) const { return *this; }
         // The language a zone is of, a Languages code ("" for a zone of no language): by default
         // the language folder it is in or its name's first word (Languages::OfZone). A run whose
@@ -1023,6 +1025,9 @@ namespace DiskGame
     };
     const std::vector<const IDiskGame*>& Games();
     const IDiskGame* Find(const std::string& IdOrAlias);
+    // The game of the build whose folder Zone sits in ({"sp24", "bo6sp"}: a title's folders and their
+    // games, lower case), Asked when it sits in none: what a title's GameOfZone answers
+    const IDiskGame& OfFolder(const IDiskGame& Asked, const std::string& Zone, std::initializer_list<std::pair<const char*, const char*>> Builds);
     // The game a zone (or the first .ff under a folder) belongs to, by magic and version.
     const IDiskGame* Detect(const std::string& Input);
 

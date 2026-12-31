@@ -10,7 +10,8 @@
 #include "ImGuiUpdates.h"      // Settings > Updates, the new-version banner
 #include "ImGuiBlender.h"      // Settings > Blender
 #include "CdnObjects.h"         // the full-size images' question
-#include "ImGuiDialogs.h"      // the downloads folder
+#include "ImGuiDialogs.h"      // the downloads folder, the temporary files'
+#include "TempFolder.h"
 #include "ProjectLinks.h"      // GitHub, Discord, Ko-fi at the bar's right end
 
 #include "imgui.h"
@@ -22,7 +23,8 @@ namespace ShellUi
 {
     // Settings > Sounds: the format every export writes sounds in (setting exportsnd, what
     // --audio-format sets for one run; ExportWriters::WriteSound)
-    static void DrawSoundSettingsMenu()
+    // Settings > Temporary files
+    static void DrawSoundAndTempSettingsMenus()
     {
         if (!ImGui::BeginMenu("Settings")) return;   // appended to the Settings menu ImGuiUpdates opens
         if (ImGui::BeginMenu("Sounds"))
@@ -34,6 +36,11 @@ namespace ShellUi
                 if (ImGui::MenuItem(F.Label, nullptr, Current == F.Setting)) SettingsManager::SetSetting(ExportFormats::SoundSetting, F.Setting);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", F.Tip);
             }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Temporary files"))
+        {
+            TempFolderRow();
             ImGui::EndMenu();
         }
         ImGui::EndMenu();
@@ -48,7 +55,7 @@ namespace ShellUi
             DrawUpdatesMenu();
             DrawBlenderSettingsMenu();
             DrawScreenshotSettingsMenu();
-            DrawSoundSettingsMenu();
+            DrawSoundAndTempSettingsMenus();
             if (ImGui::BeginMenu("Help"))
             {
                 if (ImGui::MenuItem("Search syntax")) OpenHelp = true;
@@ -143,6 +150,12 @@ namespace ShellUi
         static const bool Attached = (CdnObjects::AttachAsker(), true);
         (void)Attached;
         TakePickedCdnFolder();   // (also picked under the export formats)
+        TakePickedTempFolder();
+        static const bool Told = [] {
+            if (const std::string Problem = TempFolder::Problem(); !Problem.empty()) UiAsync::Notify("Warning: " + Problem, true);
+            return true;
+        }();
+        (void)Told;
         if (const std::string Problem = CdnObjects::TakeDirNotice(); !Problem.empty()) UiAsync::Notify("Not downloaded: " + Problem, true);
         std::string Host;
         const bool Asked = CdnObjects::Question(Host);

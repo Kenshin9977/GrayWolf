@@ -19,7 +19,7 @@ per asset under its zone. Vanguard has `techsets` alone yet.
 | `aitypes` | each AI type and the name of its settings bundle (JSON) | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | ~ | ~ | ~ | ~ | ✓ | ✓ |
 | `scriptables` | scriptable assets as struct dumps (JSON) | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | ✓ | – | – | ✓ | ✓ | ✓ |
 | `weapons` | the weapon assets (tunables, accuracy, attachments...) as struct dumps (JSON) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | – | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `weaponstats` | each weapon's stats in game units, with their units and formulas (CSV, JSON) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ~ | ~ | ~ | ~ | ✓ | ~ |
+| `weaponstats` | each weapon's stats in game units, with their units and formulas (CSV, JSON) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ~ | ~ | ✓ | ~ |
 
 ~: multiplayer and zombies only, not the campaign.
 
@@ -40,6 +40,7 @@ per asset under its zone. Vanguard has `techsets` alone yet.
 | CoD Online | struct dumps of weapons and attachments | its WeaponDef (no start or max ammo: the game mode sets them) | `localized_code_post_gfx_mp` (guns in `common_mp`) |
 | Black Ops 4 | struct dumps | the weapon layouts the `gdt` kind ports, in Black Ops III's units | `<lang>_core_ui` (guns in `core_ui`) |
 | Cold War | struct dumps | same | `<lang>_core_common` (guns in `core_common`, `zm_common`, `mp_common`) |
+| Modern Warfare III | struct dumps | the exes' proven fields, the multiplayer's and the campaign's (campaign: no muzzle velocity, movement speeds, raise and drop times) | |
 | Modern Warfare 4 | struct dumps | the multiplayer exe's proven fields (none for the campaign) | |
 
 Notes:

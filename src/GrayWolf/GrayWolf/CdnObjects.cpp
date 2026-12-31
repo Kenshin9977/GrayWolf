@@ -7,6 +7,7 @@
 #include "MappedFile.h"
 #include "SettingsManager.h"
 #include "Strings.h"
+#include "UserFolder.h"
 #include "WebClient.h"
 
 #include <chrono>
@@ -46,28 +47,17 @@ namespace
         return Root / "GrayWolf" / "cdn";
     }
 
-    // A folder as a setting names it (UTF-8): a relative one from the exe's folder, no separator at
-    // its end; empty: the default
+    // A folder as a setting names it (UserFolder::Of); empty: the default
     std::filesystem::path FolderOf(const std::string& Setting)
     {
         if (Setting.empty()) return DefaultFolder();
-        std::filesystem::path P;
-        try { P = Strings::ToUnicodeString(Setting); }
-        catch (const std::range_error&) { P = Setting; }
-        if (P.has_root_name() && !P.has_root_directory()) P = P.root_name() / L"/" / P.relative_path();   // "E:"
-        if (P.is_relative()) P = std::filesystem::path(FileSystems::GetApplicationPath()) / P;
-        P = P.lexically_normal();
-        return P.has_filename() || !P.has_relative_path() ? P : P.parent_path();
+        return UserFolder::Of(Setting);
     }
 
     std::filesystem::path Folder() { return FolderOf(SettingsManager::GetSetting(DirSetting, "")); }
 
-    std::string Utf8(const std::filesystem::path& P) { return Strings::ToNormalString(P.wstring()); }
-
-    bool Same(const std::filesystem::path& A, const std::filesystem::path& B)
-    {
-        return _wcsicmp(A.c_str(), B.c_str()) == 0;
-    }
+    using UserFolder::Same;
+    using UserFolder::Utf8;
 
     void AddFolder(std::vector<std::filesystem::path>& To, const std::filesystem::path& P)
     {
@@ -113,38 +103,6 @@ namespace
         AddFolder(All, DefaultFolder());
         for (auto& P : All) P = P / std::filesystem::path(Base).filename() / (ExportNaming::Hex16(Key) + ".bin");
         return All;
-    }
-
-    // Why nothing can be written into Dir (not made yet: into the folder it would be made in), as
-    // its drive and rights say, nothing written; empty: it can
-    std::string Obstacle(const std::filesystem::path& Dir)
-    {
-        const auto Why = [](DWORD Error) -> std::string {
-            switch (Error)
-            {
-            case ERROR_ACCESS_DENIED: return "access is denied";
-            case ERROR_WRITE_PROTECT: return "it is write-protected";
-            case ERROR_NOT_READY: return "the drive is not ready";
-            default: return std::format("Windows error {}", Error);
-            }
-        };
-        for (std::filesystem::path At = Dir;; At = At.parent_path())
-        {
-            const DWORD Attributes = GetFileAttributesW(At.c_str());
-            if (Attributes == INVALID_FILE_ATTRIBUTES)
-            {
-                const DWORD Error = GetLastError();
-                if (Error != ERROR_FILE_NOT_FOUND && Error != ERROR_PATH_NOT_FOUND) return Why(Error);
-                if (!At.has_relative_path() || At == At.parent_path()) return "there is no " + Utf8(At);
-                continue;
-            }
-            if ((Attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return Utf8(At) + " is a file";
-            const HANDLE H = CreateFileW(At.c_str(), FILE_ADD_SUBDIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-            if (H == INVALID_HANDLE_VALUE) return Why(GetLastError());
-            CloseHandle(H);
-            return std::string();
-        }
     }
 
     // The folder's state as last looked at: again after 2 s, or 30 s after a write that failed
@@ -587,7 +545,7 @@ std::string CdnObjects::DirProblem()
         if (Same(Looked.Dir, Dir) && Now < Looked.Until) return Looked.Problem;
     }
     // (not under the lock: a sleeping drive takes seconds to answer)
-    const std::string Why = Obstacle(Dir);
+    const std::string Why = UserFolder::Obstacle(Dir);
     std::lock_guard<std::mutex> Lock(FolderLock);
     Looked = { Dir, Why.empty() ? std::string() : ProblemText(Dir, Why), Now + std::chrono::seconds(2) };
     return Looked.Problem;
@@ -766,7 +724,7 @@ std::string CdnObjects::SelfTest()
     // a folder under a file cannot be made
     std::vector<wchar_t> Exe(32768);
     GetModuleFileNameW(nullptr, Exe.data(), (DWORD)Exe.size());
-    if (Obstacle(std::filesystem::path(Exe.data()) / "x").empty()) Failures += "FAIL cdn folder: one under a file taken as writable\n";
+    if (UserFolder::Obstacle(std::filesystem::path(Exe.data()) / "x").empty()) Failures += "FAIL cdn folder: one under a file taken as writable\n";
     SettingsManager::ClearRunSetting(DirSetting);
     SettingsManager::ClearRunSetting(EarlierSetting);
     return Failures;
