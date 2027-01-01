@@ -37,6 +37,10 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   ([Black Ops III Mod Tools](export-formats.md#black-ops-iii-mod-tools)).
 - `--bo3-skeleton` with `--type model`: each character's bones on Black Ops III's axes
   ([Export formats](export-formats.md#black-ops-iii-mod-tools))
+- `--with-pieces=off` with `--type model`: a character the game dresses with separate models without its
+  whole `<body>_COMPLETE` model ([Characters in pieces](games.md#notes-kind-by-kind); written by default).
+- `--join-models` with `--assets`: the picked models that fit one skeleton also as one file,
+  `<body>_ASSEMBLED` ([Whole characters](export-formats.md)); the models of one run, so of one zone or install folder.
 - `--model-hitboxes` with `--type model`: also each model's hitboxes, `<model>_HITBOX`
   ([Hitboxes](export-formats.md#hitboxes); Black Ops III, Black Ops 4).
 - `--camo <name>` with `--type model`: the weapon camo the models wear, by its name or its display name,
@@ -104,6 +108,10 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
   `<out>/<game>/videos/` ([Videos](games.md)); `--video-hdr sdr|hdr` picks how Modern Warfare 4's HDR
   films are written (the game's SDR version or SDR MP4, or as stored with an HDR10 MP4). `disk-where`
   marks an HDR film's `film` column with `hdr` (`hdr_sdr_twin` when the game holds it in SDR too).
+- `zone-preview-check <zone.ff> --game <id> [--install <dir>] [--limit N] --report <file>`: whether an
+  asset of each kind the zone holds is read alone, as a preview asks it, or with its whole zone.
+- `--one-by-one` (with `disk-export --assets a,b,c`): each asset exported by a run of its own in the same
+  process, as the app's previews do; the report gives the time of each one's stages.
 - `ui <dir>`: the asset browser on a folder of exports. `index-assets` / `query-assets`: a
   searchable index of an export and saved filters.
 - `open-map`: a map in Blender ([Maps](maps.md#opening-a-map-in-blender)).

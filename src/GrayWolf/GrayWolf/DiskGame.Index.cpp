@@ -9,6 +9,7 @@
 // read once and written as one. Its types are the kinds' names, a type's id the kind's value.
 
 #include "DiskGame.h"
+#include "StageClock.h"
 #include "DiskGameSizes.h"
 #include "ExportNaming.h"
 #include "ExportWriters.h"
@@ -25,10 +26,12 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <shared_mutex>
 #include <sstream>
 #include <unordered_map>
 #include <string_view>
@@ -1040,7 +1043,7 @@ std::vector<size_t> ZoneIndex::PartIn(const std::string& Type, uint64_t Hash) co
 
 namespace
 {
-    std::shared_ptr<const ZoneIndex::Reporter> Reporting();
+    std::shared_ptr<const ZoneIndex::Reporter> Reporting(const ExportOptions& Options);
 
     // An index kept before a side kind (or before its version: SideKinds) is not made again: the
     // zones that may hold one (IDiskGame::IndexRereads) read again, their assets of those kinds and
@@ -1054,7 +1057,7 @@ namespace
         const std::string Versions = SideVersions(Game, Shelf);
         const std::string Beside = File + Shelf.Suffix;
         const auto Begin = Clock::now();
-        const auto Told = Reporting();
+        const auto Told = Reporting(Options);
         const auto Log = Told && Told->Log ? Told->Log : std::function<void(const std::string&)>();
         // one process reads them at a time (its own lock, apart from the build's: For holds that
         // one while it calls this); one that waited finds the side file made
@@ -1306,8 +1309,11 @@ namespace
     std::mutex ReporterLock;
     std::shared_ptr<const ZoneIndex::Reporter> CurrentReporter;
 
-    std::shared_ptr<const ZoneIndex::Reporter> Reporting()
+    // The run's reporter; none behind the GUI (IndexInBackground): the run there is a preview's or an
+    // export's going on beside it, which neither logs that work, steps for it nor cancels it
+    std::shared_ptr<const ZoneIndex::Reporter> Reporting(const ExportOptions& Options)
     {
+        if (Options.IndexInBackground) return nullptr;
         const std::lock_guard<std::mutex> G(ReporterLock);
         return CurrentReporter;
     }
@@ -1450,16 +1456,36 @@ std::string InstallFilesStamp(const IDiskGame& Game, const ExportOptions& Option
     return ListedFilesStamp(Install, Names);
 }
 
-ZoneIndex::ReporterScope::ReporterScope(Reporter R)
+struct ZoneIndex::ReporterScope::Gate
 {
+    std::shared_mutex Lock;   // shared by the calls going on, whole to end them
+    bool Live = true;
+};
+
+ZoneIndex::ReporterScope::ReporterScope(Reporter R) : Told(std::make_shared<Gate>())
+{
+    const auto WhileLive = [this]<class... A>(std::function<void(A...)>& F) {
+        if (!F) return;
+        F = [G = Told, Call = std::move(F)](A... Given) {
+            const std::shared_lock<std::shared_mutex> L(G->Lock);
+            if (G->Live) Call(Given...);
+        };
+    };
+    WhileLive(R.Log);
+    WhileLive(R.Step);
+    WhileLive(R.Finished);
     const std::lock_guard<std::mutex> G(ReporterLock);
     CurrentReporter = std::make_shared<const Reporter>(std::move(R));
 }
 
 ZoneIndex::ReporterScope::~ReporterScope()
 {
-    const std::lock_guard<std::mutex> G(ReporterLock);
-    CurrentReporter.reset();
+    {
+        const std::lock_guard<std::mutex> G(ReporterLock);
+        CurrentReporter.reset();
+    }
+    const std::unique_lock<std::shared_mutex> L(Told->Lock);
+    Told->Live = false;
 }
 
 std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install,
@@ -1467,10 +1493,14 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
                                           const std::atomic<bool>* Cancel, std::string& Error, bool AcceptUnweighed)
 {
     const auto Start = std::chrono::steady_clock::now();
+    const StageClock::Stage Timed("install index");
     auto Out = std::unique_ptr<ZoneIndex>(new ZoneIndex());
     Out->Owner = &Game;
     std::vector<std::string> Names;
-    if (!Game.IndexedZones(Install, Options, Names, Error)) return nullptr;
+    {
+        const StageClock::Stage Listing("install index: zones listed");
+        if (!Game.IndexedZones(Install, Options, Names, Error)) return nullptr;
+    }
     Game.OodleFromInstall() ? Siren::AddSearchDir(fs::path(Install).wstring()) : Siren::NeverSearch(fs::path(Install).wstring());
     std::string Stamp;
     const auto KeyOf = [&](int Version) {
@@ -1481,16 +1511,23 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
     };
     const std::string File = KeptFile(Game, Options, Install, ".gwi");
     // the folders' listings first (ListedFilesStamp), each file's own record when they miss
-    Stamp = ListedFilesStamp(Install, Names);
+    {
+        const StageClock::Stage Stamping("install index: files' stamp");
+        Stamp = ListedFilesStamp(Install, Names);
+    }
     if (Out->Ix.LoadMapped(File, KeyOf(Format)) && Out->Ix.Zones().size() == Names.size())
     {
+        const StageClock::Stage Side("install index: side file");
         Out->File = File;
         Out->BuildTimes += SideUpgrade(Game, Options, Install, Names, File, Types(), KeyOf(Format), Step, Cancel);
         Out->Took();
         Out->Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count();
         return Out;
     }
-    Stamp = FilesStamp(Install, Names);
+    {
+        const StageClock::Stage Stamping("install index: files' stamp, one by one");
+        Stamp = FilesStamp(Install, Names);
+    }
     const std::string Key = KeyOf(Format);
     const std::string TextFile = KeptFile(Game, Options, Install, ".idx");   // the text index of before
     Out->File = File;
@@ -1513,7 +1550,7 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
     // made just below and reads it. A killed holder's lock goes with its process.
     wolff::IndexLock Building;
     {
-        const auto Told = Reporting();
+        const auto Told = Reporting(Options);
         if (!Building.Acquire(File + ".lock", Cancel || !Told ? Cancel : Told->Cancel, [&] {
                 if (Told && Told->Log) Told->Log("install index: another GrayWolf is making it, waiting for it");
             }))
@@ -1540,7 +1577,7 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
     Out->Built = true;
     std::error_code Had;
     const bool Stale = fs::exists(File, Had) || fs::exists(TextFile, Had);
-    const auto Report = Reporting();
+    const auto Report = Reporting(Options);
     if (Report && Report->Log)
         Report->Log(Stale ? "install index out of date (the game's files changed since it was made, or GrayWolf's readers did): "
                             "made again, once, " + std::to_string(Names.size()) + " zones"
@@ -1744,5 +1781,100 @@ std::unique_ptr<ZoneIndex> ZoneIndex::For(const IDiskGame& Game, const ExportOpt
     }
     Out->BuildTimes += "index_seconds_cipher=" + std::to_string(Since(Fitting)) + "\n";
     return Done();
+}
+
+namespace
+{
+    // One zone, a model in it; OnOpen called as it is opened
+    struct TestZone : IDiskZone
+    {
+        const std::string Called = "one";
+        const std::string& Name() const override { return Called; }
+        bool WalkedToEnd() const override { return true; }
+        void Defines(std::vector<AssetId>& Out) const override { Out.push_back({ Kind::Model, "a_model" }); }
+    };
+    struct TestGame : IDiskGame
+    {
+        std::function<void()> OnOpen;
+        const char* Id() const override { return "index_selftest"; }
+        const char* Title() const override { return "Index self-test"; }
+        const char* Engine() const override { return "TEST"; }
+        std::unique_ptr<IDiskZone> Unopened() const override { return std::make_unique<TestZone>(); }
+        bool IndexWeighsSounds() const override { return false; }
+        bool IndexedZones(const std::string&, const ExportOptions&, std::vector<std::string>& Names, std::string&) const override
+        {
+            Names = { "one.ff" };
+            return true;
+        }
+        bool ResolveZones(const std::string& Install, const std::vector<std::string>& Names, const ExportOptions&, std::vector<std::string>& Out,
+                          std::string&) const override
+        {
+            for (const auto& N : Names) Out.push_back((fs::path(Install) / N).string());
+            return true;
+        }
+        std::unique_ptr<IDiskZone> Open(const std::string&, const ExportOptions&, std::string&) const override
+        {
+            if (OnOpen) OnOpen();
+            return std::make_unique<TestZone>();
+        }
+    };
+}
+
+std::string ReporterSelfTest(const std::string& Dir)
+{
+    std::string Failures;
+    // what a run is told of an index made (or its side file caught up) on another thread, the run ending
+    // while that thread has a zone open (Outlives), or after it
+    struct Heard
+    {
+        std::atomic<bool> Ended{ false };
+        std::atomic<size_t> During{ 0 }, After{ 0 };
+        void operator()() { (Ended.load() ? After : During)++; }
+    };
+    size_t Nth = 0;
+    const auto Run = [&](bool Upgrade, bool Background, bool Outlives) {
+        const std::string What = std::string(Upgrade ? "side file" : "index") + (Background ? ", in the background" : "") + (Outlives ? ", past its run" : "");
+        TestGame Game;
+        ExportOptions O;
+        O.Cache = (fs::path(Dir) / std::to_string(Nth++)).string();
+        O.IndexInBackground = Background;
+        std::string Error;
+        if (Upgrade)
+        {
+            if (!ZoneIndex::For(Game, O, Dir, "key", nullptr, nullptr, Error)) Failures += "FAIL ReporterSelfTest: no index (" + Error + ")\n";
+            std::error_code Ec;
+            fs::remove(KeptFile(Game, O, Dir, ".gwi.side"), Ec);
+        }
+        Heard Told;
+        std::promise<void> Opened, Ended;
+        std::once_flag Once;
+        Game.OnOpen = [&] {
+            std::call_once(Once, [&] {
+                Opened.set_value();
+                if (Outlives) Ended.get_future().wait();
+            });
+        };
+        auto Scope = std::make_unique<ZoneIndex::ReporterScope>(ZoneIndex::Reporter{
+            [&](const std::string&) { Told(); }, [&](size_t, size_t) { Told(); }, [&] { Told(); }, nullptr });
+        bool Made = false;
+        std::thread Other([&] {
+            const auto Ix = Upgrade ? ZoneIndex::Kept(Game, O, Dir, true) : ZoneIndex::For(Game, O, Dir, "key", nullptr, nullptr, Error);
+            Made = Ix && Ix->SideKept();
+        });
+        Opened.get_future().wait();
+        if (!Outlives) Other.join();
+        Scope.reset();
+        Told.Ended = true;
+        Ended.set_value();
+        if (Outlives) Other.join();
+        if (!Made) Failures += "FAIL ReporterSelfTest: " + What + ": not made\n";
+        if (Told.After.load() != 0) Failures += "FAIL ReporterSelfTest: " + What + ": told a run that ended (" + std::to_string(Told.After.load()) + " times)\n";
+        if ((Told.During.load() != 0) == Background)
+            Failures += "FAIL ReporterSelfTest: " + What + ": " + (Background ? "told a run it is no part of\n" : "its run was told nothing\n");
+    };
+    for (const bool Upgrade : { false, true })
+        for (const bool Background : { false, true })
+            for (const bool Outlives : { false, true }) Run(Upgrade, Background, Outlives);
+    return Failures;
 }
 }

@@ -32,6 +32,7 @@
 #include "Games/IW/IwctxAnimOwners.h"
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwLanguageNames.h"
+#include "Games/IW/IwPieces.h"
 #include "Games/IW/IwSky.h"
 #include "Games/IW/IwTerrain.h"
 #include "Games/IW/IwVision.h"
@@ -284,21 +285,22 @@ namespace
         void ExportSounds(const DiskGame::Context& C, DiskGame::Totals& T)
         {
             std::vector<IwctxReaders::SoundEntry> Found;
-            if (const size_t N = FindSounds(Found)) Counter("sounds_named_by_language") += N;
+            if (const size_t N = FindSounds(Found, OpenedPartially() ? C.Only.get() : nullptr)) Counter("sounds_named_by_language") += N;
             for (auto& E : Found) E.Address = Live().Addr((uint64_t)E.Pos);
             IwctxReaders::ExportSounds(C, T, Name(), Found);
         }
 
-        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out) const override
+        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out, std::vector<int64_t>* At) const override
         {
             std::vector<IwctxReaders::SoundEntry> Found;
             FindSounds(Found);
-            IwctxReaders::TellSounds(Image(), Found, Out);
+            IwctxReaders::TellSounds(Image(), Found, Out, At);
             return true;
         }
 
         // the zone's sndassets, named; how many another language's name named
-        size_t FindSounds(std::vector<IwctxReaders::SoundEntry>& Found) const
+        // (Only: the sounds a zone read for them alone is asked)
+        size_t FindSounds(std::vector<IwctxReaders::SoundEntry>& Found, const DiskGame::Selection* Only = nullptr) const
         {
             static IwLanguageNames ByLanguage({ std::begin(GameBlackOps7::Languages), std::end(GameBlackOps7::Languages) });
             std::vector<uint64_t> Hashes;
@@ -310,7 +312,7 @@ namespace
                                       At<uint16_t>(Image(), I.Pos + GameBlackOps7::SoundRate), At<uint32_t>(Image(), I.Pos + GameBlackOps7::SoundFrames), I.Pos,
                                       At<uint8_t>(Image(), I.Pos + IwctxReaders::SoundChannels) });
                 }
-            return ByLanguage.Rename(Hashes, Found);
+            return ByLanguage.Rename(Hashes, Found, Only);
         }
 
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
@@ -326,6 +328,15 @@ namespace
 
         // its characters' bodies and heads, of the zone and those served beside it (IwctxAnimOwners::BodyHeads)
         std::vector<std::pair<std::string, std::vector<std::string>>> CharacterHeads() override;
+
+        // the models its scriptable attaches (Games/IW/IwPieces.h)
+        std::vector<WornPiece> WornPieces(int64_t Pos) override
+        {
+            std::vector<WornPiece> Out;
+            for (const auto& P : IwPieces::Of(IwPieces::BlackOps7, [this](uint64_t A, uint64_t N) { return Locate(A, N); }, Live().Addr((uint64_t)Pos)))
+                Out.push_back({ Mapped(P.Model) ? AssetName(DiskGame::Kind::Model, (int64_t)(P.Model - Live().Origin())) : GameBlackOps7::HashName("xmodel", P.Model), P.Tag });
+            return Out;
+        }
 
         // its string tables, and the anim owners' facts of the zone and of the zones served beside
         // it (a level's global zones: "beside" then set), its scene bundles, AI types and entities
@@ -593,7 +604,10 @@ namespace
             RegisterStrings();
             Served(true);
             // (the index asks what the zone itself defines: the zones beside a map are left out)
-            if (!Indexing && !Options.ZoneAlone) LoadBeside();
+            // (nor does a sound reach them: 0.4 s of each one previewed)
+            const auto* Asked = OpenedPartially() ? DiskGame::PartialScope::Wanted() : nullptr;
+            const bool Sounds = Asked != nullptr && std::all_of(Asked->begin(), Asked->end(), [](const auto& A) { return A.K == DiskGame::Kind::Sound; });
+            if (!Indexing && !Options.ZoneAlone && !Sounds) LoadBeside();
             Counter("lods_without_surfaces") += LinkLods();
         }
         // the zone's script strings, which name the anims' notetracks (by their hash)

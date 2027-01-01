@@ -429,7 +429,7 @@ namespace MWIIIFamily
     }
 
     // the sounds ExportSounds writes, from their sndassets alone (one with no key has no data)
-    bool FamilyZone::SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out) const
+    bool FamilyZone::SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out, std::vector<int64_t>* Where) const
     {
         std::unordered_set<std::string> Done;
         for (const auto& I : Walk().Instances)
@@ -440,6 +440,7 @@ namespace MWIIIFamily
             const std::string Full = AssetName(Kind::Sound, I.Pos);
             if (!Done.insert(Full).second) continue;
             IwctxReaders::TellSound(Full, Snd.StreamKey != 0 ? Snd.Size : Snd.LoadedSize, Snd.FrameRate, Snd.ChannelCount, Snd.FrameCount, Out);
+            if (Where) Where->push_back(I.Pos);
         }
         return true;
     }

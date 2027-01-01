@@ -4,6 +4,7 @@
 #include "AppLog.h"
 #include "CastReader.h"
 #include "ExportNaming.h"
+#include "WraithModel.h"   // SkeletonBind
 
 #include "Strings.h"
 #include "DirectXTex.h"
@@ -1085,16 +1086,19 @@ namespace
 
     // Parses one .semodel and merges its geometry into Combined (offsetting vertex and material
     // indices), appending its diffuse textures to Textures. Lets several parts share one scene.
-    // A part's bones joined to the skeleton built so far (LoadRigGeometry): one of the same name is
-    // that bone; the others are appended, seated as the part's vertices are, the part's root under
-    // the bone it was seated on. Returns each part bone's index in Combined.Bones.
-    std::vector<int32_t> JoinSkeleton(Geo& Combined, const Geo& G, bool Xform, const Quat& Rref, const Quat& RpartConj,
-                                      const Vec3& Tpart, const Vec3& Tref, int32_t SeatedOn)
+    std::vector<SkeletonBind::Bone> BindOf(const Geo& G)
     {
-        const auto Mul = [](const Quat& a, const Quat& b) {
-            return Quat{ a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-                         a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z };
-        };
+        std::vector<SkeletonBind::Bone> Out;
+        Out.reserve(G.Bones.size());
+        for (const Bone& B : G.Bones) Out.push_back({ B.Name, B.Parent, Vector3(B.Pos.x, B.Pos.y, B.Pos.z), Quaternion(B.Qx, B.Qy, B.Qz, B.Qw) });
+        return Out;
+    }
+
+    // A part's bones joined to the skeleton built so far: one of the same name is that bone; the others
+    // are appended, moved as By says, the part's root under the bone it was seated on. Returns each part
+    // bone's index in Combined.Bones.
+    std::vector<int32_t> JoinSkeleton(Geo& Combined, const Geo& G, const std::vector<SkeletonBind::Move>& By, int32_t SeatedOn)
+    {
         std::unordered_map<std::string, int32_t> Have;
         for (size_t b = 0; b < Combined.Bones.size(); b++) Have.emplace(Combined.Bones[b].Name, (int32_t)b);
         std::vector<int32_t> Map(G.Bones.size(), -1);
@@ -1102,13 +1106,10 @@ namespace
         {
             if (const auto It = Have.find(G.Bones[b].Name); It != Have.end()) { Map[b] = It->second; continue; }
             Bone B = G.Bones[b];
-            if (Xform)
-            {
-                const Vec3 v = QRot(Rref, QRot(RpartConj, Sub(B.Pos, Tpart)));
-                B.Pos = { v.x + Tref.x, v.y + Tref.y, v.z + Tref.z };
-                const Quat Q = Mul(Rref, Mul(RpartConj, Quat{ B.Qx, B.Qy, B.Qz, B.Qw }));
-                B.Qx = Q.x; B.Qy = Q.y; B.Qz = Q.z; B.Qw = Q.w;
-            }
+            const Vector3 P = By[b].Apply(Vector3(B.Pos.x, B.Pos.y, B.Pos.z));
+            const Quaternion Q = By[b].Rot * Quaternion(B.Qx, B.Qy, B.Qz, B.Qw);
+            B.Pos = { P.X, P.Y, P.Z };
+            B.Qx = Q.X; B.Qy = Q.Y; B.Qz = Q.Z; B.Qw = Q.W;
             // listed parent first: a parent of the part is mapped already
             B.Parent = (B.Parent >= 0 && (size_t)B.Parent < b) ? Map[B.Parent] : SeatedOn;
             Map[b] = (int32_t)Combined.Bones.size();
@@ -1146,59 +1147,58 @@ namespace
         const uint32_t VtxBase = (uint32_t)Combined.Pos.size();
         const int32_t MatBase = (int32_t)Textures.size();
 
-        // Seat this part into the first part's space with a RIGID transform, not just translation. Each
-        // part is exported in its own bind space (a head is rooted at its neck bone at the origin, its
-        // geometry running along a local axis). To place it we take a bone it shares with the reference
-        // part and apply that bone's reference world transform to the part's local frame:
-        //   V' = R_ref * ( conj(R_part) * (V - T_part) ) + T_ref
-        // Using the part's ROOT bone (its whole mesh hangs off it).
-        bool Xform = false;
-        Quat Rref, RpartConj;
-        Vec3 Tpart{ 0,0,0 }, Tref{ 0,0,0 };
-        int32_t SeatedOn = -1;   // the Combined bone the part's root hangs from (Join)
-        if (!Combined.Bones.empty() && !G.Bones.empty())
+        // Each part is exported in its own bind space (a head's root, its neck bone, is its origin): moved onto
+        // the skeleton built so far as an export joins it (SkeletonBind, WraithModel::Join), so that what is
+        // shown is what a joined file holds. A rig's weapon goes rigidly on the hands' socket instead.
+        std::vector<SkeletonBind::Move> By(G.Bones.size());
+        int32_t SeatedOn = -1;   // the Combined bone the part's root hangs from (a rig's weapon)
+        if (Combined.Bones.empty()) Combined.Bones = G.Bones;   // reference skeleton
+        else if (!G.Bones.empty())
         {
-            const Bone* Root = &G.Bones[0];
-            for (const auto& B : G.Bones) if (B.Parent < 0) { Root = &B; break; }
-            const Bone* Ref = nullptr;
-            for (const auto& Rb : Combined.Bones) if (Rb.Name == Root->Name) { Ref = &Rb; break; }
+            const auto Into = BindOf(Combined);
+            auto Mine = BindOf(G);
+            const auto At = [&](const std::string& Name) {
+                return std::find_if(Into.begin(), Into.end(), [&](const SkeletonBind::Bone& B) { return B.Name == Name; });
+            };
+            size_t Root = 0;
+            while (Root + 1 < Mine.size() && Mine[Root].Parent >= 0) Root++;
+            if (Mine[Root].Parent >= 0) Root = 0;
+            auto Ref = At(Mine[Root].Name);
             // a rig's weapon on its hands: the root (j_gun) on the socket the game attaches it to
-            if (!Ref && Join)
+            if (Ref == Into.end() && Join)
                 for (const char* Socket : { "tag_weapon", "tag_weapon_right", "tag_weapon_ri", "tag_inhand", "tag_weapon_le", "tag_weapon_left" })
+                    if ((Ref = At(Socket)) != Into.end()) break;
+            if (Ref != Into.end()) SeatedOn = (int32_t)(Ref - Into.begin());
+            if (Join && Ref != Into.end())
+            {
+                Mine[Root].Name = Ref->Name;
+                By.assign(G.Bones.size(), SkeletonBind::Onto(Into, { { Ref->Name, -1, Mine[Root].Position, Mine[Root].Rotation } }).front());
+            }
+            else By = SkeletonBind::Onto(Into, Mine);
+        }
+        const bool Skinned = G.VtxBoneIdx.size() == G.Pos.size() * PREVIEW_MAX_BONE_INFLUENCES;
+        for (size_t V = 0; V < G.Pos.size(); V++)
+        {
+            const Vector3 P0(G.Pos[V].x, G.Pos[V].y, G.Pos[V].z), N0 = V < G.Nrm.size() ? Vector3(G.Nrm[V].x, G.Nrm[V].y, G.Nrm[V].z) : Vector3(0, 0, 1);
+            Vector3 P = P0, N = N0;
+            if (!WasFirstPart && !By.empty())
+            {
+                Vector3 Pw(0, 0, 0), Nw(0, 0, 0);
+                float Total = 0;
+                for (size_t K = V * PREVIEW_MAX_BONE_INFLUENCES; Skinned && K < (V + 1) * PREVIEW_MAX_BONE_INFLUENCES; K++)
                 {
-                    for (const auto& Rb : Combined.Bones) if (Rb.Name == Socket) { Ref = &Rb; break; }
-                    if (Ref) break;
+                    const int32_t B = G.VtxBoneIdx[K];
+                    const float W = G.VtxBoneWeight[K];
+                    if (B < 0 || (size_t)B >= By.size() || W <= 0) continue;
+                    Pw = Pw + By[(size_t)B].Apply(P0) * W;
+                    Nw = Nw + By[(size_t)B].Turn(N0) * W;
+                    Total += W;
                 }
-            if (Ref) SeatedOn = (int32_t)(Ref - Combined.Bones.data());
-            if (!Ref) // fallback: any shared bone
-                for (const auto& Pb : G.Bones) { for (const auto& Rb : Combined.Bones) if (Rb.Name == Pb.Name) { Ref = &Rb; Root = &Pb; break; } if (Ref) break; }
-            if (Ref)
-            {
-                Rref = { Ref->Qx, Ref->Qy, Ref->Qz, Ref->Qw };
-                RpartConj = QConj({ Root->Qx, Root->Qy, Root->Qz, Root->Qw });
-                Tpart = Root->Pos; Tref = Ref->Pos;
-                Xform = true;
+                P = Total > 0 ? Pw * (1.0f / Total) : By.front().Apply(P0);
+                N = Total > 0 && Nw.Length() > 0 ? Nw.GetNormalized() : By.front().Turn(N0);
             }
-        }
-        else
-        {
-            Combined.Bones = G.Bones; // reference skeleton
-        }
-
-        if (Xform)
-        {
-            for (const auto& P : G.Pos)
-            {
-                const Vec3 v = QRot(Rref, QRot(RpartConj, Sub(P, Tpart)));
-                Combined.Pos.push_back({ v.x + Tref.x, v.y + Tref.y, v.z + Tref.z });
-            }
-            for (const auto& N : G.Nrm)
-                Combined.Nrm.push_back(QRot(Rref, QRot(RpartConj, N)));
-        }
-        else
-        {
-            Combined.Pos.insert(Combined.Pos.end(), G.Pos.begin(), G.Pos.end());
-            Combined.Nrm.insert(Combined.Nrm.end(), G.Nrm.begin(), G.Nrm.end());
+            Combined.Pos.push_back({ P.X, P.Y, P.Z });
+            Combined.Nrm.push_back({ N.X, N.Y, N.Z });
         }
         Combined.UV.insert(Combined.UV.end(), G.UV.begin(), G.UV.end());
         if (!Combined.UV2.empty() || !G.UV2.empty())
@@ -1210,12 +1210,10 @@ namespace
         for (uint32_t i : G.Idx) Combined.Idx.push_back(VtxBase + i);
         for (int32_t m : G.TriMat) Combined.TriMat.push_back(m < 0 ? -1 : MatBase + m);
 
-        // Skin weights: G's bone indices only match Combined.Bones for the first part loaded. A later
-        // part (seated via Xform) never gets its bones appended, so its weights would reference the wrong
-        // skeleton: left unweighted (rigid) instead. Joined (a rig), its bones are the skeleton's.
-        if (Join && !WasFirstPart && !G.Bones.empty())
+        // Skin weights: a later part's bones are joined to the skeleton, its weights follow them
+        if (!WasFirstPart && !G.Bones.empty())
         {
-            const std::vector<int32_t> Map = JoinSkeleton(Combined, G, Xform, Rref, RpartConj, Tpart, Tref, SeatedOn);
+            const std::vector<int32_t> Map = JoinSkeleton(Combined, G, By, SeatedOn);
             if (Combined.VtxBoneIdx.empty() && !G.VtxBoneIdx.empty())
             {
                 Combined.VtxBoneIdx.assign((size_t)VtxBase * PREVIEW_MAX_BONE_INFLUENCES, -1);

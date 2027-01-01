@@ -51,6 +51,9 @@
 #include "Games/Common/MeshDecode.h"
 #include "Games/IW/BlendedLayer.h"
 #include "Games/IW/IwLitSets.h"
+#include "Games/IW/IwPieces.h"
+#include "ModelAssembly.h"
+#include "ModelWhole.h"
 #include "Games/Treyarch/TreyarchMaterials.h"
 #include "DiskGame.h"
 #include "NameDbUpdater.h"
@@ -658,6 +661,23 @@ static int SelfTest(std::string& Failures)
         Failed += (int)std::count(Blocks.begin(), Blocks.end(), '\n');
     }
 
+    // a character in pieces as the Library shows it
+    if (const std::string Whole = ModelWhole::SelfTest(); !Whole.empty()) Check(false, "ModelWhole", Whole);
+
+    // models picked together written as one file
+    {
+        const std::filesystem::path Dir = std::filesystem::temp_directory_path() / ("graywolf_joined_" + std::to_string(GetCurrentProcessId()));
+        std::string Joined;
+        try { Joined = ModelAssembly::SelfTest(Dir); }
+        catch (const std::exception& E) { Joined = E.what(); }
+        if (!Joined.empty()) Check(false, "ModelAssembly", Joined);
+        std::error_code Ec;
+        std::filesystem::remove_all(Dir, Ec);
+    }
+
+    // the pieces a character wears, read from its scriptable
+    if (const std::string Pieces = IwPieces::SelfTest(); !Pieces.empty()) Check(false, "IwPieces", Pieces);
+
     // a character's bones turned to Black Ops III's axes
     if (const std::string Bones = Bo3Skeleton::SelfTest(); !Bones.empty())
     {
@@ -675,6 +695,19 @@ static int SelfTest(std::string& Failures)
     // every game that exports sounds lists them in its install index (a reader indexed in parallel says how)
     for (const DiskGame::IDiskGame* Game : DiskGame::Games())
         Check(DiskGame::ListsSounds(*Game), "DiskGame::ListsSounds: the game exports sounds and its install index lists none", Game->Id());
+
+    // an index made on another thread tells the run it happens in, never one that ended
+    {
+        const std::filesystem::path Dir = std::filesystem::temp_directory_path() / ("graywolf_index_" + std::to_string(GetCurrentProcessId()));
+        std::error_code Ec;
+        std::filesystem::create_directories(Dir, Ec);
+        if (const std::string Told = DiskGame::ReporterSelfTest(Dir.string()); !Told.empty())
+        {
+            Failures += Told;
+            Failed += (int)std::count(Told.begin(), Told.end(), '\n');
+        }
+        std::filesystem::remove_all(Dir, Ec);
+    }
 
     // the in-game names: the matching, the search, the tables shipped
     if (const std::string Names = InGameNames::SelfTest(); !Names.empty())

@@ -179,6 +179,7 @@ namespace
         const char* Profile() const override { return "codol"; }
         // its readers and Fixups work from the walk's instances: a partial walk serves them
         bool OpensPartially() const override { return true; }
+        std::vector<const char*> SoundTypes() const override { return { "sound", "loaded_sound" }; }
         const ICoDGame& LiveGame() const override { return LiveGames::Get("CODOL"); }
         // an asset pointer's back reference names the slot holding it (the Ptr loaders read
         // *(block + offset), 0x493a78)

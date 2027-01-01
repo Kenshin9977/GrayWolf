@@ -114,6 +114,9 @@ struct CliOptions
     std::string Decompile;   // --decompile[=on|off]: compiled scripts also decompiled (off)
     std::string WithHeads;   // --with-heads[=first|all|off]: also each character's body with its head joined (off)
     std::string Bo3Skeleton;     // --bo3-skeleton[=on|off]: the characters' bones on Black Ops III's axes
+    bool OneByOne = false;     // --one-by-one: each --assets asset exported alone, in turn, its stages timed
+    bool JoinModels = false;   // --join-models: the --assets models that fit one skeleton also as one file (_ASSEMBLED)
+    std::string WithPieces;   // --with-pieces[=on|off]: also each character worn in pieces whole (_COMPLETE files)
     std::string ModelHitboxes;   // --model-hitboxes[=on|off]: also each model's hitboxes (_HITBOX files)
     std::string MapTextures; // --map-textures: full|2k|1k|none, map textures above it copied smaller (full); none: geometry only
     std::string MapTexturesEncoder; // --map-textures-encoder: best|fast, how those copies are compressed (best)

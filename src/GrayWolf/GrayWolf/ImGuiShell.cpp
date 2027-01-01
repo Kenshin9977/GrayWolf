@@ -214,7 +214,11 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
         bool OpenHelp = false;
         DrawMainMenuBar(S.Dev.Get(), LoadGame, OpenHelp, State.CloseAsked, State.UpdateAsked);
         if (State.CloseAsked) State.UpdateAsked = false;   // (one question at a time)
-        S.PreviewShown = S.Selected >= 0 && S.Selected < (int)S.Catalog.Models.size() && LoadGame.PreviewedAt(S.Catalog.Models[S.Selected].Path);
+        {
+            const Item* Sel = S.Selected >= 0 && S.Selected < (int)S.Catalog.Models.size() ? &S.Catalog.Models[S.Selected] : nullptr;
+            const auto& Drawn = S.Viewport.Drawn;
+            S.PreviewShown = Sel != nullptr && (Sel->Kind == 0 && Drawn.size() > 1 ? LoadGame.PreviewsAt(Drawn) : LoadGame.PreviewedAt(Sel->Path));
+        }
         DrawStatusBar(S);
         BuildDockLayout(ImGui::DockSpaceOverViewport());
         DrawAssetsPanel(S, OpenHelp);
@@ -223,7 +227,9 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
         if (!State.CloseAsked && !State.UpdateAsked) DrawCdnConsent();
         if (std::exchange(S.ExportPreview, false))
         {
-            LoadGame.ExportPreviewed();
+            const Item& Sel = S.Catalog.Models[S.Selected];
+            S.ShowJoined = Sel.Kind == 0 && S.Viewport.Drawn.size() > 1;
+            LoadGame.ExportPreviewed(Sel.Kind == 0 && S.Viewport.Drawn.size() > 1 ? S.Viewport.Drawn : std::vector<std::string>());
             ImGui::SetWindowFocus(Theme::ExtractWindow);   // where its progress and result are
         }
 
@@ -261,9 +267,10 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
             // Merge the freshly-exported game into the Assets tab's list; MergeListed dedups by path, so a
             // re-run is safe.
             OpenFolder(S, LoadGame.ExportOutputDir(), false);
+            if (std::exchange(S.ShowJoined, false)) S.SelectPath = LoadGame.JoinedFile();
         }
         // Load Game's preview: its folder listed, the asset shown once it is (PollListing)
-        if (std::string Dir, Name; LoadGame.ConsumePreview(Dir, Name))
+        if (std::string Dir, Name; LoadGame.ConsumePreview(Dir, Name, S.PreviewClock))
         {
             OpenFolder(S, Dir, false);
             S.SelectWhenListed = Name;

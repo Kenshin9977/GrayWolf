@@ -82,6 +82,7 @@ protected:
     const char* Profile() const override { return G.Profile; }
     // its readers and Fixups work from the walk's instances: a partial walk serves them
     bool OpensPartially() const override { return true; }
+    std::vector<const char*> SoundTypes() const override { return { "sound", "loaded_sound" }; }
     // a streamed image's stream records are the table's by its rank among the zone's images
     std::vector<std::string> Ranked() const override { return { "image" }; }
     const ICoDGame& LiveGame() const override;

@@ -5,6 +5,8 @@
 // Viewport (ImGuiShell.Viewport.cpp; its image and audio views ImGuiShell.Media.cpp, its screenshots
 // ImGuiShell.Screenshots.cpp) and the menus, status bar and dock layout (ImGuiShell.Menus.cpp).
 
+#include "ModelAssembly.h"
+#include "ModelWhole.h"
 #include "ModelPreview.h"      // PreviewGeometry
 #include "ModelPreviewGPU.h"   // PreviewGpuMesh, PreviewRenderer, PreviewTarget, PreviewLighting
 #include "PreviewLoader.h"     // models built off the UI thread
@@ -177,6 +179,23 @@ namespace ShellUi
     {
         ViewportState(ID3D11Device* Dev, ID3D11DeviceContext* Ctx);
 
+        // The selected model as shown (ModelWhole.h): the file drawn first, which "Open in Blender" opens; the
+        // whole character beside a body (""), what it is made of, and whether the body is shown without it
+        std::string ShownPath, WholePath;
+        ModelWhole::Parts Whole;
+        bool BodyAlone = false;
+        // the files drawn together, more than one: whether they fit one skeleton, and the one file they are saved as
+        // (ModelAssembly.h; read and written off the UI thread)
+        std::vector<std::string> Drawn;
+        struct Together
+        {
+            std::atomic<bool> Done{ false };
+            ModelAssembly::Result R;
+        };
+        std::shared_ptr<Together> Fit, Saving;
+        std::string JoinError;
+        std::string ModelNote;   // what the header says of a part, or of a body alone
+
         GpuMesh Mesh;
         PreviewLoader Loader;
         float Yaw = 0.9f, Pitch = 0.32f, DistScale = 1.0f;
@@ -265,6 +284,9 @@ namespace ShellUi
         bool SelectFirstModel = true;   // the startup folder's first model is shown once listed
         // Load Game's preview: the asset whose file names this, under that folder, shown once listed
         std::string SelectWhenListed, SelectWhenListedDir;
+        std::shared_ptr<StageClock> PreviewClock;   // its time from the click, told in the log once it shows
+        bool ShowJoined = false;          // models exported from the Viewport together: their one file shown once written
+        std::string SelectPath;           // a file just written, shown once its folder is listed again
         int SelectWhenListedFrames = 0;   // given up after this many frames without it
         // ui-record: a window brought forward, a Load Game step (JSON), both applied in the next frame
         std::string FocusWindow, LoadGameScript;

@@ -210,6 +210,18 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                  "head the body may wear (off: none). "
                  "Every game but CoD Online and the OAT readers")
         ->group("Shared options");
+    App.add_flag("--one-by-one", Options.OneByOne,
+                 "the --assets assets exported one after the other in this process, each alone, as Load Game previews them; "
+                 "the report times each one's stages (stage_<stage>_ms, a measure of what a preview waits for)");
+    App.add_flag("--join-models", Options.JoinModels,
+                 "the models given to --assets that fit one skeleton (a body, its head, its armour) also as one file, "
+                 "<body>_ASSEMBLED, as the viewport shows them together. Models that do not fit stay apart.");
+    App.add_flag("--with-pieces{on}", Options.WithPieces,
+                 "--type model: also write a character the game dresses with separate models (a boss's armour, helmet and "
+                 "cannon) whole, one model on one skeleton, beside its body: models/<body>/<body>_COMPLETE_LOD0, its pieces "
+                 "named in <body>_COMPLETE.parts.json (on by default; --with-pieces=off: the body alone). "
+                 "Black Ops 6, Black Ops 7, Modern Warfare III, Modern Warfare 4")
+        ->group("Shared options");
     App.add_flag("--model-hitboxes{on}", Options.ModelHitboxes,
                  "--type model: also write each model's hitboxes, <model>_HITBOX in the same formats and on the same "
                  "skeleton: a box per bone that has one, named <bone>__<hit location> (Black Ops III, Black Ops 4)")

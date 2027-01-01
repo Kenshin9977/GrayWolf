@@ -120,6 +120,34 @@ public:
     static const WraithMaterial DefaultMaterial;
 };
 
+// Where a part bound in its own space (a head, an armour plate: its root its origin) goes on the skeleton of
+// the model it is joined to. The export (WraithModel::Join) and the viewport (ModelPreview.cpp) both place by it.
+namespace SkeletonBind
+{
+    struct Bone
+    {
+        std::string Name;
+        int32_t Parent = -1;
+        Vector3 Position;       // model space, at bind
+        Quaternion Rotation;
+    };
+    // What moves a point bound to a part's bone: turned, then moved
+    struct Move
+    {
+        Quaternion Rot = Quaternion::Identity();
+        Vector3 By{ 0, 0, 0 };
+        Vector3 Turn(const Vector3& V) const;
+        Vector3 Apply(const Vector3& P) const;
+    };
+    // By bone of Part: a bone Into has of the same name maps Part's bind of it onto Into's; another moves as its
+    // nearest such ancestor, one without any as the first shared bone (none shared: everything stays)
+    std::vector<Move> Onto(const std::vector<Bone>& Into, const std::vector<Bone>& Part);
+    // Whether Piece (bone names, its root first) is made to hang from Body: its root is a bone of the body other
+    // than the body's own root; or, of the same root, it is a small part of the same bones (a gun's sight). Two
+    // characters, or two props, share their root too: each its own model.
+    bool Fits(const std::vector<std::string>& Body, const std::vector<std::string>& Piece);
+}
+
 class WraithModel : public WraithAsset
 {
 public:

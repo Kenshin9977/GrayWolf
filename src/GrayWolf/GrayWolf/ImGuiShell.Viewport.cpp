@@ -11,6 +11,7 @@
 #include "PickList.h"          // the camo list
 #include "SettingsManager.h"   // the screenshot's scale, the lighting
 #include "ImGuiBlender.h"      // a map's Open in Blender
+#include "UiAsync.h"
 #include "ImGuiTheme.h"        // the title font, icons
 #include "GameBadges.h"        // the game's icon in the header
 #include "PreviewEnvironmentUi.h"   // the environment's settings
@@ -19,7 +20,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <thread>
+#include <unordered_map>
 
 using Microsoft::WRL::ComPtr;
 
@@ -73,6 +76,14 @@ namespace ShellUi
 
         void RequestModels(ShellState& S, const std::vector<std::string>& Paths)
         {
+            ViewportState& V = S.Viewport;
+            V.Drawn = Paths;
+            V.Fit.reset(), V.JoinError.clear();
+            if (Paths.size() > 1)
+            {
+                V.Fit = std::make_shared<ViewportState::Together>();
+                UiAsync::Run("do the models fit", [Fit = V.Fit, Paths] { Fit->R = ModelAssembly::Check(Paths); Fit->Done = true; });
+            }
             std::string Key = "models";
             for (const auto& P : Paths)
             {
@@ -101,6 +112,174 @@ namespace ShellUi
             const char* Text = "Loading\xE2\x80\xA6";
             const ImVec2 Ts = ImGui::CalcTextSize(Text);
             DL->AddText(ImVec2(C.x - Ts.x * 0.5f, C.y + R + 8.0f), IM_COL32(220, 220, 225, 255), Text);
+        }
+
+        // Which listed body wears the piece of this name: a whole character's .parts.json names it (its row; -1: none
+        // listed), read again when the list changes
+        int WornBy(const ShellState& S, const std::string& Name)
+        {
+            static uint64_t Version = UINT64_MAX;
+            static std::unordered_map<std::string, std::string> BodyOf;   // piece -> body
+            const auto& Models = S.Catalog.Models;
+            if (std::exchange(Version, S.Catalog.ModelsVersion) != S.Catalog.ModelsVersion)
+            {
+                BodyOf.clear();
+                for (const Item& M : Models)
+                    if (M.Kind == 0 && ModelWhole::Bare(M.Name).ends_with(ModelWhole::Suffix))
+                    {
+                        const ModelWhole::Parts P = ModelWhole::Read(M.Path);
+                        for (const auto& Piece : P.Pieces) BodyOf.try_emplace(ExportNaming::Lower(Piece), ExportNaming::Lower(P.Model));
+                    }
+            }
+            const auto It = BodyOf.find(ExportNaming::Lower(ModelWhole::Bare(Name)));
+            if (It == BodyOf.end()) return -1;
+            for (int k = 0; k < (int)Models.size(); k++)
+                if (Models[k].Kind == 0 && ExportNaming::Lower(ModelWhole::Bare(Models[k].Name)) == It->second) return k;
+            return -1;
+        }
+
+        // The row of the file drawn, which the numbers are of: the whole character's when it is shown
+        const Item& ShownItem(const ShellState& S)
+        {
+            const Item& Sel = S.Catalog.Models[S.Selected];
+            if (Sel.Kind == 0 && !S.Viewport.ShownPath.empty() && S.Viewport.ShownPath != Sel.Path)
+                for (const Item& M : S.Catalog.Models)
+                    if (M.Path == S.Viewport.ShownPath) return M;
+            return Sel;
+        }
+
+        // The selected model: the whole character when its export wrote one (unless BodyAlone), else the files that
+        // share its base name (a body, its head), each model once
+        void ShowModel(ShellState& S)
+        {
+            ViewportState& V = S.Viewport;
+            const auto& Models = S.Catalog.Models;
+            const Item& Sel = Models[S.Selected];
+            V.WholePath = ModelWhole::FileOf(Sel.Path, Sel.Name);
+            V.Whole = V.WholePath.empty() ? ModelWhole::Parts{} : ModelWhole::Read(V.WholePath);
+            V.ModelNote.clear();
+            if (!V.WholePath.empty() && !V.BodyAlone)
+            {
+                V.ShownPath = V.WholePath;
+                RequestModels(S, { V.WholePath });
+                return;
+            }
+            const std::string Base = ExportNaming::CharacterBaseName(Sel.Name);
+            std::vector<ModelWhole::File> Files;
+            for (int k = 0; k < (int)Models.size(); k++)
+                if (Models[k].Kind == 0 && ExportNaming::CharacterBaseName(Models[k].Name) == Base)
+                {
+                    const bool Body = Models[k].Name.find("_body") != std::string::npos || Models[k].Name.find("_torso") != std::string::npos;
+                    Files.insert(Body ? Files.begin() : Files.end(), { Models[k].Path, Models[k].Name, Models[k].Root, k });
+                }
+            Files = ModelWhole::OnePerModel(Files, { Sel.Path, Sel.Name, Sel.Root, S.Selected });
+            std::vector<std::string> Paths;
+            for (const auto& F : Files) Paths.push_back(F.Path);
+            if (Paths.empty()) Paths.push_back(Sel.Path);
+            V.ShownPath = Sel.Path;
+            if (Paths.size() == 1) V.ModelNote = ModelWhole::Hint(Sel.Name);
+            RequestModels(S, Paths);
+        }
+
+        // What the models drawn together are written as: the one file that holds what is shown, or why there is none.
+        // True when they fit one skeleton (that file, not one of them, is what goes to Blender)
+        bool DrawTogether(ShellState& S)
+        {
+            ViewportState& V = S.Viewport;
+            const auto Say = [](const std::string& Text) {
+                ImGui::PushStyleColor(ImGuiCol_Text, Theme::Muted);
+                ImGui::TextWrapped("%s", Text.c_str());
+                ImGui::PopStyleColor();
+            };
+            const auto Names = [](const std::vector<std::string>& All) {
+                std::string Out;
+                for (const auto& N : All) Out += (Out.empty() ? "" : ", ") + N;
+                return Out;
+            };
+            if (V.Saving && V.Saving->Done)
+            {
+                const auto R = std::exchange(V.Saving, nullptr)->R;
+                V.JoinError = R.File.empty() ? "Not saved: " + R.Error : std::string();
+                if (!R.File.empty())
+                {
+                    const std::string& Root = S.Catalog.Models[S.Selected].Root;   // "<folder listed>|<its first level>"
+                    S.Catalog.AddFolder(Root.substr(0, Root.find('|')));
+                    S.SelectPath = R.File;
+                }
+            }
+            if (!V.Fit || !V.Fit->Done)
+            {
+                Say(std::to_string(V.Drawn.size()) + " models shown together.");
+                return true;
+            }
+            const auto& R = V.Fit->R;
+            if (R.Pieces.empty())
+            {
+                Say(std::to_string(V.Drawn.size()) + " models shown together, each its own file: " + R.Error + ".");
+                return false;
+            }
+            Say("Shown together: " + R.Body + " with " + Names(R.Pieces) + " on its skeleton.");
+            if (!R.Apart.empty()) Say("Not part of it, each its own file: " + Names(R.Apart) + ".");
+            if (S.PreviewShown)
+            {
+                Say("Export writes each model, and this whole as one file to open in Blender.");
+                return true;
+            }
+            if (std::any_of(V.Drawn.begin(), V.Drawn.end(), IsPreview))
+            {
+                Say("These are previews: open their game in Extract to export them, as one file too.");
+                return true;
+            }
+            ImGui::BeginDisabled(V.Saving != nullptr || !S.SelectPath.empty());
+            if (ImGui::Button(V.Saving ? "Saving\xE2\x80\xA6###saveone" : "Save as one file###saveone"))
+            {
+                V.Saving = std::make_shared<ViewportState::Together>();
+                UiAsync::Run("models as one file", [Out = V.Saving, Paths = V.Drawn] { Out->R = ModelAssembly::WriteFromFiles(Paths); Out->Done = true; });
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Writes what is shown as one Cast file beside %s,\nwith its script to open it in Blender.", R.Body.c_str());
+            if (!V.JoinError.empty()) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "%s", V.JoinError.c_str());
+            return true;
+        }
+
+        // Whether what is drawn is a whole character, a body or a piece, in words, with the way to the other
+        void DrawModelNote(ShellState& S)
+        {
+            ViewportState& V = S.Viewport;
+            const auto Say = [](const std::string& Text) {
+                ImGui::PushStyleColor(ImGuiCol_Text, Theme::Muted);
+                ImGui::TextWrapped("%s", Text.c_str());
+                ImGui::PopStyleColor();
+            };
+            const auto Pieces = [](size_t N) { return std::to_string(N) + (N == 1 ? " piece" : " pieces"); };
+            if (!V.WholePath.empty())
+            {
+                Say(V.BodyAlone ? "The body alone, without the " + Pieces(V.Whole.Pieces.size()) + " it wears in the game."
+                                : "The whole character: the body and the " + Pieces(V.Whole.Pieces.size()) + " it wears, in one file, " +
+                                      std::filesystem::path(V.WholePath).filename().string() + ".");
+                if (!V.Whole.Missing.empty()) Say("Not in it, found in no file read: " + Pieces(V.Whole.Missing.size()) + ".");
+                if (ImGui::SmallButton(V.BodyAlone ? "Show the whole character" : "Show the body alone"))
+                {
+                    V.BodyAlone = !V.BodyAlone;
+                    V.KeepCamera = true;
+                    ShowModel(S);
+                }
+                return;
+            }
+            const Item& Sel = S.Catalog.Models[S.Selected];
+            if (const int Body = WornBy(S, Sel.Name); Body >= 0)
+            {
+                const std::string Name = ModelWhole::Bare(S.Catalog.Models[Body].Name);
+                Say("One piece of a character: " + Name + " wears it.");
+                if (ImGui::SmallButton("Show the whole character"))
+                {
+                    S.MultiSel.clear();
+                    LoadSelection(S, Body);
+                    S.ScrollToSelected = true;
+                }
+            }
+            else if (!V.ModelNote.empty()) Say(V.ModelNote);
         }
 
         // The selection's name as a title (the details toggle at its right), then its numbers, small.
@@ -132,15 +311,17 @@ namespace ShellUi
                 ImGui::TextDisabled("Loading\xE2\x80\xA6  \xC2\xB7  %s", FormatSize(Sel.SizeBytes).c_str());
             else if ((Sel.Kind == 0 || Sel.Kind == 4) && V.Mesh.Valid)
                 ImGui::TextDisabled("%u verts  \xC2\xB7  %u tris  \xC2\xB7  %u textures  \xC2\xB7  %s",
-                    V.Mesh.VertexCount, V.Mesh.TriCount, V.Mesh.TexCount, FormatSize(Sel.SizeBytes).c_str());
+                    V.Mesh.VertexCount, V.Mesh.TriCount, V.Mesh.TexCount, FormatSize(ShownItem(S).SizeBytes).c_str());
             else if (Sel.Kind == 1 && V.ImageSRV) ImGui::TextDisabled("%d x %d  \xC2\xB7  %s", V.ImageW, V.ImageH, FormatSize(Sel.SizeBytes).c_str());
             else if (Sel.Kind == 2)             ImGui::TextDisabled("sound  \xC2\xB7  %s", FormatSize(Sel.SizeBytes).c_str());
             else if (Sel.Kind == 3)             ImGui::TextDisabled("animation  \xC2\xB7  %s", FormatSize(Sel.SizeBytes).c_str());
             else if (Sel.Kind == 5)             ImGui::TextDisabled("%s", V.FxPanel.Summary().c_str());
             else if (Sel.Kind == 6)             ImGui::TextDisabled("video  \xC2\xB7  %s  \xC2\xB7  %s", Sel.Format.c_str(), FormatSize(Sel.SizeBytes).c_str());
             Theme::PopFont();
+            const bool Together = Sel.Kind == 0 && V.Drawn.size() > 1 && DrawTogether(S);
+            if (Sel.Kind == 0 && V.Drawn.size() <= 1) DrawModelNote(S);
             // a map export, or a model's with its <model>_import.py: its .blend, or its import
-            if (Sel.Kind == 4 || Sel.Kind == 0) DrawOpenInBlender(Sel.Path);
+            if (Sel.Kind == 4 || (Sel.Kind == 0 && !Together)) DrawOpenInBlender(ShownItem(S).Path);
             if (S.PreviewShown)
             {
                 if (ImGui::Button("Export")) S.ExportPreview = true;
@@ -154,7 +335,7 @@ namespace ShellUi
         {
             ViewportState& V = S.Viewport;
             const float Em = ImGui::GetFontSize();
-            const Item& Sel = S.Catalog.Models[S.Selected];
+            const Item& Sel = ShownItem(S);
             ImGui::SeparatorText("Details");
             {
                 ImGui::TextDisabled("Path");     ImGui::SameLine(Em * 7.0f); ImGui::TextWrapped("%s", Sel.Path.c_str());
@@ -598,19 +779,11 @@ namespace ShellUi
             AppLog::Timer Read("read anim");
             V.AnimClipOk = ReadAnimClip(Sel.Path, V.AnimClip);
         }
-        else if (Sel.Kind == 0) // model: assemble parts sharing the base name
+        else if (Sel.Kind == 0) // model: the whole character, or the parts sharing the base name
         {
-            const std::string Base = ExportNaming::CharacterBaseName(Sel.Name);
-            std::vector<std::string> Paths;
-            for (int k = 0; k < (int)Models.size(); k++)
-                if (Models[k].Kind == 0 && ExportNaming::CharacterBaseName(Models[k].Name) == Base)
-                {
-                    const bool Body = Models[k].Name.find("_body") != std::string::npos || Models[k].Name.find("_torso") != std::string::npos;
-                    if (Body) Paths.insert(Paths.begin(), Models[k].Path); else Paths.push_back(Models[k].Path);
-                }
-            if (Paths.empty()) Paths.push_back(Sel.Path);
-            Preview.Detail("(" + std::to_string(Paths.size()) + " parts, queued)");
-            RequestModels(S, Paths);
+            V.BodyAlone = false;
+            ShowModel(S);
+            Preview.Detail("(queued)");
         }
         else if (Sel.Kind == 1) // image
         {
@@ -658,8 +831,13 @@ namespace ShellUi
 
         S.Selected = ModelIdxs.front();
         V.ImageSRV.Reset(); V.ImageW = V.ImageH = 0; V.Audio.Unload();
+        V.WholePath.clear(), V.ModelNote.clear(), V.BodyAlone = false;
+        V.ShownPath = Models[S.Selected].Path;
+        // a model picked twice (its preview and its export, its Cast and its SEModel) is drawn once
+        std::vector<ModelWhole::File> Files;
+        for (int i : ModelIdxs) Files.push_back({ Models[i].Path, Models[i].Name, Models[i].Root, i });
         std::vector<std::string> Paths;
-        for (int i : ModelIdxs) Paths.push_back(Models[i].Path);
+        for (const auto& F : ModelWhole::OnePerModel(Files, Files.front())) Paths.push_back(F.Path);
         RequestModels(S, Paths);
     }
 

@@ -18,6 +18,7 @@
 #include "MaterialGdt.h"
 #include "CastMaterials.h"
 #include "MaterialSplit.h"
+#include "ModelAssembly.h"
 #include "ModelImages.h"
 #include "MemoryBudget.h"
 #include "ModToolsTree.h"
@@ -25,6 +26,7 @@
 #include "ModToolsUsermap.h"
 #include "PackedZones.h"
 #include "SettingsManager.h"
+#include "StageClock.h"
 #include "Siren.h"
 #include "WmaSounds.h"
 #include "XboxPackages.h"
@@ -35,6 +37,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <format>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -202,6 +205,9 @@ const Setting ModelImagesFolder{ "model_images", "Model textures",
 const Setting CharacterHeads{ "char_heads", "Character heads",
                               { { "off", "Body and head apart" }, { "first", "+ body with its head" }, { "all", "+ body with each head" } },
                               "first", { Kind::Model } };
+const Setting CharacterPieces{ "char_pieces", "Characters in pieces",
+                               { { "off", "Body and pieces apart" }, { "on", "+ the whole character (_COMPLETE files)" } },
+                               "on", { Kind::Model } };
 const Setting ModelHitboxes{ "model_hitboxes", "Hitboxes",
                              { { "off", "No" }, { "on", "+ each model's hitboxes (_HITBOX files)" } },
                              "off", { Kind::Model } };
@@ -443,6 +449,11 @@ bool AssetId::operator<(const AssetId& O) const
     return _stricmp(Name.c_str(), O.Name.c_str()) < 0;
 }
 
+uint64_t Context::HeldForPreviews()
+{
+    return std::clamp<uint64_t>(MemoryBudget::Available() / 3, 1, 4ull << 30);
+}
+
 std::string SoundNameKey(std::string Name)
 {
     Name = ExportNaming::Lower(Name);
@@ -564,8 +575,71 @@ bool IDiskGame::Zones(const std::string& Input, const ExportOptions& Options, st
     return !Out.empty();
 }
 
+namespace
+{
+    // The zones of an install whose folders are slow to walk, as listed last: a Black Ops III with its Mod Tools holds
+    // hundreds of thousands of source files, 9 to 17 s of a walk the install index asked twice for each model previewed.
+    // Given to the index alone (ListingKept), while every folder holding a zone, and those above it, is as it was (a zone
+    // added or removed changes its folder's time), and for ten minutes at most: a zone in a folder new to the list. A few
+    // tens of KB, one install.
+    struct KeptListing
+    {
+        std::mutex Lock;
+        std::string Install;
+        std::vector<std::string> Names;
+        std::vector<std::pair<fs::path, fs::file_time_type>> Folders;
+        std::chrono::steady_clock::time_point When;
+    };
+    KeptListing& LastListing()
+    {
+        static KeptListing L;
+        return L;
+    }
+    thread_local bool ListingKept = false;
+
+    bool TakeListing(const std::string& Install, std::vector<std::string>& Names)
+    {
+        KeptListing& L = LastListing();
+        const std::lock_guard<std::mutex> G(L.Lock);
+        if (L.Names.empty() || L.Install != Install || std::chrono::steady_clock::now() - L.When > std::chrono::minutes(10)) return false;
+        for (const auto& [Folder, Time] : L.Folders)
+        {
+            std::error_code Ec;
+            if (fs::last_write_time(Folder, Ec) != Time || Ec) return false;
+        }
+        Names = L.Names;
+        return true;
+    }
+
+    void KeepListing(const std::string& Install, const std::vector<std::string>& Names, std::chrono::steady_clock::time_point Start)
+    {
+        KeptListing& L = LastListing();
+        const std::lock_guard<std::mutex> G(L.Lock);
+        const auto Now = std::chrono::steady_clock::now();
+        if (Now - Start < std::chrono::milliseconds(300))
+        {
+            if (L.Install == Install) L.Names.clear();
+            return;
+        }
+        std::set<fs::path> Folders{ fs::path() };
+        for (const std::string& N : Names)
+            for (fs::path P = fs::path(N).parent_path(); !P.empty() && Folders.insert(P).second;) P = P.parent_path();
+        L.Install = Install, L.Names = Names, L.When = Now;
+        L.Folders.clear();
+        for (const fs::path& P : Folders)
+        {
+            std::error_code Ec;
+            const fs::path Folder = P.empty() ? fs::path(Install) : fs::path(Install) / P;
+            const auto Time = fs::last_write_time(Folder, Ec);
+            if (!Ec) L.Folders.emplace_back(Folder, Time);
+        }
+    }
+}
+
 bool IDiskGame::ListZones(const std::string& Install, const ExportOptions&, std::vector<std::string>& Names, std::string& Error) const
 {
+    if (ListingKept && Names.empty() && TakeListing(Install, Names)) return true;
+    const auto Start = std::chrono::steady_clock::now();
     std::error_code Ec;
     // (the iterator's paths begin with Install: relative to it as written, no file system call
     // per zone, which fs::relative's canonical paths make: seconds over 14 000 zones)
@@ -583,6 +657,7 @@ bool IDiskGame::ListZones(const std::string& Install, const ExportOptions&, std:
                 Names.push_back((fs::path(D.Name) / E.path().lexically_relative(D.Root)).string());
         std::sort(Names.begin() + (std::ptrdiff_t)First, Names.end());
     }
+    KeepListing(Install, Names, Start);
     if (Names.empty()) Error = "no zone in " + Install;
     return !Names.empty();
 }
@@ -619,7 +694,10 @@ void LeaveOutMacCopies(const std::string& Install, std::vector<std::string>& Nam
 
 bool IDiskGame::IndexedZones(const std::string& Install, const ExportOptions& Options, std::vector<std::string>& Names, std::string& Error) const
 {
-    if (!ListZones(Install, Options, Names, Error)) return false;
+    ListingKept = true;
+    const bool Listed = ListZones(Install, Options, Names, Error);
+    ListingKept = false;
+    if (!Listed) return false;
     LeaveOutMacCopies(Install, Names);
     return true;
 }
@@ -815,19 +893,30 @@ namespace
     // the "zone" the run's last passes (model images, GDT, split maps) are said to be in
     const std::string AfterZones = "after the zones";
 
+    // What a zone kept from one run to the next was opened with (Context::HeldZone): another choice opens it again
+    std::string HeldWith(const ExportOptions& O)
+    {
+        std::string Out = O.Install + '|' + O.Cache + '|' + O.Profile + '|' + O.AudioFormat + '|' + O.GameExe + '|' + O.Languages;
+        for (const auto& [Key, Value] : O.Settings) Out += '|' + Key + '=' + Value;
+        return Out;
+    }
+
     // A zone opened for the assets Asked (all of it when none): walked only for them where its
     // resume index can, and once more when it opened whole and wrote that index again meanwhile
     // (IDiskZone::OpensBetterAgain), what it took then in FirstS
     std::unique_ptr<IDiskZone> OpenZone(const IDiskGame& Game, const std::string& Path, const ExportOptions& Options,
-                                        std::shared_ptr<const Selection> Asked, std::string& Error, double& FirstS)
+                                        std::shared_ptr<const Selection> Asked, std::string& Error, double& FirstS,
+                                        std::unique_ptr<FileRead> Read = nullptr)
     {
         FirstS = 0;
-        const PartialScope Partial(std::move(Asked));
+        const PartialScope Partial(Asked, std::move(Read));
         const auto Start = std::chrono::steady_clock::now();
         auto Zone = Game.Open(Path, Options, Error);
         if (!Zone || !Zone->OpensBetterAgain()) return Zone;
+        Read = Zone->TakeRead();
         Zone.reset();
         FirstS = std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count();
+        const PartialScope Again(std::move(Asked), std::move(Read));
         return Game.Open(Path, Options, Error);
     }
 
@@ -1448,14 +1537,22 @@ namespace
 namespace
 {
     thread_local std::shared_ptr<const Selection> PartialWanted;
+    thread_local std::unique_ptr<FileRead> PartialRead;
 }
 
-PartialScope::PartialScope(std::shared_ptr<const Selection> Only) : Previous(PartialWanted)
+PartialScope::PartialScope(std::shared_ptr<const Selection> Only, std::unique_ptr<FileRead> Read)
+    : Previous(PartialWanted), PreviousRead(std::exchange(PartialRead, std::move(Read)))
 {
     PartialWanted = Only && !Only->empty() ? std::move(Only) : nullptr;
 }
 
-PartialScope::~PartialScope() { PartialWanted = Previous; }
+PartialScope::~PartialScope()
+{
+    PartialWanted = Previous;
+    PartialRead = std::move(PreviousRead);
+}
+
+std::unique_ptr<FileRead> PartialScope::Read() { return std::move(PartialRead); }
 
 const Selection* PartialScope::Wanted() { return PartialWanted.get(); }
 
@@ -1501,6 +1598,12 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
     // the asked game's. Of several builds: each zone, and what it needs, by its own
     std::vector<Build> Builds = BuildsOf(AskedGame, Zones);
     const IDiskGame& Game = Builds.size() == 1 ? *Builds.front().Game : AskedGame;
+    // picked assets (a preview): where their time goes, stage by stage, in the log and the report
+    const bool Timed = C.Only != nullptr && !StageClock::Current();
+    const StageClock::On Clock(Timed ? std::make_shared<StageClock>() : StageClock::Current());
+    const auto Stage = [](const std::string& Name) {
+        if (const auto& Now = StageClock::Current()) Now->Lap(Name);
+    };
     ExportOptions Options = Asked;   // ForcedSettings may change the sounds' format
     Totals T;
     Progress P;
@@ -1663,6 +1766,13 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
         Forcing.Keys.push_back("bo3_skeleton");
     }
     ModToolsTree::Begin(ModToolsTree::RootOf(Run));
+    std::unique_ptr<ModelAssembly::Kept> Keep;
+    if (C.JoinPicked && C.Only) Keep = std::make_unique<ModelAssembly::Kept>(C);
+    struct Keeping
+    {
+        explicit Keeping(ModelAssembly::Kept* K) { LiveExport::KeepModels(K); }
+        ~Keeping() { LiveExport::KeepModels(nullptr); }
+    } const KeepingModels(Keep.get());
     XAnimGdt::Clear();
     const ModelGdt Gdt = ModelGdtOf(Run.Settings);
     const bool AutoGdt = GdtMaterials.Of(Run.Settings) == "auto";
@@ -1807,6 +1917,7 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
         T.Zones++;
         Mon.Where(P.ZoneName, "opening");
         std::string Error;
+        Stage("run set-up");
         const auto Start = std::chrono::steady_clock::now();
         // a run asking for a few assets walks only them where the zone can (its resume index)
         double FirstS = 0;
@@ -1815,7 +1926,9 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
         // the camos come from the install's book of them (IwCamoBook, Treyarch::CamoBook), not from the zone the
         // model is in; without an install, from that zone, read whole
         const auto Asked = !C.Camo.empty() && C.Camo != "none" && Options.Install.empty() ? nullptr : C.Only;
-        if (Hold && C.Held->Zone && C.Held->Path == Path &&
+        const std::string With = Hold ? HeldWith(Options) : std::string();
+        if (Hold && C.Held->Zone && C.Held->Path == Path && C.Held->Options == With &&
+            (!C.Held->Sounds || (Asked && std::all_of(Asked->begin(), Asked->end(), [](const AssetId& A) { return A.K == Kind::Sound; }))) &&
             (!C.Held->Only || (Asked && std::includes(C.Held->Only->begin(), C.Held->Only->end(), Asked->begin(), Asked->end()))))
         {
             Zone = std::move(C.Held->Zone);
@@ -1823,8 +1936,14 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
         }
         else
         {
-            if (Hold) C.Held->Zone.reset();
-            Zone = OpenZone(Its, Path, Options, Asked, Error, FirstS);
+            std::unique_ptr<FileRead> Read;
+            if (Hold)
+            {
+                C.Held->Zone.reset();
+                if (C.Held->Path == Path && C.Held->Options == With) Read = std::move(C.Held->Read);
+                C.Held->Read.reset();
+            }
+            Zone = OpenZone(Its, Path, Options, Asked, Error, FirstS, std::move(Read));
         }
         if (FirstS > 0)
         {
@@ -1833,6 +1952,7 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
         }
         const double OpenS = Seconds(Start);
         Mon.AddTime("open", OpenS);
+        Stage("open: the rest");
         if (!Zone)
         {
             Mon.Log("zone " + P.ZoneName + " (" + std::to_string(I + 1) + "/" + std::to_string(Zones.size()) + ") did not open after " +
@@ -1842,6 +1962,11 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
             continue;
         }
         Mon.Log("zone " + P.ZoneName + " (" + std::to_string(I + 1) + "/" + std::to_string(Zones.size()) + ") " + Opened(*Zone, OpenS, Mon, "open_"));
+        if (const std::string Why = Zone->ReadWholeWhy(); !Why.empty() && Asked)
+        {
+            Mon.Log("zone " + P.ZoneName + " read whole for the " + std::to_string(Asked->size()) + " asset(s) asked: " + Why);
+            T.Counters["zones_read_whole_for_few"]++;
+        }
         if (Zone->WalkedToEnd()) T.ZonesWalked++;
         else if (const std::string Why = Zone->WalkStop(); !Why.empty())
         {
@@ -1859,7 +1984,10 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
             T.Kinds[K];
             Mon.Where(P.ZoneName, KindName(K));
             const KindMeter Meter(T, K);
-            const bool Supported = Zone->Export(K, Run, T);
+            const bool Supported = [&] {
+                const StageClock::Stage Timed(std::string(KindName(K)) + ": its list and the rest");
+                return Zone->Export(K, Run, T);
+            }();
             Mon.EndAsset();
             if (!Supported)
             {
@@ -1884,13 +2012,23 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
         const auto Closing = std::chrono::steady_clock::now();
         // a partial open's needs may be its own assets it did not walk: it may be asked them
         const bool AskAgain = Zone->OpenedPartially();
-        if (Hold && Zone->Park())
+        const bool EverySound = AskAgain && C.Held && C.Held->AtMost != 0 && Zone->HasEverySound();
+        if (Hold && (C.Held->AtMost == 0 || ((!AskAgain || EverySound) && Zone->Footprint() <= C.Held->AtMost)) && Zone->Park())
         {
-            C.Held->Path = Path, C.Held->Only = AskAgain ? C.Only : nullptr;
+            C.Held->Sounds = EverySound;
+            C.Held->Path = Path, C.Held->Only = AskAgain && !EverySound ? C.Only : nullptr;
+            C.Held->Options = With;
             C.Held->Zone = std::move(Zone);
+        }
+        else if (Hold && C.Held->AtMost != 0)
+        {
+            C.Held->Path = Path, C.Held->Options = With;
+            C.Held->Read = Zone->TakeRead();
+            if (C.Held->Read && C.Held->Read->Footprint() > C.Held->AtMost) C.Held->Read.reset();
         }
         Zone.reset();        // one zone open at a time
         Mon.AddTime("close", Seconds(Closing));
+        Stage("close");
         for (const auto& A : L.Settle())
         {
             auto& Not = Own.Pending[A];
@@ -1918,6 +2056,7 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
         const auto Start = std::chrono::steady_clock::now();
         PullDependencies(*B.Game, Options, Install, B.ReaderKey, std::move(B.Pending), Run, L, T, P, OnProgress, Cancelled, Mon);
         Mon.AddTime("deps_total", Seconds(Start));
+        Stage("other zones");
     }
     if (!Later.empty())
     {
@@ -1983,6 +2122,12 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
     // the sidecars written before their colour maps (the image kind writes the models' textures
     // last): a colour without alpha read as no reflectance, before any pass below reads them
     if (!T.Cancelled) Materials::SettleSidecars();
+    if (Keep)
+    {
+        LiveExport::KeepModels(nullptr);
+        if (!T.Cancelled) ModelAssembly::WriteForRun(T, *Keep);
+        for (const auto& J : T.Assembled) Mon.Log("the picked models as one file: " + J.Name + " (" + J.Body + " + " + std::to_string(J.Pieces.size()) + ")");
+    }
     // the models' material GDT, once their sidecars and textures are all written
     if (MaterialGdts && C.Kinds.count(Kind::Model) && !T.Cancelled)
     {
@@ -2127,6 +2272,13 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
     }
     for (const auto& W : T.Warnings) Mon.Log("  warning " + W);
     Mon.Summarize(T);
+    Stage("run end");
+    if (Timed)
+    {
+        Mon.Log("stages: " + StageClock::Current()->Text());
+        for (const StageClock::Row& R : StageClock::Current()->Rows())
+            T.Timing.emplace_back(std::string(R.Aside ? "stage_beside_" : "stage_") + R.Name + "_ms", std::format("{:.1f}", R.Seconds * 1000));
+    }
     return T;
 }
 }

@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "ParallelFor.h"
 
 #include "MaterialSplit.h"
 
@@ -317,15 +318,8 @@ void WriteForRun(const DiskGame::Context& C, DiskGame::Totals& T)
         }
     };
     const unsigned N = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
-    std::vector<std::thread> Pool;
-    for (unsigned I = 0; I < N; I++) Pool.emplace_back(Work);
-    // the phase on the progress while the workers run (one thread reports)
-    while (Done < List.size() && !C.Cancelled())
-    {
-        C.Working("splitting packed maps", Done, List.size());
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    for (std::thread& Th : Pool) Th.join();
+    // (the phase on the progress while the workers run: one thread reports)
+    RunTold(N, Work, [&] { C.Working("splitting packed maps", Done, List.size()); });
     C.Working("");
     T.Counters["split_maps_images"] += List.size();
     if (Files) T.Counters["split_maps_files"] += Files;

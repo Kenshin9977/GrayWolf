@@ -26,6 +26,7 @@
 #include "Games/IW/IwCamoLayers.h"
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwEntityKeys.h"
+#include "Games/IW/IwPieces.h"
 #include "Games/IW/IwWeaponStats.h"
 #include "Games/IW/IwTerrain.h"
 
@@ -212,6 +213,15 @@ namespace
             std::vector<std::pair<std::string, std::string>> Docs;
             Documents(Docs);
             return IwAnimOwners::BodyHeads(IwAnimOwners::FromDocuments(Docs));
+        }
+
+        // the models its scriptable attaches (Games/IW/IwPieces.h)
+        std::vector<WornPiece> WornPieces(int64_t Pos) override
+        {
+            std::vector<WornPiece> Out;
+            for (const auto& P : IwPieces::Of(S.Campaign ? IwPieces::ModernWarfare3Campaign : IwPieces::ModernWarfare3, Locate(), Live().Addr((uint64_t)Pos)))
+                Out.push_back({ Live().Contains(P.Model) ? AssetName(Kind::Model, (int64_t)(P.Model - Live().Origin())) : CoDAssets::GetHashedName("xmodel", P.Model & HashMask), P.Tag });
+            return Out;
         }
 
         // its string tables, and its anim sets and characters for the anim owners (Games/IW/IwAnimOwners.h)
@@ -717,10 +727,10 @@ namespace
         {
             return IwctxReaders::HashedAliases(K, Name);
         }
-        // the char_heads setting (its zones' CharacterHeads)
+        // the char_heads and char_pieces settings (its zones' CharacterHeads, WornPieces)
         const std::vector<DiskGame::Setting>& Settings() const override
         {
-            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads };
+            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::CharacterPieces };
             return Own;
         }
 

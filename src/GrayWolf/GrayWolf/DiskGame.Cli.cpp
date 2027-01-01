@@ -70,6 +70,7 @@ namespace
         { "language", "--language", &CliOptions::Language },
         { "decompile", "--decompile", &CliOptions::Decompile },
         { "char_heads", "--with-heads", &CliOptions::WithHeads },
+        { "char_pieces", "--with-pieces", &CliOptions::WithPieces },
         { "model_hitboxes", "--model-hitboxes", &CliOptions::ModelHitboxes },
         { "bo3_skeleton", "--bo3-skeleton", &CliOptions::Bo3Skeleton },
     };
@@ -154,6 +155,7 @@ int Run(const IDiskGame& Game, const CliOptions& Options, const std::string& Inp
     C.NameFilter = Options.NameFilter;
     C.Camo = Options.Camo;
     C.Limit = Options.Limit;
+    std::vector<AssetId> InOrder;   // --assets, as given
     // --assets kind:name,...: only those (as the Load Game panel's picks and previews ask)
     if (!Options.Assets.empty())
     {
@@ -166,8 +168,10 @@ int Run(const IDiskGame& Game, const CliOptions& Options, const std::string& Inp
             if (Colon == std::string::npos || !ParseKinds(Item.substr(0, Colon), K, Why) || K.size() != 1)
                 return Fail("--assets wants kind:name, not " + Item);
             Only->insert({ *K.begin(), Item.substr(Colon + 1) });
+            InOrder.push_back({ *K.begin(), Item.substr(Colon + 1) });
         }
         C.Only = std::move(Only);
+        C.JoinPicked = Options.JoinModels;
     }
     std::string Error;
     if (!ReadOptions(Game, Options, O, Error) || !ParseKinds(Options.Type, C.Kinds, Error)) return Fail(Error);
@@ -195,13 +199,34 @@ int Run(const IDiskGame& Game, const CliOptions& Options, const std::string& Inp
     const size_t Named = Zones.size();
     if (!fs::is_regular_file(Input, Ec)) Zones = InLanguages(Game, Zones, Spoken);
     C.ResolveSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count();
+    // what a process costs before its export (the command line alone: the interface pays it once)
+    FILETIME Created{}, Exited{}, Kernel{}, User{}, Now{};
+    GetProcessTimes(GetCurrentProcess(), &Created, &Exited, &Kernel, &User);
+    GetSystemTimeAsFileTime(&Now);
+    const auto Ticks = [](const FILETIME& F) { return ((uint64_t)F.dwHighDateTime << 32) | F.dwLowDateTime; };
+    const std::string Before = "time_process_start_ms=" + std::to_string((Ticks(Now) - Ticks(Created)) / 10000) + "\n";
+    if (Options.OneByOne && C.Only)
+    {
+        std::string Lines = std::string("result=ok\ngame=") + Game.Id() + "\n" + Before;
+        const auto Held = std::make_shared<Context::HeldZone>(Context::HeldZone{ .AtMost = Context::HeldForPreviews() });   // as the interface does
+        for (const AssetId& A : InOrder)
+        {
+            Context One = C;
+            One.Held = Held;
+            One.Only = std::make_shared<const Selection>(Selection{ A });
+            One.Kinds = { A.K };
+            Lines += std::string("asset=") + KindName(A.K) + ":" + A.Name + "\n" + Report(Export(Game, O, Zones, One));
+        }
+        CliReport(Options, Lines);
+        return 0;
+    }
     const Totals T = Export(Game, O, Zones, C);
     const bool Ignored = !C.NameFilter.empty() && !Game.FiltersByName();
     const std::string LanguageLines = "languages=" + Spoken.Text() + "\n" +
                                   (Zones.size() < Named ? "zones_other_languages=" + std::to_string(Named - Zones.size()) + "\n" : "");
     // a game tested on part of it only says so (IDiskGame::PartlyTested)
     const std::string Partly = Game.PartlyTested() ? std::string("partly_tested=") + Game.PartlyTested() + "\n" : std::string();
-    CliReport(Options, std::string("result=ok\ngame=") + Game.Id() + "\n" + Partly + (Ignored ? "name_filter=ignored\n" : "") + LanguageLines + Report(T));
+    CliReport(Options, std::string("result=ok\ngame=") + Game.Id() + "\n" + Partly + (Ignored ? "name_filter=ignored\n" : "") + LanguageLines + Before + Report(T));
     return 0;
 }
 

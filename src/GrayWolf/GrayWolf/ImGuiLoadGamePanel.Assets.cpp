@@ -13,6 +13,7 @@
 #include "AppLog.h"
 #include "DiskGame.h"
 #include "ExportFormats.h"
+#include "ExportWriters.h"
 #include "EffectFiles.h"
 #include "ExportNaming.h"
 #include "SettingsManager.h"
@@ -683,6 +684,7 @@ void LoadGamePanel::StartPreview(const DiskGame::AssetId& A, const std::string& 
     if (Held()) return;
     PreviewWanted = A;
     PreviewZone = Zone;
+    PreviewClock = std::make_shared<StageClock>();
     CamoWanted.clear();
     DiskCancel.store(false);
     DiskStartedAt = ImGui::GetTime();
@@ -903,6 +905,11 @@ static std::string CamoPicture(const fs::path& Root, const std::string& Camo, st
 // shell (ConsumePreview), which lists it and shows the asset
 void LoadGamePanel::DoPreview()
 {
+    const StageClock::On Clock(CamoListing ? nullptr : PreviewClock);
+    const auto Stage = [](const char* Name) {
+        if (const auto& Now = StageClock::Current()) Now->Lap(Name);
+    };
+    Stage("worker start");
     WraithX::InitializeAPI();
     const DiskGame::IDiskGame& Game = *Disk;
     const std::string Install = GameBuf;
@@ -937,6 +944,7 @@ void LoadGamePanel::DoPreview()
     std::string Error;
     if (!Game.ResolveZones(Install, { Named.empty() ? Ix->Zones()[In.front()] : Named }, Options, Zones, Error)) return Failed(Error);
 
+    Stage("its zone found");
     DiskGame::Context C;
     std::error_code Ec;
     C.OutRoot = (fs::temp_directory_path(Ec) / "graywolf_preview" / Game.Id()).string();
@@ -954,10 +962,18 @@ void LoadGamePanel::DoPreview()
     const bool Listing = Dressable && !CamosKnown && CamoWanted.empty();   // its camos listed too, while its zone is read
     if ((Listing || !CamoWanted.empty()) && !CamoZone) CamoZone = std::make_shared<DiskGame::Context::HeldZone>();
     C.Held = CamoZone;
+    if (C.Held) PreviewHeld.reset();   // (one zone kept, not two)
+    else
+    {
+        if (!PreviewHeld) PreviewHeld = std::make_shared<DiskGame::Context::HeldZone>();
+        PreviewHeld->AtMost = DiskGame::Context::HeldForPreviews();
+        C.Held = PreviewHeld;
+    }
     const auto Held = Listing ? std::move(CamoZone) : nullptr;   // (not kept after: a zone's memory for every weapon looked at)
     // the images as the game stores them (DDS), whatever the export setting: no full size decode
     // and PNG encode for the viewer to decode again (Cold War's skybox: 1.9 s -> 0.6 s)
     SettingsManager::SetRunSetting("exportimg", "DDS");
+    SettingsManager::SetRunSetting(ExportWriters::SoundPreviewSetting, "true");
     // and the models and anims in Cast alone, which the viewer reads, whatever formats the export
     // writes (Formats & options may have Cast off: OBJ alone would leave nothing to show)
     const auto CastOnly = [](const auto& Family, bool Set) {
@@ -976,6 +992,7 @@ void LoadGamePanel::DoPreview()
         else DiskStep = "Preview: " + A.Name + (P.Current ? " (" + DiskGame::KindFolder(*P.Current) + ")" : std::string(" (reading the zone)"));
     }, &DiskCancel);
     SettingsManager::ClearRunSetting("exportimg");
+    SettingsManager::ClearRunSetting(ExportWriters::SoundPreviewSetting);
     CastOnly(ExportFormats::Models, false);
     CastOnly(ExportFormats::Anims, false);
     size_t Written = 0;
@@ -991,15 +1008,17 @@ void LoadGamePanel::DoPreview()
         std::lock_guard<std::mutex> Lock(Mutex);
         PreviewDir = C.OutRoot;
         // (a name cut short: its first characters, which the Assets browser finds the file by)
-        // (an effect: its file, under its folders)
+        // (an effect, a sound: its file, under its folders)
         PreviewName = !Picture.empty() ? Picture
                       : A.K == DiskGame::Kind::Fx ? (fs::path(DiskGame::KindFolder(A.K)) / DiskGame::EffectFile(A.Name)).generic_string()
+                      : A.K == DiskGame::Kind::Sound && !A.Name.ends_with('*') ? DiskGame::KindFolder(A.K) + "/" + DiskGame::SoundNameKey(A.Name)
                       : A.Name.ends_with('*')   ? A.Name.substr(0, A.Name.size() - 1)
                                                 : A.Name;
         Status = "preview of " + A.Name + " written to " + C.OutRoot;
         if (Dressable) Camos.Model = A.Name, Camos.Worn = CamoWanted;
         else Camos = {};
     }
+    Stage("run end");
     if (!CamoListing) PreviewReady.store(true);
     // (shown already; without the install's camos kept, their zones are read only when the list is asked: DoListCamos)
     if (Held && Held->Zone && Game.CamosKept(Options)) ListCamos(Held->Zone.get());

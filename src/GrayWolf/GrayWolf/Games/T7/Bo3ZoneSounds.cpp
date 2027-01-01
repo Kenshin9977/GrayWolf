@@ -14,6 +14,8 @@
 #include "FileSystems.h"
 #include "Strings.h"
 #include "Sound.h"
+#include "KeptSounds.h"
+#include "StageClock.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -50,6 +52,9 @@ namespace
         uint32_t FrameCount = 0;
         uint8_t Channels = 0;
         uint32_t Key = 0;
+        uint32_t Bank = 0;
+        std::string Out, Listed;   // its file, and its name in the asset list (the file under the output, no extension)
+        bool Again = false;        // a file another entry is written to already
     };
 
     // how the entries of a scan were named
@@ -81,6 +86,7 @@ namespace
     bool ScanSabV15(const std::string& BankPath, std::vector<SabEntry>& Out, std::string& Reason,
                     const std::function<const std::string*(uint32_t, bool)>& NameOf, Naming& Named)
     {
+        const StageClock::Stage Timed("bank tables");
         BinaryReader Reader;
         if (!Reader.Open(BankPath))
         {
@@ -188,6 +194,84 @@ namespace
 
         return true;
     }
+
+    // The entries of a zone's banks, each with the file it is written to
+    struct BankEntries
+    {
+        std::vector<SabEntry> Entries;   // in bank order, those the filter keeps
+        Naming Named;
+        std::string Failures;
+        size_t Candidates = 0, Matched = 0, DedupSkipped = 0, Collisions = 0;
+        SoundsByName ByName;
+        size_t Bytes = 0;
+    };
+
+    std::shared_ptr<BankEntries> ReadBanks(const std::vector<fs::path>& Banks, const std::string& OutDir, const std::string& OutExt,
+                                           const ExportNaming::NameFilter& Filter, const std::function<const std::string*(uint32_t, bool)>& NameOf, bool ToFind)
+    {
+        auto Out = std::make_shared<BankEntries>();
+        // de-dup across banks for this zone (plain + .p variant, etc.): each path (without case) to the
+        // key and size written there. Another key of the same size is the same sound under a second
+        // spec (fire_fall_00 twice in zm_common.all.sabl); of another size, another sound, kept under
+        // its key
+        std::map<std::string, std::pair<uint32_t, uint32_t>> WrittenPaths;
+        for (size_t B = 0; B < Banks.size(); B++)
+        {
+            const auto& Bank = Banks[B];
+            std::vector<SabEntry> Entries;
+            std::string ScanReason;
+            if (!ScanSabV15(Bank.string(), Entries, ScanReason, NameOf, Out->Named))
+            {
+                Out->Failures += "bank_failed=" + Bank.filename().string() + " reason=" + ScanReason + "\n";
+                continue;
+            }
+            const StageClock::Stage Timed("bank tables: files");
+
+            // Immediate parent folder name = this bank's locale ("all"/"en"/...).
+            const auto LocaleDirName = Bank.parent_path().filename().string();
+
+            for (auto& E : Entries)
+            {
+                Out->Candidates++;
+                if (!Filter.Matches(E.Name)) continue;
+                Out->Matched++;
+
+                fs::path OutPath = fs::path(OutDir);
+                if (!LocaleDirName.empty()) OutPath /= SanitizeComponent(LocaleDirName);
+                bool First = true;
+                for (const auto& Part : Strings::SplitString(E.SubDir, '\\', true))
+                {
+                    for (const auto& Part2 : Strings::SplitString(Part, '/', true))
+                    {
+                        // a language's name starts with its folder ("fr\vox\..." in snd\fr): once
+                        if (std::exchange(First, false) && !LocaleDirName.empty() && Lower(Part2) == Lower(LocaleDirName)) continue;
+                        OutPath /= SanitizeComponent(Part2);
+                    }
+                }
+                E.Bank = (uint32_t)B;
+                E.Out = (OutPath / (SanitizeComponent(E.Name) + OutExt)).string();
+                if (const auto Taken = WrittenPaths.find(Lower(E.Out));
+                    Taken != WrittenPaths.end() && Taken->second.first != E.Key && Taken->second.second != E.Size)
+                {
+                    E.Out = (OutPath / std::format("{}_{:x}{}", SanitizeComponent(E.Name), E.Key, OutExt)).string();
+                    Out->Collisions++;
+                }
+                E.Again = !WrittenPaths.emplace(Lower(E.Out), std::make_pair(E.Key, E.Size)).second;
+                if (E.Again) Out->DedupSkipped++;
+                E.Listed = fs::path(E.Out).lexically_relative(OutDir).replace_extension().string();
+                if (ToFind && !E.Again)
+                {
+                    Out->ByName.Add((uint32_t)Out->Entries.size(), E.Listed);
+                    Out->ByName.Add((uint32_t)Out->Entries.size(), E.Name);
+                }
+                Out->Bytes += sizeof(E) + E.Name.capacity() + E.SubDir.capacity() + E.Out.capacity() + E.Listed.capacity();
+                Out->Entries.push_back(std::move(E));
+            }
+        }
+        Out->ByName.Ready();
+        Out->Bytes += Out->ByName.Bytes();
+        return Out;
+    }
 }
 
 std::string Bo3SoundFormat(const std::string& AudioFormat)
@@ -201,7 +285,8 @@ size_t Bo3ExportZoneSounds(const std::string& FastFilePath, const std::string& O
                             std::string& Report, std::unordered_map<uint32_t, std::string>* WrittenKeys,
                             const std::function<void(const DiskGame::SoundHeader&)>& Headers,
                             const std::function<const std::string*(uint32_t, bool)>& NameOf,
-                            const std::function<bool(const std::string&)>& Picked)
+                            const std::function<bool(const std::string&)>& Picked, const DiskGame::Selection* Only,
+                            const std::function<bool()>& NamesSettled)
 {
     const fs::path ZoneFile(FastFilePath);
     const std::string ZoneStem = ZoneFile.stem().string();
@@ -258,14 +343,30 @@ size_t Bo3ExportZoneSounds(const std::string& FastFilePath, const std::string& O
 
     if (!Headers) fs::create_directories(OutDir, Ec);
 
-    size_t Candidates = 0, Matched = 0, Written = 0, WriteFailed = 0, DecodeFailed = 0, DedupSkipped = 0, Collisions = 0;
-    // de-dup across banks for this zone (plain + .p variant, etc.): each path (without case) to the
-    // key and size written there. Another key of the same size is the same sound under a second
-    // spec (fire_fall_00 twice in zm_common.all.sabl); of another size, another sound, kept under
-    // its key
-    std::map<std::string, std::pair<uint32_t, uint32_t>> WrittenPaths;
-    std::string BankFailures;
-    Naming Named;
+    // a few sounds asked (previews): what the banks of the last zones hold, kept read and named
+    static KeptFew<BankEntries> Kept(3, 128u << 20);
+    std::shared_ptr<const BankEntries> Read;
+    std::vector<uint32_t> Asked;   // what Only may name, when it is looked up
+    bool Few = false;
+    if (Only != nullptr && NameFilter.empty())
+    {
+        std::vector<std::string> Files{ FastFilePath };
+        for (const auto& Bank : Banks) Files.push_back(Bank.string());
+        const std::string Key = FilesKey(Files) + OutDir + '|' + OutExt;
+        Read = Kept.Get(Key);
+        if (!Read)
+        {
+            auto Now = ReadBanks(Banks, OutDir, OutExt, Filter, NameOf, true);
+            // (not while names are still gathered: the next one may know more of them)
+            if (Now->Failures.empty() && (!NamesSettled || NamesSettled())) Kept.Put(Key, Now, Now->Bytes);
+            Read = std::move(Now);
+        }
+        // (every entry when each one's file is asked for: the alias CSV's)
+        Few = WrittenKeys == nullptr && Read->ByName.Find(*Only, Asked);
+    }
+    else Read = ReadBanks(Banks, OutDir, OutExt, Filter, NameOf, false);
+
+    size_t Written = 0, WriteFailed = 0, DecodeFailed = 0;
     // the entries read here in bank order, decoded and written by the sink's pool; Written,
     // WriteFailed and WrittenKeys under its lock
     ExportWriters::SoundSink Sink(Format);
@@ -278,102 +379,65 @@ size_t Bo3ExportZoneSounds(const std::string& FastFilePath, const std::string& O
         }
     };
 
-    for (const auto& Bank : Banks)
+    for (size_t I = 0; I < (Few ? Asked.size() : Read->Entries.size()); I++)
     {
-        std::vector<SabEntry> Entries;
-        std::string ScanReason;
-        if (!ScanSabV15(Bank.string(), Entries, ScanReason, NameOf, Named))
+        const SabEntry& E = Read->Entries[Few ? Asked[I] : I];
+        const fs::path& Bank = Banks[E.Bank];
+        const std::string& OutPathStr = E.Out;
+        const fs::path OutPath(OutPathStr);
+        if (E.Again)
         {
-            BankFailures += "bank_failed=" + Bank.filename().string() + " reason=" + ScanReason + "\n";
+            Sink.Locked([&] { Remember(E.Key, OutPathStr); });
+            continue;
+        }
+        const std::string& Listed = E.Listed;
+        if (Picked && !Picked(Listed) && !Picked(E.Name)) continue;
+
+        if (Headers)
+        {
+            // a dry run: the entry as its bank header says (a whole FLAC file)
+            DiskGame::SoundHeader H;
+            H.Name = Listed;
+            H.Is = DiskGame::SoundHeader::Form::Flac;
+            H.Stored = E.Size;
+            H.Rate = E.FrameRate, H.Channels = E.Channels, H.Frames = E.FrameCount;
+            Headers(H);
+            Sink.Locked([&] { Written++; });
+            continue;
+        }
+        std::error_code MkEc;
+        fs::create_directories(OutPath.parent_path(), MkEc);
+
+        CoDSound_t Local;
+        Local.AssetName = E.Name;
+        Local.FullPath = E.SubDir;
+        Local.BankFile = Bank.string();
+        Local.AssetPointer = E.Offset;
+        Local.AssetSize = E.Size;
+        Local.FrameRate = E.FrameRate;
+        Local.FrameCount = E.FrameCount;
+        Local.ChannelsCount = E.Channels;
+        // Every v15 entry is already a complete, standalone FLAC file.
+        Local.DataType = SoundDataTypes::FLAC_WithHeader;
+
+        auto Decoded = SABSupport::LoadSound(&Local);
+        if (Decoded == nullptr || Decoded->DataBuffer == nullptr || Decoded->DataSize == 0)
+        {
+            DecodeFailed++;
             continue;
         }
 
-        // Immediate parent folder name = this bank's locale ("all"/"en"/...).
-        const auto LocaleDirName = Bank.parent_path().filename().string();
-
-        for (const auto& E : Entries)
-        {
-            Candidates++;
-
-            if (!Filter.Matches(E.Name)) continue;
-            Matched++;
-
-            fs::path OutPath = fs::path(OutDir);
-            if (!LocaleDirName.empty()) OutPath /= SanitizeComponent(LocaleDirName);
-            bool First = true;
-            for (const auto& Part : Strings::SplitString(E.SubDir, '\\', true))
-            {
-                for (const auto& Part2 : Strings::SplitString(Part, '/', true))
-                {
-                    // a language's name starts with its folder ("fr\vox\..." in snd\fr): once
-                    if (std::exchange(First, false) && !LocaleDirName.empty() && Lower(Part2) == Lower(LocaleDirName)) continue;
-                    OutPath /= SanitizeComponent(Part2);
-                }
-            }
-            std::string OutPathStr = (OutPath / (SanitizeComponent(E.Name) + OutExt)).string();
-            if (const auto Taken = WrittenPaths.find(Lower(OutPathStr));
-                Taken != WrittenPaths.end() && Taken->second.first != E.Key && Taken->second.second != E.Size)
-            {
-                OutPathStr = (OutPath / std::format("{}_{:x}{}", SanitizeComponent(E.Name), E.Key, OutExt)).string();
-                Collisions++;
-            }
-            OutPath = OutPathStr;
-            if (!WrittenPaths.emplace(Lower(OutPathStr), std::make_pair(E.Key, E.Size)).second)
-            {
-                Sink.Locked([&] { Remember(E.Key, OutPathStr); });
-                DedupSkipped++;
-                continue;
-            }
-
-            const std::string Listed = fs::path(OutPathStr).lexically_relative(OutDir).replace_extension().string();
-            if (Picked && !Picked(Listed) && !Picked(E.Name)) continue;
-
-            if (Headers)
-            {
-                // a dry run: the entry as its bank header says (a whole FLAC file)
-                DiskGame::SoundHeader H;
-                H.Name = Listed;
-                H.Is = DiskGame::SoundHeader::Form::Flac;
-                H.Stored = E.Size;
-                H.Rate = E.FrameRate, H.Channels = E.Channels, H.Frames = E.FrameCount;
-                Headers(H);
-                Sink.Locked([&] { Written++; });
-                continue;
-            }
-            std::error_code MkEc;
-            fs::create_directories(OutPath.parent_path(), MkEc);
-
-            CoDSound_t Local;
-            Local.AssetName = E.Name;
-            Local.FullPath = E.SubDir;
-            Local.BankFile = Bank.string();
-            Local.AssetPointer = E.Offset;
-            Local.AssetSize = E.Size;
-            Local.FrameRate = E.FrameRate;
-            Local.FrameCount = E.FrameCount;
-            Local.ChannelsCount = E.Channels;
-            // Every v15 entry is already a complete, standalone FLAC file.
-            Local.DataType = SoundDataTypes::FLAC_WithHeader;
-
-            auto Decoded = SABSupport::LoadSound(&Local);
-            if (Decoded == nullptr || Decoded->DataBuffer == nullptr || Decoded->DataSize == 0)
-            {
-                DecodeFailed++;
-                continue;
-            }
-
-            const auto Source = ExportWriters::SourceOf(*Decoded);
-            Sink.Write(Source, OutPath,
-                       [&Written, &WriteFailed, &Remember, Key = E.Key, OutPathStr](bool Ok, const std::string&, const std::string&) {
-                           if (Ok)
-                           {
-                               Written++;
-                               Remember(Key, OutPathStr);
-                           }
-                           else WriteFailed++;
-                       },
-                       std::shared_ptr<const XSound>(std::move(Decoded)));
-        }
+        const auto Source = ExportWriters::SourceOf(*Decoded);
+        Sink.Write(Source, OutPath,
+                   [&Written, &WriteFailed, &Remember, Key = E.Key, OutPathStr = OutPathStr](bool Ok, const std::string&, const std::string&) {
+                       if (Ok)
+                       {
+                           Written++;
+                           Remember(Key, OutPathStr);
+                       }
+                       else WriteFailed++;
+                   },
+                   std::shared_ptr<const XSound>(std::move(Decoded)));
     }
     Sink.Finish();
 
@@ -381,9 +445,9 @@ size_t Bo3ExportZoneSounds(const std::string& FastFilePath, const std::string& O
         "result=ok\nbanks={}\ncandidates={}\nmatched={}\nsounds_exported={}\n"
         "decode_failed={}\nwrite_failed={}\ndedup_skipped={}\nnamed_by_bank={}\nnamed_by_aliases={}\n"
         "named_by_index={}\nunnamed={}\nname_collisions={}\n",
-        Banks.size(), Candidates, Matched, Written, DecodeFailed, WriteFailed, DedupSkipped, Named.Bank, Named.Aliases,
-        Named.Index, Named.Unnamed, Collisions);
-    Report += BankFailures;
+        Banks.size(), Read->Candidates, Read->Matched, Written, DecodeFailed, WriteFailed, Read->DedupSkipped, Read->Named.Bank, Read->Named.Aliases,
+        Read->Named.Index, Read->Named.Unnamed, Read->Collisions);
+    Report += Read->Failures;
 
     return Written;
 }

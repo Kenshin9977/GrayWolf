@@ -1,0 +1,24 @@
+{
+ "branch": "character-pieces",
+ "why": "A character the game dresses with separate models is also written whole (<body>_COMPLETE, its .parts.json, _import.py, sidecar), and a model's import script draws the first layer alone when the file holds no vertex colours to weigh the others by (Black Ops 6's Mangler came out charred).",
+ "accept": [
+  {
+   "facts": "file:added",
+   "files": "*_COMPLETE*",
+   "max": 2000,
+   "clusters": 10
+  },
+  {
+   "facts": "file:added",
+   "files": "*/images/*",
+   "max": 500,
+   "clusters": 3
+  },
+  {
+   "facts": "py:body",
+   "files": "*_import.py",
+   "max": 20000,
+   "clusters": 5
+  }
+ ]
+}

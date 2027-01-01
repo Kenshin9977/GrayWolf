@@ -5,6 +5,7 @@
 #include "CoDFileSystem.h"
 #include "CoDPackageCache.h"
 #include "KeptFiles.h"
+#include "StageClock.h"
 
 #include <wolff/Packages.h>
 
@@ -85,6 +86,7 @@ namespace TreyarchPackages
         static std::mutex Lock;
         static std::string Opened;
         static std::shared_ptr<CoDPackageCache> Kept;
+        const StageClock::Stage Timed("package tables");
         std::lock_guard<std::mutex> Guard(Lock);
         const std::string Root = PackageRoot(Install);
         const std::string Key = Root + '\n' + Format;

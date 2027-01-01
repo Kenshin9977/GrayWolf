@@ -63,6 +63,9 @@ public:
     const_iterator find(uint64_t Key) const;
     const_iterator end() const { return {}; }
     const_iterator begin() const;
+    // Every key and its name, the files read in place: none of them is copied and held, as begin does
+    // (Fn looks no name up: the table is locked)
+    void Each(const std::function<void(uint64_t Key, std::string_view Name)>& Fn) const;
     size_t size() const;
     const std::string& at(uint64_t Key) const;
     std::string& operator[](uint64_t Key);

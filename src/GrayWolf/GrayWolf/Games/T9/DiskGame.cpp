@@ -747,6 +747,16 @@ namespace
             for (const auto& K : ReadCamos())   // no resume point (-1): a camo asked reads the zone whole
                 if (Seen.insert(ExportNaming::Lower(K.Name)).second) Out.push_back({ { Kind::Camo, K.Name }, -1 });
         }
+        // its sounds, which the install index has from TellSoundHeaders (ExportSounds' own, references left out)
+        void SoundsAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const override
+        {
+            constexpr int64_t PackageKey = 0x38, StreamKey = 0x40;
+            std::set<std::string> Done;   // (the same name again: the first is exported)
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "sound_asset") && (At<uint64_t>(Image(), I.Pos + PackageKey) != 0 || Off(PointerAt(I.Pos + StreamKey)) >= 0))
+                    if (const std::string Full = AssetName(Kind::Sound, I.Pos); Done.insert(Full).second)
+                        Out.push_back({ { Kind::Sound, IwctxReaders::SoundFileOf(Full) }, I.Pos });
+        }
         // (+sounds2: its sounds listed and weighed from their headers, TellSoundHeaders, in every
         // zone; its camos: ZonekitZone::IndexKey's)
         std::string IndexKey() const override { return ZonekitZone::IndexKey() + "+images2+anims1+sounds2"; }

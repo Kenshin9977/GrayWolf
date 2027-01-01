@@ -434,6 +434,7 @@ namespace
         const char* Profile() const override { return "s2"; }
         // its readers and Fixups work from the walk's instances: a partial walk serves them
         bool OpensPartially() const override { return true; }
+        std::vector<const char*> SoundTypes() const override { return { "sound", "loaded_sound" }; }
         // a streamed image's stream records are the table's by its rank among the zone's images
         std::vector<std::string> Ranked() const override { return { "image" }; }
         const ICoDGame& LiveGame() const override { return LiveGames::Get("S2"); }
@@ -613,7 +614,7 @@ namespace
                     ExportWriters::MakeDirs(Dir.string());
                     size_t Joins = 0;
                     std::string Why;
-                    const int Done = ExportWriters::ExportComposite(Joined, With, Dir.string(), Tex, Joins, Why, true);
+                    const int Done = ExportWriters::ExportComposite(Joined, With, Dir.string(), Tex, Joins, Why, With.size() - 1);
                     if (Done == static_cast<int>(ExportGameResult::Success) && Joins == With.size()) Counter("models_with_heads_written")++;
                     else T.Fail(Name(), Kind::Model, Joined, "body with head: code " + std::to_string(Done) + (Why.empty() ? "" : " " + Why));
                     if (WithHeads != "all") break;

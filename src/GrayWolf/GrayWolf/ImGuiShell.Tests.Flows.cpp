@@ -7,6 +7,8 @@
 #ifdef GW_UI_TESTS
 
 #include "UiTest.Internal.h"
+#include "CastExport.h"
+#include "WraithModel.h"
 #include "Updater.h"
 
 #include "CdnObjects.h"
@@ -24,6 +26,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <set>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -1005,6 +1008,145 @@ namespace
         Type(Ctx, "**/##assetquery", "");
     }
 
+    // A character in pieces, as an export leaves it: its body shows it whole, a piece says whose it is, and the same
+    // model in two folders (a preview and an export) is drawn once
+    void WholeCharacter(ImGuiTestContext* Ctx)
+    {
+        const auto Write = [](const fs::path& Dir, const std::string& Name, int Triangles) {
+            fs::create_directories(Dir);
+            WraithModel M;
+            M.AssetName = Name + "_LOD0";
+            M.AddBone().TagName = "tag_origin";
+            M.AddMaterial().MaterialName = "mtl_" + Name;
+            WraithSubmesh& Mesh = M.AddSubmesh();
+            Mesh.AddMaterial(0);
+            for (int T = 0; T < Triangles; T++)
+            {
+                for (int V = 0; V < 3; V++)
+                {
+                    WraithVertex& P = Mesh.AddVertex();
+                    P.Position = Vector3((float)(V == 1), (float)T, (float)(V == 2));
+                    P.Normal = Vector3(0, 1, 0);
+                    P.AddUVLayer(0, 0);
+                    P.AddVertexWeight(0, 1.0f);
+                }
+                Mesh.AddFace(T * 3, T * 3 + 1, T * 3 + 2);
+            }
+            Cast::ExportCastModel(M, (Dir / (Name + "_LOD0.cast")).string());
+        };
+        const fs::path Root = S->Folder() / "whole", Again = S->Folder() / "whole_again";
+        const fs::path Body = Root / "models" / "c_test_boss";
+        Write(Body, "c_test_boss", 2);
+        Write(Body, "c_test_boss_COMPLETE", 5);
+        std::ofstream(Body / "c_test_boss_COMPLETE.parts.json") << R"({"model": "c_test_boss", "parts": [{"model": "c_test_boss_armor_torso"}]})";
+        Write(Root / "models" / "c_test_boss_armor_torso", "c_test_boss_armor_torso", 3);
+        Write(Root / "models" / "c_test_plain", "c_test_plain", 4);
+        Write(Again / "models" / "c_test_plain", "c_test_plain", 4);
+        ShellUi::ShellState& Shell = S->Shell();
+        ShellUi::OpenFolder(Shell, Root.string(), true);
+        ShellUi::OpenFolder(Shell, Again.string(), false);
+        const auto Row = [&](const std::string& Name) {
+            for (int k = 0; k < (int)Shell.Catalog.Models.size(); k++)
+                if (Shell.Catalog.Models[k].Name == Name) return k;
+            return -1;
+        };
+        IM_CHECK(UiTests::WaitFor(Ctx, 20, [&] { return !Shell.Catalog.Walking() && Shell.Catalog.Models.size() == 5; }));
+        const auto Triangles = [&](const char* Name, uint32_t Want) {
+            ShellUi::LoadSelection(Shell, Row(Name));
+            return UiTests::WaitFor(Ctx, 20, [&] { return !Shell.Viewport.Loader.Busy() && Shell.Viewport.Mesh.Valid && Shell.Viewport.Mesh.TriCount == Want; });
+        };
+        Ctx->SetRef("Viewport");
+        IM_CHECK(Triangles("c_test_boss_LOD0", 5));
+        SEES("The whole character: the body and the 1 piece it wears");
+        S->Check(Ctx, "Viewport, a whole character");
+        Ctx->ItemClick("**/Show the body alone");
+        IM_CHECK(UiTests::WaitFor(Ctx, 20, [&] { return !Shell.Viewport.Loader.Busy() && Shell.Viewport.Mesh.TriCount == 2; }));
+        SEES("The body alone, without the 1 piece");
+        Ctx->ItemClick("**/Show the whole character");
+        IM_CHECK(UiTests::WaitFor(Ctx, 20, [&] { return !Shell.Viewport.Loader.Busy() && Shell.Viewport.Mesh.TriCount == 5; }));
+        IM_CHECK(Triangles("c_test_boss_armor_torso_LOD0", 3));
+        SEES("One piece of a character: c_test_boss wears it.");
+        S->Check(Ctx, "Viewport, a character's piece");
+        Ctx->ItemClick("**/Show the whole character");
+        IM_CHECK(UiTests::WaitFor(Ctx, 20, [&] { return !Shell.Viewport.Loader.Busy() && Shell.Viewport.Mesh.TriCount == 5; }));
+        IM_CHECK_EQ(Shell.Selected, Row("c_test_boss_LOD0"));
+        IM_CHECK(Triangles("c_test_plain_LOD0", 4));   // (8 when its two files were both drawn)
+        // (its own lines: a game's asset list left open by an earlier flow may hold the word)
+        for (const char* Line : { "The whole character:", "The body alone", "One piece of a character" }) IM_CHECK(!Shows(Ctx, Line));
+        std::set<int> Both;
+        for (int k = 0; k < (int)Shell.Catalog.Models.size(); k++)
+            if (Shell.Catalog.Models[k].Name == "c_test_plain_LOD0") Both.insert(k);
+        IM_CHECK_EQ((int)Both.size(), 2);
+        ShellUi::LoadMerged(Shell, Both);
+        IM_CHECK(UiTests::WaitFor(Ctx, 20, [&] { return !Shell.Viewport.Loader.Busy() && Shell.Viewport.Mesh.TriCount == 4; }));
+    }
+
+    // Models selected together in the Library: what the viewport shows is saved as one file, a model that does not
+    // fit said and left apart
+    void JoinedModels(ImGuiTestContext* Ctx)
+    {
+        const fs::path Root = S->Folder() / "joined";
+        const auto Write = [&](const std::string& Name, const std::vector<std::pair<std::string, float>>& Bones, int Triangles) {
+            const fs::path Dir = Root / "models" / Name;
+            fs::create_directories(Dir);
+            WraithModel M;
+            M.AssetName = Name + "_LOD0";
+            for (const auto& [Tag, Z] : Bones)
+            {
+                WraithBone& B = M.AddBone();
+                B.TagName = Tag, B.BoneParent = (int32_t)M.Bones.size() - 2, B.GlobalPosition = Vector3(0, 0, Z), B.GlobalRotation = Quaternion::Identity();
+            }
+            M.AddMaterial().MaterialName = "mtl_" + Name;
+            WraithSubmesh& Mesh = M.AddSubmesh();
+            Mesh.AddMaterial(0);
+            for (int T = 0; T < Triangles; T++)
+            {
+                for (int V = 0; V < 3; V++)
+                {
+                    WraithVertex& P = Mesh.AddVertex();
+                    P.Position = Vector3((float)(V == 1), (float)T, (float)(V == 2));
+                    P.Normal = Vector3(0, 1, 0);
+                    P.AddUVLayer(0, 0);
+                    P.AddVertexWeight(0, 1.0f);
+                }
+                Mesh.AddFace(T * 3, T * 3 + 1, T * 3 + 2);
+            }
+            Cast::ExportCastModel(M, (Dir / (Name + "_LOD0.cast")).string());
+        };
+        Write("t_soldier", { { "tag_origin", 0.0f }, { "j_mainroot", 30.0f }, { "j_spine4", 50.0f } }, 6);
+        Write("t_soldier_face", { { "j_spine4", 0.0f } }, 2);
+        Write("t_crate", { { "tag_origin", 0.0f } }, 1);
+        ShellUi::ShellState& Shell = S->Shell();
+        ShellUi::OpenFolder(Shell, Root.string(), true);
+        IM_CHECK(UiTests::WaitFor(Ctx, 20, [&] { return !Shell.Catalog.Walking() && Shell.Catalog.Models.size() == 3; }));
+        const auto Together = [&](const std::set<std::string>& Names, uint32_t Want) {
+            std::set<int> Rows;
+            for (int k = 0; k < (int)Shell.Catalog.Models.size(); k++)
+                if (Names.count(Shell.Catalog.Models[k].Name)) Rows.insert(k);
+            ShellUi::LoadMerged(Shell, Rows);
+            return UiTests::WaitFor(Ctx, 20, [&] {
+                return !Shell.Viewport.Loader.Busy() && Shell.Viewport.Mesh.Valid && Shell.Viewport.Mesh.TriCount == Want && Shell.Viewport.Fit && Shell.Viewport.Fit->Done;
+            });
+        };
+        Ctx->SetRef("Viewport");
+        IM_CHECK(Together({ "t_soldier_LOD0", "t_crate_LOD0" }, 7));
+        SEES("each its own file: these models do not fit on one skeleton");
+        IM_CHECK(!Shows(Ctx, "Save as one file"));
+        S->Check(Ctx, "Viewport, models that do not fit");
+        IM_CHECK(Together({ "t_soldier_LOD0", "t_soldier_face_LOD0", "t_crate_LOD0" }, 9));
+        SEES("t_soldier with t_soldier_face on its skeleton");
+        SEES("Not part of it, each its own file: t_crate");
+        S->Check(Ctx, "Viewport, models that fit one skeleton");
+        IM_CHECK(Together({ "t_soldier_LOD0", "t_soldier_face_LOD0" }, 8));
+        Ctx->ItemClick("**/###saveone");
+        IM_CHECK(UiTests::WaitFor(Ctx, 20, [&] {
+            return Shell.Selected >= 0 && Shell.Catalog.Models[Shell.Selected].Name == "t_soldier_ASSEMBLED_LOD0" && !Shell.Viewport.Loader.Busy() &&
+                   Shell.Viewport.Mesh.Valid && Shell.Viewport.Mesh.TriCount == 8;
+        }));
+        IM_CHECK_EQ((int)Shell.Viewport.Drawn.size(), 1);
+        S->Check(Ctx, "Viewport, the one file");
+    }
+
     // The window closed during an export: asked. With none: closed at once. Windows shutting down: never asked.
     void CloseAsks(ImGuiTestContext* Ctx)
     {
@@ -1299,7 +1441,7 @@ void UiTests::AddTests(ImGuiTestEngine* Engine, Session& Run)
         { "game-choose", ChooseGame }, { "list-still", ListStill }, { "game-none", NoGameThere }, { "words", Words }, { "open-tab", OpenTab }, { "game-search", SearchAssets }, { "game-options", ChooseOptions },
         { "map-first", FirstMap }, { "map-kept-choices", KeptChoices }, { "game-export", ExportZone }, { "asset-highlighted", ExportHighlighted },
         { "logs", Logs }, { "picks-kept", PicksKept }, { "preview", Preview }, { "short-panel", ShortPanel }, { "free-up-game", FreeUpWithGame },
-        { "view-tools", ViewTools }, { "close-asks", CloseAsks }, { "update-asks", UpdateAsks },
+        { "view-tools", ViewTools }, { "whole-character", WholeCharacter }, { "joined-models", JoinedModels }, { "close-asks", CloseAsks }, { "update-asks", UpdateAsks },
     };
     for (const Flow& F : Flows)
         IM_REGISTER_TEST(Engine, "flows", F.Name)->TestFunc = F.Body;

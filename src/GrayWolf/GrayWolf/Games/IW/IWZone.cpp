@@ -7,9 +7,11 @@
 #include "ExportWriters.h"
 #include "Games/Common/CipherFit.h"
 #include "FileSystems.h"
+#include "KeptSounds.h"
 #include "MapLive.h"
 #include "SABSupport.h"
 #include "SettingsManager.h"
+#include "StageClock.h"
 #include "Strings.h"
 
 #include <algorithm>
@@ -490,69 +492,141 @@ std::string IWZone::SoundBankFile(const std::string& Name, const std::string& Ex
     return File.generic_string();
 }
 
+namespace
+{
+    // The sounds of a zone's banks: each one once, from the bank holding the most of it (ExportSoundBanks)
+    struct BankSounds
+    {
+        enum Fate : uint8_t { Other, Written, ByPatch, InBothBanks };
+        std::shared_ptr<AssetPool> Pool;
+        const ICoDGame* Game = nullptr;   // the banks' owner, which reads them
+        size_t FromPatches = 0;           // the loaded assets from here on are the patch banks'
+        std::vector<Fate> Fates;          // per loaded asset
+        SoundsByName ByName;
+        size_t Bytes = 0;
+    };
+
+    // the name the asset list shows is a sound's path in the export
+    std::string ListedAs(const CoDSound_t& Sound)
+    {
+        return (SoundBankFolder(Sound.FullPath) / ExportNaming::SafeFileName(Sound.AssetName)).string();
+    }
+
+    std::shared_ptr<BankSounds> ReadSoundBanks(const std::vector<std::string>& Banks, const std::vector<std::string>& Patches, bool Named)
+    {
+        auto Out = std::make_shared<BankSounds>();
+        Out->Pool = std::make_shared<AssetPool>();
+        // the banks' own pool, and the game ParseSAB names (the bank's owner)
+        const CoDAssets::Scoped Pool(CoDAssets::GameAssets, Out->Pool);
+        const CoDAssets::Scoped Owner(CoDAssets::Game, CoDAssets::Game);
+        for (const auto* List : { &Banks, &Patches })
+        {
+            if (List == &Patches) Out->FromPatches = Out->Pool->LoadedAssets.size();
+            // (each entry keeps its bank, which LoadSound reads: the cache's own load is not asked; its
+            // asynchronous one ran on a detached thread that outlived this scope's cache, written to
+            // after it was freed, which broke the install index's parallel builds)
+            for (const auto& Bank : *List) SABSupport::ParseSAB(Bank);
+        }
+        Out->Game = CoDAssets::Game;
+        const StageClock::Stage Timed("bank tables: names and doubles");
+        const auto& Loaded = Out->Pool->LoadedAssets;
+        const size_t FromPatches = Out->FromPatches;
+        // a patch bank's entry replaces the banks' entry of the same key
+        std::unordered_set<uint64_t> Patched;
+        for (size_t N = FromPatches; N < Loaded.size(); N++)
+            if (const auto* Sound = dynamic_cast<const CoDSound_t*>(Loaded[N]); Sound != nullptr && Sound->BankKey != 0)
+                Patched.insert(Sound->BankKey);
+        const auto Replaced = [&](size_t N, const CoDSound_t& S) { return N < FromPatches && S.BankKey != 0 && Patched.count(S.BankKey) != 0; };
+        // a sound in both banks (a primed one: its start in the .sabl, the whole of it in the .sabs)
+        // is written once, from the bank holding more of it (a patch bank's first)
+        const auto Same = [](const CoDSound_t& S) {
+            return std::format("{}/{}|{}|{}|{}", ExportNaming::Lower(S.FullPath), ExportNaming::Lower(S.AssetName), S.FrameRate, S.FrameCount,
+                               (unsigned)S.ChannelsCount);
+        };
+        std::unordered_map<std::string, size_t> Fullest;
+        Out->Fates.assign(Loaded.size(), BankSounds::Other);
+        for (size_t N = 0; N < Loaded.size(); N++)
+        {
+            const auto* Sound = dynamic_cast<const CoDSound_t*>(Loaded[N]);
+            if (Sound == nullptr) continue;
+            Out->Bytes += sizeof(CoDSound_t) + Sound->AssetName.capacity() + Sound->FullPath.capacity() + Sound->BankFile.capacity();
+            if (Named)
+            {
+                Out->ByName.Add((uint32_t)N, ListedAs(*Sound));
+                Out->ByName.Add((uint32_t)N, Sound->AssetName);
+            }
+            if (Replaced(N, *Sound))
+            {
+                Out->Fates[N] = BankSounds::ByPatch;
+                continue;
+            }
+            Out->Fates[N] = BankSounds::Written;
+            const auto [It, New] = Fullest.try_emplace(Same(*Sound), N);
+            if (New) continue;
+            const bool Patch = N >= FromPatches, KeptPatch = It->second >= FromPatches;
+            const size_t Less = (Patch && !KeptPatch) || (Patch == KeptPatch && Sound->AssetSize > Loaded[It->second]->AssetSize) ? std::exchange(It->second, N) : N;
+            Out->Fates[Less] = BankSounds::InBothBanks;
+        }
+        Out->ByName.Ready();
+        Out->Bytes += Out->ByName.Bytes();
+        return Out;
+    }
+}
+
 void IWZone::ExportSoundBanks(const std::vector<std::string>& Banks, const DiskGame::Context& C, DiskGame::Totals& T,
                               const std::vector<std::string>& Patches)
 {
     auto& Kt = T.Kinds[DiskGame::Kind::Sound];
     if (Banks.empty() && Patches.empty()) return;
-    // the banks' own pool and cache, and the game ParseSAB names (the bank's owner), for this export
-    const CoDAssets::Scoped Pool(CoDAssets::GameAssets, std::make_shared<AssetPool>());
-    const CoDAssets::Scoped Cache(CoDAssets::GamePackageCache, std::make_shared<CoDPackageCache>());
-    const CoDAssets::Scoped Owner(CoDAssets::Game, CoDAssets::Game);
-    size_t FromPatches = 0;   // the loaded assets from here on are the patch banks'
-    for (const auto* List : { &Banks, &Patches })
+    // a few sounds asked (previews): the banks of the last zones, kept read
+    static KeptFew<BankSounds> Kept(3, 128u << 20);
+    std::shared_ptr<const BankSounds> Read;
+    std::vector<uint32_t> Asked;   // what the picks may name, when they are looked up
+    bool Few = false;
+    if (C.Only)
     {
-        if (List == &Patches) FromPatches = CoDAssets::GameAssets->LoadedAssets.size();
-        // (each entry keeps its bank, which LoadSound reads: the cache's own load is not asked; its
-        // asynchronous one ran on a detached thread that outlived this scope's cache, written to
-        // after it was freed, which broke the install index's parallel builds)
-        for (const auto& Bank : *List) SABSupport::ParseSAB(Bank);
+        const std::string Key = FilesKey(Banks) + "patches\n" + FilesKey(Patches) + SettingsManager::GetSetting("skipblankaudio", "false");
+        Read = Kept.Get(Key);
+        if (!Read)
+        {
+            auto Now = ReadSoundBanks(Banks, Patches, true);
+            Kept.Put(Key, Now, Now->Bytes);
+            Counter("sound_bank_lists_kb") += Now->Bytes >> 10;
+            Read = std::move(Now);
+        }
+        Few = Read->ByName.Find(*C.Only, Asked);
     }
+    else Read = ReadSoundBanks(Banks, Patches, false);
+    // the banks' pool and cache, and their game, for this export
+    const CoDAssets::Scoped Pool(CoDAssets::GameAssets, Read->Pool);
+    const CoDAssets::Scoped Cache(CoDAssets::GamePackageCache, std::make_shared<CoDPackageCache>());
+    const CoDAssets::Scoped Owner(CoDAssets::Game, Read->Game);
     const std::string Extension = ExportWriters::SoundExtension(ExportWriters::SoundFormatSetting());
     const std::string Dir = C.KindDir(DiskGame::Kind::Sound);
-    const auto& Loaded = CoDAssets::GameAssets->LoadedAssets;
-    // a patch bank's entry replaces the banks' entry of the same key
-    std::unordered_set<uint64_t> Patched;
-    for (size_t N = FromPatches; N < Loaded.size(); N++)
-        if (const auto* Sound = dynamic_cast<const CoDSound_t*>(Loaded[N]); Sound != nullptr && Sound->BankKey != 0)
-            Patched.insert(Sound->BankKey);
-    const auto Replaced = [&](size_t N, const CoDSound_t& S) { return N < FromPatches && S.BankKey != 0 && Patched.count(S.BankKey) != 0; };
-    // a sound in both banks (a primed one: its start in the .sabl, the whole of it in the .sabs)
-    // is written once, from the bank holding more of it (a patch bank's first)
-    const auto Same = [](const CoDSound_t& S) {
-        return std::format("{}/{}|{}|{}|{}", ExportNaming::Lower(S.FullPath), ExportNaming::Lower(S.AssetName), S.FrameRate, S.FrameCount,
-                           (unsigned)S.ChannelsCount);
-    };
-    std::unordered_map<std::string, std::pair<const CoDSound_t*, bool>> Fullest;
-    for (size_t N = 0; N < Loaded.size(); N++)
-        if (const auto* Sound = dynamic_cast<const CoDSound_t*>(Loaded[N]); Sound != nullptr && !Replaced(N, *Sound))
-        {
-            auto& [Kept, KeptPatch] = Fullest[Same(*Sound)];
-            const bool Patch = N >= FromPatches;
-            if (Kept == nullptr || (Patch && !KeptPatch) || (Patch == KeptPatch && Sound->AssetSize > Kept->AssetSize)) Kept = Sound, KeptPatch = Patch;
-        }
+    const auto& Loaded = Read->Pool->LoadedAssets;
     ExportWriters::SoundFiles Files;
     // read here (the swapped globals are this thread's), decoded and written by the sink's pool
     ExportWriters::SoundSink Sink;
-    for (size_t N = 0; N < Loaded.size(); N++)
+    for (size_t I = 0; I < (Few ? Asked.size() : Loaded.size()); I++)
     {
+        const size_t N = Few ? Asked[I] : I;
         const auto* Sound = dynamic_cast<const CoDSound_t*>(Loaded[N]);
         if (Sound == nullptr) continue;
-        if (!C.Advance(N, Loaded.size(), Sound->AssetName)) break;
-        // the name the asset list shows is its path in the export; its file name alone still asks for it
-        const std::string Listed = (SoundBankFolder(Sound->FullPath) / ExportNaming::SafeFileName(Sound->AssetName)).string();
+        if (!C.Advance(I, Few ? Asked.size() : Loaded.size(), Sound->AssetName)) break;
+        // (its file name alone still asks for it)
+        const std::string Listed = ListedAs(*Sound);
         if (!C.Wants(DiskGame::Kind::Sound, Listed) && (Listed == Sound->AssetName || !C.Wants(DiskGame::Kind::Sound, Sound->AssetName))) continue;
-        if (Replaced(N, *Sound))
+        if (Read->Fates[N] == BankSounds::ByPatch)
         {
             Counter("sounds_replaced_by_patch")++;
             continue;
         }
-        if (Fullest[Same(*Sound)].first != Sound)
+        if (Read->Fates[N] == BankSounds::InBothBanks)
         {
             Counter("sounds_in_both_banks")++;
             continue;
         }
-        if (N >= FromPatches) Counter("sounds_from_patch")++;
+        if (N >= Read->FromPatches) Counter("sounds_from_patch")++;
         Kt.Seen++;
         CoDSound_t Named = *Sound;
         Named.AssetName = ExportNaming::SafeFileName(Sound->AssetName);

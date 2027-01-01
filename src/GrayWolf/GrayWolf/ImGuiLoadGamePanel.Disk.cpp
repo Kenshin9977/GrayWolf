@@ -6,6 +6,8 @@
 #include "stdafx.h"
 
 #include "ImGuiLoadGamePanel.h"
+#include "ModelAssembly.h"
+#include "ModelWhole.h"
 #include "ImGuiLoadGamePanel.Common.h"
 #include "ImGuiDialogs.h"
 #include "ImGuiBlender.h"
@@ -711,6 +713,7 @@ void LoadGamePanel::DoDiskExport()
     if (ExportOnly)
     {
         C.Only = ExportOnly;
+        C.JoinPicked = true;
         C.Kinds = ExportKinds;
     }
     else
@@ -819,6 +822,15 @@ void LoadGamePanel::DoDiskExport()
     LastRun.Cancelled = T.Cancelled;
     LastRun.Written = Written;
     if (const auto M = T.Kinds.find(DiskGame::Kind::Model); M != T.Kinds.end()) LastRun.NoTextures = TexturesOff && M->second.Written > 0;
+    for (const auto& J : T.Assembled)
+        LastRun.Joined += (LastRun.Joined.empty() ? "Also as one file: " : ", ") + J.Name + " (" + J.Body + " with " + std::to_string(J.Pieces.size()) +
+                          (J.Pieces.size() == 1 ? " model" : " models") + " on its skeleton)";
+    if (std::error_code Ec; T.Assembled.size() == 1)
+        if (const fs::path File = fs::path(T.Assembled.front().Folder) / (T.Assembled.front().Name + "_LOD0.cast"); fs::is_regular_file(File, Ec)) LastRun.JoinedFile = File.string();
+    if (C.Only && T.Assembled.empty() && !T.Cancelled)
+        if (const size_t N = (size_t)std::count_if(C.Only->begin(), C.Only->end(), [](const DiskGame::AssetId& A) { return A.K == DiskGame::Kind::Model; });
+            N > 1 && N <= ModelAssembly::AtMost)
+            LastRun.Joined = "Each model is its own file: they do not fit on one skeleton";
     LastRun.Failures = T.Failures.size();
     LastRun.Causes = DiskGame::Causes(T.Failures);
     LastRun.Absent = T.Absent.size();
@@ -1611,6 +1623,7 @@ void LoadGamePanel::DrawLastRun()
         ImGui::TextUnformatted(R.Headline.c_str());
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("%s", R.Detail.c_str());
+        if (!R.Joined.empty()) ImGui::TextUnformatted(R.Joined.c_str());
         ImGui::PopTextWrapPos();
         if (R.NoTextures)
         {
@@ -1811,13 +1824,39 @@ bool LoadGamePanel::PreviewedAt(const std::string& Path) const
            ContainsNoCase(Path, ExportNaming::SafeFileName(PreviewWanted.Name).c_str());
 }
 
-void LoadGamePanel::ExportPreviewed()
+bool LoadGamePanel::PreviewsAt(const std::vector<std::string>& Files) const
+{
+    if (Held() || Disk == nullptr || !AssetPicks.Rows || DiskOutBuf[0] == 0) return false;
+    const std::string Models = std::string("\\") + Disk->Id() + "\\" + DiskGame::KindFolder(DiskGame::Kind::Model) + "\\";
+    bool Preview = false;
+    for (const auto& F : Files)
+    {
+        if (!ContainsNoCase(F, Models.c_str())) return false;
+        Preview = Preview || ContainsNoCase(F, ("\\graywolf_preview" + Models).c_str());
+    }
+    return Preview;
+}
+
+void LoadGamePanel::ExportPreviewed(const std::vector<std::string>& Together)
 {
     // picked alone for the time of this list, as the row highlighted is
     const DiskGame::Selection Picked = AssetPicks.Assets();
     const bool ByAsset = std::exchange(ExportByAsset, true);
     AssetPicks.Clear();
-    AssetPicks.Add({ PreviewWanted });
+    if (Together.empty()) AssetPicks.Add({ PreviewWanted });
+    else
+    {
+        // each file by its model's name as its reader spells it (a whole character's is its body's)
+        std::set<std::string> Names;
+        for (const auto& F : Together)
+        {
+            std::string Name = ModelWhole::Bare(fs::path(F).stem().string());
+            if (Name.ends_with(ModelWhole::Suffix)) Name.erase(Name.size() - std::strlen(ModelWhole::Suffix));
+            Names.insert(ExportNaming::Lower(Name));
+        }
+        for (uint32_t R = 0; R < (uint32_t)AssetPicks.Rows->Rows.size(); R++)
+            if (const auto& A = AssetPicks.Asset(R); A.K == DiskGame::Kind::Model && Names.count(ExportNaming::Lower(ExportNaming::SafeFileName(A.Name)))) AssetPicks.Set(R, true);
+    }
     if (!AssetPicks.empty()) StartExport();
     AssetPicks.Clear();
     AssetPicks.Add(Picked);
@@ -1920,7 +1959,12 @@ void LoadGamePanel::DrawExportBar()
         }
     }
     if (!Why.empty() && !Busyish) ImGui::TextColored(Amber, "%s", Why.c_str());
-    else if (ExportByAsset) ImGui::TextDisabled("to %s", Target.c_str());
+    else if (ExportByAsset)
+    {
+        ImGui::TextDisabled("to %s", Target.c_str());
+        if (const auto M = AssetPicks.Kinds.find(DiskGame::Kind::Model); M != AssetPicks.Kinds.end() && M->second > 1 && M->second <= ModelAssembly::AtMost)
+            ImGui::TextDisabled("Each model as its own file, and those that fit on one skeleton together as one file too.");
+    }
     else DrawEstimate(Target);
     ImGui::PopTextWrapPos();
     ImGui::EndGroup();

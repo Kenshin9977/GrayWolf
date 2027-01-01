@@ -368,6 +368,8 @@ namespace
         }
         // its readers and DescribeZone work from the walk's instances: a partial walk serves them
         bool OpensPartially() const override { return true; }
+        // its sounds are its banks' alone, in the packages, by the zone's name (ExportSounds)
+        bool BesideZone(DiskGame::Kind K) const override { return K == DiskGame::Kind::Sound; }
         // what a partial open walks decides, not how many assets are asked: a map's dependencies
         // ask core_common for ~1,000-2,300 models and images, which reach 2,300-4,300 of its
         // 108,868 assets, walked in 0.2-0.4 s where the whole zone takes 4.5-6 s (Release). A few
@@ -484,7 +486,8 @@ namespace
             const auto S = Bo4DiskExport::ExportSounds(Pkg.get(), Name(), C.KindDir(DiskGame::Kind::Sound),
                 [&](const std::string& N) { return C.Wants(DiskGame::Kind::Sound, N); },
                 [&](size_t Done, size_t Count, const std::string& N) { return C.Advance(Done, Count, N); },
-                C.OnSoundHeader);
+                C.OnSoundHeader, C.Only.get());
+            if (S.ListBytes) Counter("sound_bank_lists_kb") += S.ListBytes >> 10;
             if (C.OnSoundHeader) T.Counters["sound_headers"] = 1;
             Kt.Seen += S.Images;
             Kt.Written += S.Written;

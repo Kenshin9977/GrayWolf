@@ -10,6 +10,7 @@
 #include "FileSystems.h"
 #include "ICoDGame.h"
 #include "Languages.h"
+#include "StageClock.h"
 #include "WraithNameIndex.h"
 
 #include <algorithm>
@@ -122,15 +123,16 @@ namespace
         std::lock_guard<std::mutex> Guard(Lock);
         const auto Found = ByLanguage.find(Language);
         if (Found != ByLanguage.end()) return Found->second;
+        const StageClock::Stage Timed("names of a language");
         auto& Out = ByLanguage[Language];
-        for (const auto& [Key, Name] : Index().NameDatabase)
-        {
-            if (Name.size() < 4 || (Name[2] != '\\' && Name[2] != '/')) continue;
-            if (!std::isalpha((unsigned char)Name[0]) || !std::isalpha((unsigned char)Name[1])) continue;
-            if (ExportNaming::Lower(Name.substr(0, 2)) == Language || Hash(Name) != Key) continue;
+        Index().NameDatabase.Each([&](uint64_t Key, std::string_view Seen) {
+            if (Seen.size() < 4 || (Seen[2] != '\\' && Seen[2] != '/')) return;
+            if (!std::isalpha((unsigned char)Seen[0]) || !std::isalpha((unsigned char)Seen[1])) return;
+            const std::string Name(Seen);
+            if (ExportNaming::Lower(Name.substr(0, 2)) == Language || Hash(Name) != Key) return;
             std::string Path = Language + "\\" + Name.substr(3);
             Out.emplace(Hash(Path), std::move(Path));
-        }
+        });
         return Out;
     }
 
@@ -182,6 +184,7 @@ uint64_t Hash(const std::string& Path)
 
 Zone Read(CoDFileSystem& FS, const std::string& ZoneName)
 {
+    const StageClock::Stage Timed("bank tables");
     Zone Z;
     const std::string Prefix = ExportNaming::Lower(ZoneName) + ".";   // zm_red.all.sabl, zm_red.fr.p.sabs...
     for (const char* Pattern : { "*.sabl", "*.sabs" })
@@ -212,11 +215,13 @@ Zone Read(CoDFileSystem& FS, const std::string& ZoneName)
     Z.Read = All.size();
 
     // one entry per (language, key): the most bytes, the first bank on a tie
-    std::map<std::pair<std::string, uint64_t>, size_t> Kept;
+    std::map<std::string, std::unordered_map<uint64_t, size_t>> Kept;
+    std::vector<std::unordered_map<uint64_t, size_t>*> KeptOf;   // per bank, its language's
+    for (const Bank& B : Z.Banks) KeptOf.push_back(&Kept[B.Language]);
     std::vector<bool> Keep(All.size(), false);
     for (size_t I = 0; I < All.size(); I++)
     {
-        const auto [It, New] = Kept.try_emplace({ Z.Banks[All[I].Bank].Language, All[I].Key }, I);
+        const auto [It, New] = KeptOf[All[I].Bank]->try_emplace(All[I].Key, I);
         if (New) Keep[I] = true;
         else if (All[I].Size > All[It->second].Size)
         {

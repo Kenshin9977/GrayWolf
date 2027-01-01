@@ -28,16 +28,22 @@ void WavefrontOBJ::ExportOBJ(const WraithModel& Model, const std::string& FileNa
     EachCorner([](const WraithVertex& V) { return std::format("v {:f} {:f} {:f}\n", V.Position.X, V.Position.Y, V.Position.Z); });
     EachCorner([](const WraithVertex& V) { return std::format("vt {:f} {:f}\n", V.UVLayers[0].U, (1 - V.UVLayers[0].V)); });
     EachCorner([](const WraithVertex& V) { return std::format("vn {:f} {:f} {:f}\n", V.Normal.X, V.Normal.Y, V.Normal.Z); });
+    // a material's library beside the model: a name with a folder ("m/eyes") makes one file, no folder
+    const auto Library = [](std::string Name) {
+        for (char& C : Name)
+            if (C == '/' || C == '\\') C = '_';
+        return Name + ".mtl";
+    };
     std::unordered_set<int32_t> UniqueMaterials;
     uint32_t VertexIndex = 1;
     for (auto& Submesh : Model.Submeshes)
     {
         const WraithMaterial& Material = (Submesh.MaterialIndicies[0] > -1) ? Model.Materials[Submesh.MaterialIndicies[0]] : WraithMaterial::DefaultMaterial;
         Writer << std::format(
-            "mtllib {}.mtl\n"
+            "mtllib {}\n"
             "g {}\n"
             "usemtl {}",
-            Material.MaterialName.c_str(),
+            Library(Material.MaterialName),
             Submesh.Name.empty() ? Material.MaterialName.c_str() : Submesh.Name.c_str(),
             Material.MaterialName.c_str()
             ) << '\n';
@@ -57,7 +63,7 @@ void WavefrontOBJ::ExportOBJ(const WraithModel& Model, const std::string& FileNa
     for (auto& MaterialIndex : UniqueMaterials)
     {
         const WraithMaterial& Material = (MaterialIndex > -1) ? Model.Materials[MaterialIndex] : WraithMaterial::DefaultMaterial;
-        const auto MtlPath = (std::filesystem::path(MaterialPath) / (Material.MaterialName + ".mtl")).string();
+        const auto MtlPath = (std::filesystem::path(MaterialPath) / Library(Material.MaterialName)).string();
         std::ofstream MatWriter(MtlPath);
         if (!MatWriter) throw std::runtime_error("cannot create " + MtlPath);
         MatWriter << std::format("newmtl {}\n", Material.MaterialName.c_str());

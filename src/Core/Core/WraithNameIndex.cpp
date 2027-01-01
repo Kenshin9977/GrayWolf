@@ -10,6 +10,7 @@
 #include "Hashing.h"
 #include "KeptFiles.h"
 #include "MappedFile.h"
+#include "StageClock.h"
 
 #include <algorithm>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace
 {
@@ -91,6 +93,12 @@ public:
         Out.assign(Text + It->Offset, It->Length);
         return true;
     }
+    size_t Size() const { return Count; }
+    uint64_t KeyAt(size_t K) const { return Rows[K].Key; }
+    std::string_view NameAt(size_t K) const
+    {
+        return (size_t)Rows[K].Offset + Rows[K].Length <= TextSize ? std::string_view(Text + Rows[K].Offset, Rows[K].Length) : std::string_view();
+    }
     template <class Fn>
     void Each(Fn&& F) const
     {
@@ -129,6 +137,7 @@ NameTable::const_iterator NameTable::find(uint64_t Key) const
 void NameTable::HoldAll() const
 {
     if (All) return;
+    const StageClock::Stage Timed("name tables, every name");
     // the derived keys first, the files over them, the latest over the ones before; what Held has
     // stays (it has its key's name already)
     Map Every;
@@ -144,6 +153,33 @@ NameTable::const_iterator NameTable::begin() const
     std::lock_guard<std::mutex> G(Lock);
     HoldAll();
     return const_iterator(&Held, Held.begin());
+}
+
+void NameTable::Each(const std::function<void(uint64_t Key, std::string_view Name)>& Fn) const
+{
+    std::lock_guard<std::mutex> G(Lock);
+    for (const auto& [K, N] : Held) Fn(K, N);
+    if (All) return;
+    // the files' rows are sorted by key: gone through side by side, the first in order of precedence naming the key
+    std::vector<std::pair<const KeptNames*, size_t>> At;
+    for (auto It = Files.rbegin(); It != Files.rend(); ++It) At.emplace_back(It->get(), 0);
+    for (const auto& D : Derived) At.emplace_back(D.get(), 0);
+    for (;;)
+    {
+        uint64_t Key = ~0ull;
+        bool Any = false;
+        for (const auto& [F, K] : At)
+            if (K < F->Size()) Key = std::min(Key, F->KeyAt(K)), Any = true;
+        if (!Any) return;
+        bool Named = Held.count(Key) != 0;
+        for (auto& [F, K] : At)
+            if (K < F->Size() && F->KeyAt(K) == Key)
+            {
+                if (!Named) Fn(Key, F->NameAt(K));
+                Named = true;
+                K++;
+            }
+    }
 }
 
 size_t NameTable::size() const
@@ -262,6 +298,7 @@ void WraithNameIndex::SaveIndex(const std::string& FilePath)
 
 void WraithNameIndex::LoadIndex(const std::string& LoadIndex, uint64_t KeyMask)
 {
+    const StageClock::Stage Timed("name tables");
     std::error_code Ec;
     if (!std::filesystem::is_regular_file(LoadIndex, Ec)) return;
     // kept as a file read in place, under the file's place, size and time and the mask
@@ -327,6 +364,7 @@ void WraithNameIndex::LoadIndex(const std::string& LoadIndex, uint64_t KeyMask)
 
 void WraithNameIndex::AddDerivedKeys(const std::string& Tag, const std::function<uint64_t(const std::string&)>& KeyOf)
 {
+    const StageClock::Stage Timed("name tables");
     // kept under the files it derives from (a name set by the run is not in them: derived in place)
     std::string Sources = Tag;
     bool Keep = true;

@@ -153,7 +153,16 @@ output folder, or **Help > Export log**) is welcome.
   and Modern Warfare 4 keep an operator's body and head in zones of their own (`mp_bd_*`, `mp_hd_*`)
   and pair them in `global`'s operator skins: a body exported alone finds its skins and its head's
   zone through the install index, and writes `models/<body>+<head>/` too (a run reads `global`
-  once for it: about 8 s more).
+  once for it: about 8 s more). Black Ops 6's operator skins are in its `global` too, read the same way
+  (about 7 s more), the head taken from its own zone when the body's does not hold it.
+- **Characters in pieces** (Black Ops 6, Black Ops 7, Modern Warfare III, Modern Warfare 4): many bosses
+  and armoured zombies are a bare body the game dresses with separate models (armour, helmet, cannon,
+  extra heads). Exporting the body also writes the whole character, one model on one skeleton, in the
+  body's own folder: open **`models/<body>/<body>_COMPLETE_LOD0`**. Its pieces are listed in
+  `<body>_COMPLETE.parts.json`; `<body>_LOD0` is still the body alone. The list is the game's own (what it
+  attaches to the intact character), so a variant gets its own pieces. On by default;
+  `--with-pieces=off` (GUI **Characters in pieces**) writes the body alone. In Modern Warfare III,
+  pieces that only another zone holds are not joined: the export says which.
 - **Images**: Modern Warfare 2019, Modern Warfare II, MWIII, Black Ops 6, Black Ops 7 and Modern Warfare 4 install only
   an image's low mips; the large ones are downloaded by the game while it is played. GrayWolf reads
   the game's own `xpak_cache` first, then (only if you allow it) the game's CDN: see

@@ -493,6 +493,8 @@ namespace
         bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }
         // its readers and Fixups work from the walk's instances: a partial walk serves them
         bool OpensPartially() const override { return true; }
+        // its sounds are its banks' alone (ExportSounds)
+        bool BesideZone(DiskGame::Kind K) const override { return K == DiskGame::Kind::Sound; }
         const ICoDGame& LiveGame() const override { return LiveGames::Get("IW8"); }
         VirtualGameSession::Handlers Handlers() override { return { SlotString, DiskImage }; }
         // resolve_deref 0x2d961d0: an asset's back reference names the slot holding its pointer
@@ -610,7 +612,7 @@ namespace
 
         // its sounds from its banks' tables: beside the zone in a Steam install, else read in the CASC
         // storage where they are, none extracted (ExportSounds pulls them whole: gigabytes)
-        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out) const override
+        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out, std::vector<int64_t>* = nullptr) const override
         {
             const fs::path Zone(FastFilePath());
             std::unordered_set<std::string> Done;
@@ -676,23 +678,40 @@ namespace
         // File's name in the storage (its folder with it), "" when it has none
         static std::string StorageName(CoDFileSystem& FS, const std::string& File)
         {
+            return InStorage(FS, File).first;
+        }
+        // The same and its size, once per file while its packages stay open: each EnumerateFiles goes through
+        // every name of the storage (0.1 s, for a patch bank most zones do not have)
+        static std::pair<std::string, size_t> InStorage(CoDFileSystem& FS, const std::string& File)
+        {
+            static std::mutex Lock;
+            static std::weak_ptr<CoDPackageCache> Of;
+            static std::unordered_map<std::string, std::pair<std::string, size_t>> Seen;
             const std::string Want = ExportNaming::Lower(File);
-            std::string Name;
-            FS.EnumerateFiles("*" + File, [&](const std::string& N, const size_t) {
-                if (ExportNaming::Lower(fs::path(N).filename().string()) == Want) Name = N;
+            const auto Packages = CoDAssets::GamePackageCache;
+            const bool Keep = Packages != nullptr && Packages->GetFileSystem() == &FS;
+            if (Keep)
+            {
+                const std::lock_guard<std::mutex> G(Lock);
+                if (Of.lock() != Packages) Seen.clear(), Of = Packages;
+                if (const auto It = Seen.find(Want); It != Seen.end()) return It->second;
+            }
+            std::pair<std::string, size_t> Out;
+            FS.EnumerateFiles("*" + File, [&](const std::string& N, const size_t S) {
+                if (ExportNaming::Lower(fs::path(N).filename().string()) == Want) Out = { N, S };
             });
-            return Name;
+            if (Keep)
+            {
+                const std::lock_guard<std::mutex> G(Lock);
+                if (Of.lock() == Packages) Seen.emplace(Want, Out);
+            }
+            return Out;
         }
 
         // Local's file name, from anywhere in the storage (a localized zone's banks are one folder down)
         static void Pull(CoDFileSystem& FS, const fs::path& Local)
         {
-            const std::string Want = ExportNaming::Lower(Local.filename().string());
-            std::string Name;
-            size_t Size = 0;
-            FS.EnumerateFiles("*" + Local.filename().string(), [&](const std::string& N, const size_t S) {
-                if (ExportNaming::Lower(fs::path(N).filename().string()) == Want) Name = N, Size = S;
-            });
+            const auto [Name, Size] = InStorage(FS, Local.filename().string());
             if (Name.empty() || Size == 0) return;
             HANDLE H = FS.OpenFile(Name, "r");
             if (H == NULL) return;

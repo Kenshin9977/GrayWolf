@@ -282,6 +282,7 @@ namespace
         const char* Profile() const override { return "t5"; }
         // its readers and Fixups work from the walk's instances: a partial walk serves them
         bool OpensPartially() const override { return true; }
+        std::vector<const char*> SoundTypes() const override { return { "sound" }; }
         const ICoDGame& LiveGame() const override { return LiveGames::Get("T5"); }
         // an asset pointer's back reference is resolved through the slot it names (the Ptr
         // loaders call DB_ConvertOffsetToAlias 0x19bf20: *p = *(block + offset)); a data one is

@@ -30,7 +30,9 @@ public:
     std::unordered_map<uint64_t, std::string> Name(const std::unordered_set<uint64_t>& Unknown);
     // Names the sounds no index named (Found[k] "xsound_<hex>", its hash Hashes[k], bit 63 ignored);
     // how many it named
-    size_t Rename(const std::vector<uint64_t>& Hashes, std::vector<IwctxReaders::SoundEntry>& Found);
+    // Only, when the zone was read for a few assets alone (a preview): its sounds' names, as the asset list has them
+    // (without the language), tried first with each language; the stems (5 s to gather) only for one this does not find
+    size_t Rename(const std::vector<uint64_t>& Hashes, std::vector<IwctxReaders::SoundEntry>& Found, const DiskGame::Selection* Only = nullptr);
 
 private:
     struct Stem
@@ -43,4 +45,5 @@ private:
     std::vector<bool> Held = std::vector<bool>(1u << 22);   // by a stem's state modulo its size (512 KB): most lookups end here
     std::once_flag Built;
     void Build();
+    size_t RenameAsked(const std::vector<uint64_t>& Hashes, std::vector<IwctxReaders::SoundEntry>& Found, const DiskGame::Selection& Only, bool& All) const;
 };

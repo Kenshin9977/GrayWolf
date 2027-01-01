@@ -4,6 +4,10 @@
 #include "NameDbUpdater.h"
 #include "Bo4SoundBanks.h"
 #include "DiskGame.h"
+#include "KeptSounds.h"
+#include "ParallelFor.h"
+#include "Languages.h"
+#include "StageClock.h"
 #include "ICoDGame.h"
 #include "VirtualGameSession.h"
 #include "ExportNaming.h"
@@ -651,13 +655,78 @@ namespace
     }
 }
 
+namespace
+{
+    // A zone's banks with their entries named
+    struct NamedBanks
+    {
+        Bo4SoundBanks::Zone Banks;
+        struct Name
+        {
+            std::string File, Folder;   // without extension; under the sound folder
+            // the name the asset list shows is its path ("zmb/ai/tiger/claw/claw_00", a language's under its folder)
+            std::string Listed() const { return Folder.empty() ? File : (fs::path(Folder) / File).make_preferred().string(); }
+        };
+        std::vector<Name> Names;        // per entry
+        SoundsByName ByName;
+        size_t Bytes = 0;
+    };
+
+    std::shared_ptr<NamedBanks> ReadSoundBanks(CoDFileSystem& FS, const std::string& Zone, bool UseIndex, bool ToFind)
+    {
+        auto Out = std::make_shared<NamedBanks>();
+        Out->Banks = Bo4SoundBanks::Read(FS, Zone);
+        const StageClock::Stage Timed("bank tables: names");
+        const auto& Entries = Out->Banks.Entries;
+        Out->Names.resize(Entries.size());
+        Maps::ParallelFor<char>(Entries.size(), 1024, [&](size_t N, char&) {
+            const Bo4SoundBanks::Entry& E = Entries[N];
+            const Bo4SoundBanks::Bank& Bank = Out->Banks.Banks[E.Bank];
+            const std::string Name = Bo4SoundBanks::NameOf(E.Key, Bank.Language);
+            NamedBanks::Name& To = Out->Names[N];
+            To.File = !Name.empty() ? FileSystems::GetFileNamePurgeExtensions(Name)
+                      : UseIndex ? std::format("{}.{}", Bank.File, E.Index) : std::format("xsound_{:x}", E.Key);
+            To.Folder = Bo4SoundBanks::Folder(Name, Bank.Language);
+        });
+        for (const auto& N : Out->Names) Out->Bytes += sizeof(Entries[0]) + sizeof(N) + N.File.capacity() + N.Folder.capacity();
+        if (!ToFind) return Out;
+        Out->ByName = SoundsByName::Of(Entries.size(), [&](uint32_t N, const SoundsByName::AddFn& Add) {
+            Add(Out->Names[N].Folder + "/" + Out->Names[N].File);
+            Add(Out->Names[N].File);
+        });
+        Out->Bytes += Out->ByName.Bytes();
+        return Out;
+    }
+}
+
 ExportStats ExportSounds(CoDPackageCache* Packages, const std::string& Zone, const std::string& OutDir,
-                         const NameTest& Wants, const StepFn& Step, const HeaderFn& Headers)
+                         const NameTest& Wants, const StepFn& Step, const HeaderFn& Headers, const DiskGame::Selection* Only)
 {
     ExportStats S;
     CoDFileSystem* FS = Packages ? Packages->GetFileSystem() : nullptr;
     if (FS == nullptr) return S;
-    const Bo4SoundBanks::Zone Banks = Bo4SoundBanks::Read(*FS, Zone);
+    const bool UseIndex = SettingsManager::GetSetting("usesabindexbo4", "false") == "true";
+    // a few sounds asked (previews): the banks of the last zones, kept read and named
+    static KeptFew<NamedBanks> Kept(3, 128u << 20);
+    std::shared_ptr<const NamedBanks> Read;
+    std::vector<uint32_t> Asked;   // what Only may name, when it is looked up
+    bool Few = false;
+    if (Only != nullptr)
+    {
+        const std::string Key = std::format("{}|{}|{}|{}|{}|{}", (const void*)Packages, Packages->GetPackagesPath(), Packages->Describe(), ExportNaming::Lower(Zone),
+                                            Languages::Scope::Current().Text(), UseIndex);
+        Read = Kept.Get(Key);
+        if (!Read)
+        {
+            auto Now = ReadSoundBanks(*FS, Zone, UseIndex, true);
+            if (Now->Banks.Failures.empty()) Kept.Put(Key, Now, Now->Bytes);
+            S.ListBytes = Now->Bytes;
+            Read = std::move(Now);
+        }
+        Few = Read->ByName.Find(*Only, Asked);
+    }
+    else Read = ReadSoundBanks(*FS, Zone, UseIndex, false);
+    const Bo4SoundBanks::Zone& Banks = Read->Banks;
     for (const auto& Why : Banks.Failures) NoteFailure(S, "bank", Why, 0, 2);
 
     // the entries' samples read from the banks in place (Bo4SoundBanks::Reader), in bank order, on
@@ -665,19 +734,18 @@ ExportStats ExportSounds(CoDPackageCache* Packages, const std::string& Zone, con
     // reader is handed to the sink.
     const auto Reader = Bo4SoundBanks::Reader(*FS);
 
-    const bool UseIndex = SettingsManager::GetSetting("usesabindexbo4", "false") == "true";
     ExportWriters::SoundSink Sink;
     const std::string Extension = ExportWriters::SoundExtension(Sink.Format());
     std::error_code Ec;
-    for (size_t N = 0; N < Banks.Entries.size(); N++)
+    const size_t Count = Few ? Asked.size() : Banks.Entries.size();
+    for (size_t I = 0; I < Count; I++)
     {
+        const size_t N = Few ? Asked[I] : I;
         const Bo4SoundBanks::Entry& E = Banks.Entries[N];
         const Bo4SoundBanks::Bank& Bank = Banks.Banks[E.Bank];
-        const std::string Name = Bo4SoundBanks::NameOf(E.Key, Bank.Language);
         CoDSound_t Sound;
-        Sound.AssetName = !Name.empty() ? FileSystems::GetFileNamePurgeExtensions(Name)
-                        : UseIndex ? std::format("{}.{}", Bank.File, E.Index) : std::format("xsound_{:x}", E.Key);
-        Sound.FullPath = Bo4SoundBanks::Folder(Name, Bank.Language);
+        Sound.AssetName = Read->Names[N].File;
+        Sound.FullPath = Read->Names[N].Folder;
         Sound.BankFile = Bank.Path;
         Sound.AssetPointer = E.Offset;
         Sound.AssetSize = E.Size;
@@ -689,11 +757,9 @@ ExportStats ExportSounds(CoDPackageCache* Packages, const std::string& Zone, con
         Sound.AssetType = WraithAssetType::Sound;
         Sound.AssetStatus = WraithAssetStatus::Loaded;
         Sound.IsFileEntry = true;
-        if (Step && !Step(N, Banks.Entries.size(), Sound.AssetName)) break;
-        // the name the asset list shows is its path ("zmb/ai/tiger/claw/claw_00", a language's under
-        // its folder); its file name alone, shared by many paths, still asks for all of them
-        const fs::path Dir = fs::path(OutDir) / Sound.FullPath;
-        const std::string Listed = (Dir / Sound.AssetName).lexically_relative(OutDir).string();
+        if (Step && !Step(I, Count, Sound.AssetName)) break;
+        // its file name alone, shared by many paths, still asks for all of them
+        const std::string Listed = Read->Names[N].Listed();
         if (Wants && !Wants(Listed) && (Listed == Sound.AssetName || !Wants(Sound.AssetName))) continue;
         // a placeholder: no bank of its language holds samples for that key
         if (E.Size == 0)
@@ -702,6 +768,7 @@ ExportStats ExportSounds(CoDPackageCache* Packages, const std::string& Zone, con
             continue;
         }
         S.Images++;
+        const fs::path Dir = fs::path(OutDir) / Sound.FullPath;
         if (Headers)
         {
             // a dry run: the entry as its bank's table gives it (a whole FLAC file)

@@ -226,6 +226,9 @@
     <ClCompile Include="DiskGame.LevelNames.cpp" />
     <ClCompile Include="DiskGame.Monitor.cpp" />
     <ClCompile Include="DiskGame.Sizes.cpp" />
+    <ClCompile Include="DiskGame.PreviewCheck.cpp" />
+    <ClCompile Include="ModelAssembly.cpp" />
+    <ClCompile Include="ModelWhole.cpp" />
     <ClCompile Include="ZonekitZone.cpp" />
     <ClCompile Include="ZonekitZone.Data.cpp" />
     <ClCompile Include="ZonekitZone.Tables.cpp" />
@@ -402,6 +405,8 @@
     <ClInclude Include="DiskGame.Monitor.h" />
     <ClInclude Include="DiskGameSizes.h" />
     <ClInclude Include="DiskGameCli.h" />
+    <ClInclude Include="ModelAssembly.h" />
+    <ClInclude Include="ModelWhole.h" />
     <ClInclude Include="ZonekitZone.h" />
     <ClInclude Include="Techsets.h" />
     <ClInclude Include="DxilReflection.h" />

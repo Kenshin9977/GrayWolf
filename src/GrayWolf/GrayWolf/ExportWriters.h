@@ -286,6 +286,8 @@ namespace ExportWriters
     // takes). A file nothing here decodes (xWMA) is written as it is under its own extension
     // (counted sounds_kept_undecoded). Why says what failed.
     bool WriteSound(const SoundSource& S, const std::filesystem::path& Path, const std::string& Format, std::string* Why = nullptr);
+    // "true" for a run whose sounds are only played (a preview; never saved): not encoded, whatever the format
+    inline constexpr const char* SoundPreviewSetting = "sound_preview";
     // While one lives, WriteSound on this thread writes nothing and decodes nothing: it hands each
     // sound to Run and says it was written (a size estimate's dry run, DiskGameSizes.h)
     class DrySounds
@@ -404,10 +406,11 @@ namespace ExportWriters
     // Crash naming the exception (C++ type, or SEH code and module offset). GH_EXPORT_CRASHDUMP
     // (legacy GH_BO4_CRASHDUMP) = <file> writes a full minidump of the first crash.
     int ExportModel(const CoDModel_t& Model, const std::string& Dir, const ModelTextures& Textures, std::string& Crash);
-    // A composite model's parts as one model, Name (LiveExport::ExportCompositeModel; Rebind: the
-    // last part bound in its own space, a character's head)
+    // A composite model's parts as one model, Name (LiveExport::ExportCompositeModel; RebindFrom: the
+    // parts from this index on are bound in their own space, a character's head and pieces; Tags: the
+    // bone each part hangs from)
     int ExportComposite(const std::string& Name, const std::vector<CoDModel_t>& Parts, const std::string& Dir, const ModelTextures& Textures,
-                        size_t& PartsRead, std::string& Crash, bool Rebind = false);
+                        size_t& PartsRead, std::string& Crash, size_t RebindFrom = SIZE_MAX, const std::vector<std::string>& Tags = {});
     int ExportAnim(const CoDAnim_t& Anim, const std::string& Dir, std::string& Crash);
     int ExportSound(const CoDSound_t& Sound, const std::string& Dir, const std::string& Extension, std::string& Crash);
 

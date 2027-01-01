@@ -12,6 +12,7 @@
 #include "GameInstalls.h"
 #include "DiskGame.h"
 #include "DiskGameSizes.h"
+#include "StageClock.h"
 #include "UiAsync.h"
 #include "VideoLibrary.h"
 
@@ -65,7 +66,8 @@ public:
     std::string ExportOutputDir() const { return DiskExportedTo; }
     // True exactly once, when an asset's preview export is written: the caller lists Dir and shows
     // the asset whose file names Name
-    bool ConsumePreview(std::string& Dir, std::string& Name);
+    // (Clock: what the preview took so far, from its click; the caller adds what showing it takes)
+    bool ConsumePreview(std::string& Dir, std::string& Name, std::shared_ptr<StageClock>& Clock);
     // The previewed model's camos told to C, and what C asks for started
     void SyncCamos(PreviewCamos& C);
     // The film files previewed from By asset, read from where the game keeps them: the caller lists and shows them
@@ -99,7 +101,11 @@ public:
     std::string ExportLog();
     // The Library's file at Path is the last preview's: exported as By asset's row is, with the formats chosen
     bool PreviewedAt(const std::string& Path) const;
-    void ExportPreviewed();
+    // The models of Files (drawn together) are this game's, one of them or more a preview: exported together
+    bool PreviewsAt(const std::vector<std::string>& Files) const;
+    // The one file the last export wrote of its picked models, in Cast; "" when none
+    std::string JoinedFile() const { std::lock_guard<std::mutex> Lock(Mutex); return LastRun.JoinedFile; }
+    void ExportPreviewed(const std::vector<std::string>& Together = {});
     // the rows By asset has to search in
     size_t AssetsListed() const { std::lock_guard<std::mutex> Lock(Mutex); return DiskAssets ? DiskAssets->Rows.size() : 0; }
     // the index's side files being caught up behind, or their rows still to be read again
@@ -415,12 +421,17 @@ private:
     DiskGame::AssetId PreviewWanted;
     std::string PreviewZone;   // its zone when the index does not hold it (a zone only the game's CDN holds)
     std::string PreviewDir, PreviewName;
+    std::shared_ptr<StageClock> PreviewClock;   // from the click; the worker's while it runs, then the frame's
     // the previewed model's camos (under Mutex), the one its next preview wears, and its zone kept read
     // from one camo to the next (the worker's; dropped by any other job)
     PreviewCamos Camos;
     std::string CamoWanted;
     bool CamoListing = false;   // DoPreview only to have the zone read: nothing to show
     std::shared_ptr<DiskGame::Context::HeldZone> CamoZone;
+    // the zone the last preview read whole, kept for the next one (Context::HeldForPreviews): the
+    // worker's too, dropped as CamoZone is, and two minutes after the last preview
+    std::shared_ptr<DiskGame::Context::HeldZone> PreviewHeld;
+    double PreviewHeldAt = 0;   // when the worker was last seen at work
     std::atomic<bool> PreviewReady{false};
     // the last export's result, for the banners above the bar (under Mutex)
     struct LastRunInfo
@@ -429,6 +440,8 @@ private:
         std::string Headline, Detail, OutDir, RunLog;
         std::vector<std::string> ZoneErrors;
         size_t Failures = 0, Written = 0;
+        std::string JoinedFile;    // that file's .cast, "" when none was written
+        std::string Joined;        // the picked models written as one file too, or why not
         bool NoTextures = false;   // models written, their textures turned off
         // by cause (DiskGame::Causes): what did not go, and what the install does not hold (not a failure)
         size_t Absent = 0;

@@ -216,10 +216,10 @@ namespace BO7Family
         std::unique_ptr<DiskGame::IDiskZone> Open(const std::string& Path, const DiskGame::ExportOptions& Options, std::string& Error) const override;
         std::vector<std::string> AnimOwnerDocuments() const override;
         void AnimOwners(const DiskGame::ExportOptions& Options, const std::vector<AnimZone>& Zones, ::AnimOwners::Book& Out) const override;
-        // the char_heads setting (its zones' CharacterHeads)
+        // the char_heads and char_pieces settings (its zones' CharacterHeads, WornPieces)
         const std::vector<DiskGame::Setting>& Settings() const override
         {
-            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads };
+            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::CharacterPieces };
             return Own;
         }
 

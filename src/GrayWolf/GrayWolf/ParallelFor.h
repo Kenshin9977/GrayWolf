@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -35,4 +38,28 @@ namespace Maps
         for (auto& T : Pool) T.join();
         return !Stop;
     }
+}
+
+// Work run by so many threads until each returns; the calling one tells how it goes (Tell) at once, then every 100 ms,
+// and is back as soon as they are done (a preview's few files are: it waited out those 100 ms, twice for a model)
+template <class F, class Said>
+void RunTold(unsigned Threads, const F& Work, const Said& Tell)
+{
+    std::mutex Lock;
+    std::condition_variable Ended;
+    unsigned Left = Threads;
+    std::vector<std::thread> Pool;
+    for (unsigned I = 0; I < Threads; I++)
+        Pool.emplace_back([&] {
+            Work();
+            const std::lock_guard<std::mutex> G(Lock);
+            if (--Left == 0) Ended.notify_all();
+        });
+    for (bool Done = false; !Done;)
+    {
+        Tell();
+        std::unique_lock<std::mutex> L(Lock);
+        Done = Ended.wait_for(L, std::chrono::milliseconds(100), [&] { return Left == 0; });
+    }
+    for (std::thread& T : Pool) T.join();
 }

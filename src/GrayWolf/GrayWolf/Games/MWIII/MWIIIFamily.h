@@ -143,7 +143,7 @@ namespace MWIIIFamily
         // a weapon part's zone (WeaponPartZone): the models it defines, listed (never a reference's zone)
         void Listed(std::vector<DiskGame::AssetId>& Out) const override;
         void LocalizeEntry(int64_t Pos, std::string& Key, std::string& Text) const override;
-        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out) const override;
+        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out, std::vector<int64_t>* At) const override;
         void Served(bool On) override;
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
         bool MaterialDrawn(const XMaterial_t& M) const override { return !M.NoDraw; }

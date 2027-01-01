@@ -481,6 +481,9 @@ namespace ShellUi
             const std::string W = ExportNaming::Lower(Want);
             // an effect: its file under the preview's folder ("fx/dlc1/castle/fx_x.json")
             const std::string File = W.ends_with(".json") ? "/" + ExportNaming::Lower(S.SelectWhenListed) : std::string();
+            // a sound: its file under its folders too ("sounds/mp/executions/exec_01"), whatever its extension
+            const std::string SoundsIn = DiskGame::KindFolder(DiskGame::Kind::Sound) + std::string("/");
+            const std::string Sound = S.SelectWhenListed.starts_with(SoundsIn) ? "/" + S.SelectWhenListed : std::string();
             int Best = -1, BestRank = 3;
             for (int k = 0; k < (int)S.Catalog.Models.size() && BestRank > 0; k++)
             {
@@ -493,6 +496,19 @@ namespace ShellUi
                     if (Path.ends_with(File)) Best = k, BestRank = 0;
                     continue;
                 }
+                if (!Sound.empty())
+                {
+                    // (Kind 2; its name's last dot may be the file's extension in the game, "air_explo_01.LN65.pc.snd",
+                    // and its file name another character where Windows takes none)
+                    const size_t Under = I.Kind == 2 ? ExportNaming::Lower(I.Path).rfind("\\" + SoundsIn.substr(0, SoundsIn.size() - 1) + "\\") : std::string::npos;
+                    if (Under == std::string::npos) continue;
+                    const std::string Name = "/" + SoundsIn + DiskGame::SoundNameKey(I.Path.substr(Under + 1 + SoundsIn.size()));
+                    const auto Last = [](const std::string& P) { return P.substr(P.rfind('/') + 1); };
+                    const int Rank = Name == Sound ? 0 : Name == Sound.substr(0, Sound.rfind('.')) ? 1
+                                   : Last(Name) == ExportNaming::Lower(ExportNaming::SafeFileName(Last(Sound))) ? 2 : 3;
+                    if (Rank < BestRank) Best = k, BestRank = Rank;
+                    continue;
+                }
                 if (!ContainsNoCase(I.Path, Want.c_str())) continue;
                 const std::string N = ExportNaming::Lower(I.Name);
                 const bool Lod = N.size() > W.size() && N.compare(0, W.size(), W) == 0 && N.compare(W.size(), 4, "_lod") == 0;
@@ -501,12 +517,33 @@ namespace ShellUi
             }
             if (Best >= 0)
             {
+                if (S.PreviewClock) S.PreviewClock->Lap("its folder listed");
                 LoadSelection(S, Best);
+                if (S.PreviewClock) S.PreviewClock->Lap("loaded to show");
                 S.ScrollToSelected = true;
                 S.SelectWhenListed.clear();
                 ImGui::SetWindowFocus("Viewport");
             }
             if (!S.SelectWhenListed.empty() && --S.SelectWhenListedFrames <= 0) S.SelectWhenListed.clear();
+        }
+        // its time from the click, once it shows
+        if (S.PreviewClock && S.SelectWhenListed.empty() && !S.Viewport.Loader.Busy())
+        {
+            S.PreviewClock->Lap("its mesh loaded");
+            AppLog::Log().info("preview of {}: {}", S.Selected >= 0 ? S.Catalog.Models[S.Selected].Name : std::string(), S.PreviewClock->Text());
+            S.PreviewClock.reset();
+        }
+        if (!S.SelectPath.empty() && !Walking)
+        {
+            for (int k = 0; k < (int)S.Catalog.Models.size(); k++)
+                if (S.Catalog.Models[k].Path == S.SelectPath)
+                {
+                    S.MultiSel.clear();
+                    LoadSelection(S, k);
+                    S.ScrollToSelected = true;
+                    break;
+                }
+            S.SelectPath.clear();
         }
         if (!S.SelectFirstModel || Walking) return;
         S.SelectFirstModel = false;

@@ -21,7 +21,8 @@
 // in snd\fr) is written under that folder once; another key landing on a written file's name (without
 // case) is written as "<name>_<key>". Picked, when set: only the entries it
 // accepts, asked with the name Headers tells (the file's path under OutDir, without extension), then
-// with the file name alone.
+// with the file name alone. Only, when set: the assets Picked accepts (Context::Only), the zone's banks then
+// kept read for the next ones unless NamesSettled says its names are still gathered.
 // The sound format a BO3 run writes: AudioFormat (wav|flac|opus) when it names one, else the
 // setting every game's sounds follow (ExportWriters::SoundFormatSetting)
 std::string Bo3SoundFormat(const std::string& AudioFormat);
@@ -32,4 +33,6 @@ size_t Bo3ExportZoneSounds(const std::string& FastFilePath, const std::string& O
                             std::unordered_map<uint32_t, std::string>* Written = nullptr,
                             const std::function<void(const DiskGame::SoundHeader&)>& Headers = nullptr,
                             const std::function<const std::string*(uint32_t Key, bool Last)>& NameOf = nullptr,
-                            const std::function<bool(const std::string& Name)>& Picked = nullptr);
+                            const std::function<bool(const std::string& Name)>& Picked = nullptr,
+                            const DiskGame::Selection* Only = nullptr,
+                            const std::function<bool()>& NamesSettled = nullptr);

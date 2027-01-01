@@ -142,7 +142,7 @@ void LoadGamePanel::StartWork(const char* Label, void (LoadGamePanel::*Fn)())
     Busy.store(true);
     Done.store(false);
     Worker = std::thread([this, Fn] {
-        if (Fn != &LoadGamePanel::DoPreview && Fn != &LoadGamePanel::DoListCamos) CamoZone.reset();
+        if (Fn != &LoadGamePanel::DoPreview && Fn != &LoadGamePanel::DoListCamos) CamoZone.reset(), PreviewHeld.reset();
         (this->*Fn)();
         Busy.store(false);
         Done.store(true);
@@ -158,12 +158,17 @@ void LoadGamePanel::JoinIfDone()
     }
 }
 
-bool LoadGamePanel::ConsumePreview(std::string& Dir, std::string& Name)
+bool LoadGamePanel::ConsumePreview(std::string& Dir, std::string& Name, std::shared_ptr<StageClock>& Clock)
 {
+    // (each frame: a zone kept for the next preview let go when none comes)
+    if (Busy.load()) PreviewHeldAt = ImGui::GetTime();
+    else if (PreviewHeld && ImGui::GetTime() - PreviewHeldAt > 120) UiAsync::Run("preview zone let go", [Zone = std::move(PreviewHeld)] {});
     if (!PreviewReady.exchange(false)) return false;
     std::lock_guard<std::mutex> Lock(Mutex);
     Dir = PreviewDir;
     Name = PreviewName;
+    Clock = PreviewClock;
+    if (Clock) Clock->Lap("the next frame");
     return true;
 }
 

@@ -10,6 +10,8 @@
 
 #include "CoDAssets.h"
 #include "SettingsManager.h"
+#include "KeptSounds.h"
+#include "StageClock.h"
 #include "Sound.h"
 #include "EffectFiles.h"
 #include "ExportNaming.h"
@@ -40,6 +42,8 @@
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+
+#include <nlohmann/json.hpp>
 
 namespace fs = std::filesystem;
 
@@ -397,6 +401,38 @@ ExportWriters::ModelTextures ZonekitZone::Textures(const DiskGame::Context& C) c
     return T;
 }
 
+// A zone's file as decompressed and its resume index (empty when that one was not read)
+struct ZonekitZone::Read final : DiskGame::FileRead
+{
+    std::string Path, SourcesKey, ResumeFile;
+    ZoneBytes Bytes;
+    ZoneResume Index;
+    uint64_t Footprint() const override
+    {
+        uint64_t N = Bytes.size() + Index.Names.size() * 24 + Index.Keys.size() * 16 + Index.ByHash.size() * 96;
+        for (const auto& P : Index.Points) N += sizeof(P) + (P.Cursors.capacity() + P.Starts.capacity()) * 16;
+        return N;
+    }
+};
+
+std::unique_ptr<DiskGame::FileRead> ZonekitZone::TakeRead()
+{
+    if (SourcesKey.empty() || Bytes.empty()) return nullptr;
+    Served(false);
+    Session.reset();   // (served from a copy of the bytes: nothing reads them after this)
+    auto Out = std::make_unique<Read>();
+    Out->Path = Path, Out->SourcesKey = std::move(SourcesKey);
+    Out->Bytes = std::move(Bytes);
+    SourcesKey.clear();
+    if (!Partial) return Out;
+    Out->ResumeFile = ResumeFile;
+    Out->Index = std::move(ResumeRead);
+    Out->Index.Keys = std::move(Whole.Keys);
+    Out->Index.ByHash = std::move(Whole.ByHash);
+    Out->Index.Ranked = std::move(WholeRanked);
+    return Out;
+}
+
 bool ZonekitZone::Open(std::string& Error)
 {
     // (the steps' times, and what no step took: the locals let go on the way out)
@@ -416,10 +452,17 @@ bool ZonekitZone::OpenSteps(std::string& Error)
         const auto Now = std::chrono::steady_clock::now();
         Steps.emplace_back(Step, std::chrono::duration<double>(Now - Start).count());
         Start = Now;
+        if (const auto& Clock = StageClock::Current()) Clock->Lap(std::string("open: ") + Step);
     };
     // what the run asks for, unless more than a partial open takes: the whole zone
     const DiskGame::Selection* Want = DiskGame::PartialScope::Wanted();
-    if (Want != nullptr && Want->size() > Partially().Assets) Want = nullptr;
+    if (Want != nullptr && OpenUnread(*Want, Error, Lap)) return true;
+    if (Want != nullptr && Want->size() > Partially().Assets)
+    {
+        if (!OpensPartially() || Partially().Assets == 0) WholeWhy = "zones of this game are not opened for these kinds alone";
+        Want = nullptr;
+    }
+    else if (Want != nullptr && !OpensPartially()) WholeWhy = "zones of this game are not opened for a few assets";
     // a run asking only for images the zone's resume index holds whole: served from it, the zone
     // not read (a model's textures in another zone)
     if (Want != nullptr && OpensPartially() && Heads().Size > 0)
@@ -435,25 +478,45 @@ bool ZonekitZone::OpenSteps(std::string& Error)
             Disk = std::unique_lock<std::mutex>(*L);
             Lap("disk_wait");
         }
-        if (!LoadBytes(Bytes, Error)) return false;
+        // (the files, as they are before they are read; a zone in a package: read each time)
+        const std::vector<std::string> Sources = SourceFiles();
+        const std::string Key = Sources.empty() ? std::string() : FilesKey(Sources);
+        const auto Given = DiskGame::PartialScope::Read();
+        if (auto* Before = dynamic_cast<Read*>(Given.get()); Before != nullptr && !Key.empty() && Before->Path == Path && Before->SourcesKey == Key)
+        {
+            Bytes = std::move(Before->Bytes);
+            ResumeFile = std::move(Before->ResumeFile);
+            ResumeRead = std::move(Before->Index);
+            Counters["zone_kept_read"]++;
+        }
+        else if (!LoadBytes(Bytes, Error)) return false;
+        SourcesKey = Key;
     }
     Lap("load");
     Loaded = ExportWriters::ZoneProfile(ProfileName.empty() ? Profile() : ProfileName, Error);
     if (Loaded == nullptr) return false;
     Lap("profile");
     // a few assets asked: only them, from the zone's resume index, when it has one
-    std::string ResumeFile;
     if (OpensPartially())
     {
         const std::vector<std::string> Sources = SourceFiles();
-        if (!Sources.empty()) ResumeFile = ResumeIndex::FileFor(Path, ProfileKey(*Loaded), Sources);
+        if (ResumeFile.empty() && !Sources.empty()) ResumeFile = ResumeIndex::FileFor(Path, ProfileKey(*Loaded), Sources);
         if (ResumeFile.empty()) ResumeFile = ResumeIndex::FileFor(Path, ProfileKey(*Loaded), Bytes);
         Lap("resume_name");
         if (Want != nullptr)
         {
             if (OpenPartially(*Want, ResumeFile, Lap)) return true;
-            Lap(FellBack != nullptr ? FellBack : "partial_fell_back");
+            Lap(WholeIsQuicker ? "whole_as_quick" : FellBack != nullptr ? FellBack : "partial_fell_back");
+        }
+        if (Want != nullptr && !WholeIsQuicker)
+        {
             Counters[FellBack != nullptr ? FellBack : "partial_fell_back"]++;
+            WholeWhy = ExportNaming::Lower(FellBack != nullptr ? FellBack : "partial_fell_back");
+            for (const char* Head : { "partial_fell_back_", "partial_fell_back" })
+                if (WholeWhy.starts_with(Head)) WholeWhy.erase(0, std::strlen(Head));
+            std::replace(WholeWhy.begin(), WholeWhy.end(), '_', ' ');
+            if (!WhyShort.empty()) WholeWhy += " (" + WhyShort + ")";
+            if (!Unlisted.empty()) WholeWhy += std::string(": ") + DiskGame::KindName(Unlisted.front().K) + " " + Unlisted.front().Name;
         }
     }
     {
@@ -489,7 +552,7 @@ bool ZonekitZone::OpenSteps(std::string& Error)
     Lap("fixups");
     // the resume index a later partial open reads (one of an older format written again, one
     // without the heads its game keeps now, or one that did not list an asset the zone defines)
-    if (Resumes && (ResumeStale || NoCamoItems || DefinesAny(Unlisted)))
+    if (Resumes && (ResumeStale || NoCamoItems || NoSoundHolders || DefinesAny(Unlisted)))
     {
         WriteResume(ResumeFile);
         Lap("resume_index");
@@ -507,9 +570,11 @@ bool ZonekitZone::OpenPartially(const DiskGame::Selection& Want, const std::stri
         FellBack = Why;
         return false;
     };
-    ZoneResume Z;
+    // (read already, by the open before this one)
+    ZoneResume Z = std::move(ResumeRead);
+    ResumeRead = {};
     std::error_code Ec;
-    if (!ResumeIndex::Load(File, Z)) return ReadWhole(fs::exists(File, Ec) ? "partial_fell_back_index_unread" : "partial_fell_back_no_index");
+    if (Z.Points.empty() && !ResumeIndex::Load(File, Z)) return ReadWhole(fs::exists(File, Ec) ? "partial_fell_back_index_unread" : "partial_fell_back_no_index");
     Lap("resume_read");
     // an index without a type the game counts is from before it did: read whole; so is one
     // without the heads the game keeps (Heads)
@@ -519,8 +584,31 @@ bool ZonekitZone::OpenPartially(const DiskGame::Selection& Want, const std::stri
     // an asset the index does not list (one written before the names it has now) is read whole
     std::vector<size_t> Targets;
     const std::vector<std::string> Types = ResumeTypes();
+    // a sound in an alias list or a bank: every asset of their types
+    if (!SoundTypes().empty() && std::any_of(Want.begin(), Want.end(), [](const auto& A) { return A.K == DiskGame::Kind::Sound; }))
+    {
+        std::set<size_t> Holders;
+        for (size_t N = 0;; N++)
+        {
+            const size_t P = Z.Find(Types, Types[(size_t)DiskGame::Kind::Sound], SoundHolderKey(N));
+            if (P == SIZE_MAX) break;
+            Holders.insert(P);
+        }
+        Targets.assign(Holders.begin(), Holders.end());
+        NoSoundHolders = Targets.empty();
+        // an asset walked alone costs some five times its share of the whole walk: a zone made of its alias lists (Modern
+        // Warfare 2's, 4 700 of them) is walked whole sooner, and kept as such
+        if (Targets.size() * 5 > Z.Points.size())
+        {
+            WholeIsQuicker = true;
+            return false;
+        }
+    }
+    const bool Holders = !Targets.empty();
+    const size_t HolderWalks = Targets.size();
     for (const auto& A : Want)
-        if (const size_t P = Z.Find(Types, Types[(size_t)A.K], A.Name); P != SIZE_MAX) Targets.push_back(P);
+        if (Holders && A.K == DiskGame::Kind::Sound) continue;
+        else if (const size_t P = Z.Find(Types, Types[(size_t)A.K], A.Name); P != SIZE_MAX) Targets.push_back(P);
         else Unlisted.push_back(A);
     const PartialLimits Limits = Partially();
     if (!Unlisted.empty())
@@ -539,7 +627,7 @@ bool ZonekitZone::OpenPartially(const DiskGame::Selection& Want, const std::stri
             if (A.K == DiskGame::Kind::Camo)
                 if (const size_t P = Z.Find(Types, Bundles, CamoItemKey(A.Name)); P != SIZE_MAX) Items.insert(P);
     }
-    if (Targets.empty() || Targets.size() > Limits.Walks) return ReadWhole("partial_fell_back_too_many");
+    if (Targets.empty() || Targets.size() > Limits.Walks + HolderWalks) return ReadWhole("partial_fell_back_too_many");
     ZoneTables::StreamRules Rs = Loaded->Profile.Rules;
     Rs.StartOffset = LayoutOffset();
     ResolveHints H;
@@ -548,15 +636,21 @@ bool ZonekitZone::OpenPartially(const DiskGame::Selection& Want, const std::stri
     H.ByHash = &Z.ByHash;
     // the asked assets, then every asset their links reach (a cap: a composite reaching most of
     // the zone is read whole)
-    const size_t AtMost = Limits.Walks;
+    const size_t AtMost = Limits.Walks + 2 * HolderWalks;   // (each alias list reaches its loaded sounds)
     bool Ok = true;
+    std::string Short;   // why it is not
+    Lap("walk: found");
     ZoneTables::ZoneResult M;
-    ZoneTables::WalkOnLargeStack([&] {
-        ZoneTables::PartialWalk PW(Bytes, Loaded->Tables, Loaded->Profile.TypeNames, Rs, Z.Points);
+    ZoneTables::WalkOnLargeStack([&, Clock = StageClock::Current()] {
+        const StageClock::On Timed(Clock);   // (another thread, waited for)
+        ZoneTables::PartialWalk PW(Bytes, Loaded->Tables, Loaded->Profile.TypeNames, Rs, std::move(Z.Points));
+        H.Points = &PW.ResumePoints();   // (tens of thousands: given to the walk, and back with its result, not copied)
         Ok = PW.Ok();
         if (!Ok) return;
+        Lap("walk: points");
         PW.UseKeys(H.Keyed());
         PW.AddAssetHashes(Z.ByHash);
+        Lap("walk: keys");
         std::set<size_t> Seen;
         // an item, and what it points at, no further (its links reach most of the zone's bundles: 3 600 assets for one
         // of Modern Warfare 4's)
@@ -571,22 +665,35 @@ bool ZonekitZone::OpenPartially(const DiskGame::Selection& Want, const std::stri
             for (const size_t P : Targets) Seen.erase(P);
         }
         Ok = WalkReached(PW, Targets, Rs, H, Seen, Counters["partial_rounds"], AtMost);
+        Lap("walk");
+        if (!Ok) Short = std::to_string(PW.Walked().size()) + " assets walked, " + (PW.Walked().size() > AtMost ? "over the limit" : PW.Why());
         if (Ok)
         {
             M = PW.Merged();
+            Lap("walk: merged");
             Listed = PW.ListedTypes();
+            Lap("walk: types");
         }
     });
-    if (!Ok) return ReadWhole("partial_fell_back_walk_short");
+    if (!Ok)
+    {
+        WhyShort = Short;
+        return ReadWhole("partial_fell_back_walk_short");
+    }
+    Z.Points = std::move(M.Resume);
+    M.Resume.clear();
+    H.Points = &Z.Points;
     R = std::move(M);
     Walked = true;
     Partial = true;
+    SoundsWalked = Holders;
     Counters["partial_assets_walked"] += R.Instances.empty() ? 0 : (size_t)std::count_if(R.Instances.begin(), R.Instances.end(), [](const auto& I) { return I.Parent < 0; });
-    Lap("walk");
+    Lap("walk: let go");
     ResolvedLinks L = ResolveLinks(R, Rs, DerefAssetPointers(), Bytes, &H);
     Whole.Keys = std::move(Z.Keys);
     Whole.ByHash = std::move(Z.ByHash);
     WholeRanked = std::move(Z.Ranked);
+    ResumeRead = std::move(Z);
     auto Taken = VirtualGameSession::Acquire();
     Lap("links");
     const VirtualGameSession::Handlers Hd = Handlers();
@@ -608,7 +715,7 @@ bool ZonekitZone::DefinesAny(const std::vector<DiskGame::AssetId>& Assets) const
 {
     if (Assets.empty()) return false;
     std::vector<std::pair<DiskGame::AssetId, int64_t>> Named;
-    DefinesAt(Named);
+    Resumed(Named);
     std::set<std::pair<DiskGame::Kind, std::string>> Here;
     for (const auto& [A, Pos] : Named) Here.emplace(A.K, ExportNaming::Lower(A.Name));
     return std::any_of(Assets.begin(), Assets.end(), [&](const DiskGame::AssetId& A) { return Here.count({ A.K, ExportNaming::Lower(A.Name) }) > 0; });
@@ -618,7 +725,7 @@ bool ZonekitZone::DefinesAll(const DiskGame::Selection& Assets) const
 {
     if (Assets.empty()) return false;
     std::vector<std::pair<DiskGame::AssetId, int64_t>> Named;
-    DefinesAt(Named);
+    Resumed(Named);
     std::set<std::pair<DiskGame::Kind, std::string>> Here;
     for (const auto& [A, Pos] : Named) Here.emplace(A.K, ExportNaming::Lower(A.Name));
     return std::all_of(Assets.begin(), Assets.end(), [&](const DiskGame::AssetId& A) { return Here.count({ A.K, ExportNaming::Lower(A.Name) }) > 0; });
@@ -645,12 +752,53 @@ std::vector<std::string> ZonekitZone::ResumeTypes() const
     return Types;
 }
 
+void ZonekitZone::ResumeSounds(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const
+{
+    const std::vector<const char*> Types = SoundTypes();
+    if (Types.empty())
+    {
+        // a file several sounds are written to is left out (the zone read whole for it, as its export)
+        std::vector<std::pair<DiskGame::AssetId, int64_t>> Found;
+        SoundsAt(Found);
+        std::unordered_map<std::string, int> Times;
+        for (const auto& [A, Pos] : Found) Times[ExportNaming::Lower(A.Name)]++;
+        for (auto& [A, Pos] : Found)
+            if (Times[ExportNaming::Lower(A.Name)] == 1) Out.push_back({ std::move(A), Pos });
+        return;
+    }
+    size_t N = 0;
+    for (const auto& I : R.Instances)
+        if (std::any_of(Types.begin(), Types.end(), [&](const char* T) { return OwnerIs(I, T); }))
+            Out.push_back({ { DiskGame::Kind::Sound, SoundHolderKey(N++) }, I.Pos });
+}
+
+std::vector<DiskGame::AssetId> ZonekitZone::NotAlone(const std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Listed) const
+{
+    std::vector<std::pair<DiskGame::AssetId, int64_t>> Found;
+    Resumed(Found);
+    std::set<std::pair<DiskGame::Kind, std::string>> At;
+    for (const auto& [A, Pos] : Found)
+        if (Pos >= 0) At.emplace(A.K, ExportNaming::Lower(A.Name));
+    std::vector<DiskGame::AssetId> Out;
+    for (const auto& [A, W] : Listed)
+        if (!BesideZone(A.K) && (A.K != DiskGame::Kind::Sound || SoundTypes().empty()) && !At.contains({ A.K, ExportNaming::Lower(A.Name) })) Out.push_back(A);
+    return Out;
+}
+
+void ZonekitZone::SoundsAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const
+{
+    std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>> Listed;
+    std::vector<int64_t> At;
+    if (!SoundHeaders(Listed, &At) || At.size() != Listed.size()) return;
+    for (size_t N = 0; N < Listed.size(); N++) Out.push_back({ std::move(Listed[N].first), At[N] });
+}
+
 void ZonekitZone::WriteResume(const std::string& File) const
 {
     // each asset a run may ask for -> the resume point whose walk holds it (the index's)
     const std::vector<std::string> Types = ResumeTypes();
     std::vector<std::pair<DiskGame::AssetId, int64_t>> Named;
-    DefinesAt(Named);
+    Resumed(Named);
     std::vector<ResumeIndex::Named> Assets;
     Assets.reserve(Named.size());
     bool Camos = false;
@@ -854,6 +1002,31 @@ DiskGame::Weight ZonekitZone::ModernIwImageWeight(int64_t Pos, uint32_t (*Dxgi)(
         return DiskGame::Sizes::ImageWeight(Running(K) - (K ? Running(K - 1) : 0), LevelW, LevelH);
     }
     return {};
+}
+
+bool ZonekitZone::OpenUnread(const DiskGame::Selection& Want, std::string& Error, const std::function<void(const char*)>& Lap)
+{
+    if (Want.empty() || !std::all_of(Want.begin(), Want.end(), [this](const DiskGame::AssetId& A) { return BesideZone(A.K); })) return false;
+    // (a zone that is not there is still told as such)
+    if (std::error_code Ec; !fs::is_regular_file(FastFilePath(), Ec)) return false;
+    Loaded = ExportWriters::ZoneProfile(ProfileName.empty() ? Profile() : ProfileName, Error);
+    if (Loaded == nullptr) return false;
+    Lap("profile");
+    // (the zone's head alone, empty: a reader may read it there)
+    Bytes.clear();
+    Bytes.resize(0x20);
+    R = ZoneTables::ZoneResult();
+    Walked = true;
+    Partial = true;
+    Counters["zone_unread"]++;
+    auto Taken = VirtualGameSession::Acquire();
+    Lap("session_wait");
+    const VirtualGameSession::Handlers Hd = Handlers();
+    Session = std::make_unique<VirtualGameSession>(std::move(Taken), LiveGame(), ZoneMemory::Copy(Bytes), Hd, Rules().PointerSize);
+    BeginServing();
+    Fixups();
+    Lap("session");
+    return true;
 }
 
 bool ZonekitZone::OpenFromHeads(const DiskGame::Selection& Want, const std::string& File, const std::function<void(const char*)>& Lap)
@@ -1139,16 +1312,25 @@ void ZonekitZone::ExportLive(DiskGame::Kind K, const char* Type, const DiskGame:
             T.Warnings.push_back(ZoneName + ": " + std::to_string(Empty.size()) + (Empty.size() == 1 ? " model file holds" : " model files hold") +
                                  " no mesh, bones only: " + Names + (Empty.size() > 8 ? "..." : ""));
         }
-    // with char_heads on, the bodies written here with their heads
-    if (K == DiskGame::Kind::Model && DiskGame::CharacterHeads.Of(C.Settings) != "off" && !C.Cancelled())
+    // with char_heads on, the bodies written here with their heads; with char_pieces, those in pieces whole
+    const bool Heads = DiskGame::CharacterHeads.Of(C.Settings) != "off", Pieces = DiskGame::CharacterPieces.Of(C.Settings) == "on";
+    if (K == DiskGame::Kind::Model && (Heads || Pieces) && !C.Cancelled())
     {
         std::unordered_map<std::string, int64_t> Bodies;
         for (size_t N = 0; N < Assets.size(); N++)
             if (Counted[N]) Bodies.emplace(ExportNaming::Lower(Assets[N].second), Assets[N].first);
         // its own phase, not the last model's time (a map's zones beside read for the characters'
         // facts: 12 s after Modern Warfare 4's mp_rex_m_library, on its last model before)
-        C.Working("joining characters' bodies with their heads");
-        ExportWithHeads(Bodies, Tex, C, T);
+        if (Pieces)
+        {
+            C.Working("joining characters with the pieces they wear");
+            ExportComplete(Bodies, Tex, C, T);
+        }
+        if (Heads && !C.Cancelled())
+        {
+            C.Working("joining characters' bodies with their heads");
+            ExportWithHeads(Bodies, Tex, C, T);
+        }
         C.Working("");
     }
     C.Advance(Assets.size(), Assets.size());
@@ -1164,6 +1346,109 @@ std::unique_ptr<DiskGame::IDiskZone> ZonekitZone::OtherZone(const std::string& O
     return OpenerGame != nullptr && OpenerOptions ? OpenerGame->Open(Other, *OpenerOptions, Error) : nullptr;
 }
 
+ZonekitZone::HeldModels ZonekitZone::ModelsHeld() const
+{
+    using DiskGame::Kind;
+    HeldModels Held;
+    for (const auto& I : R.Instances)
+    {
+        if (!OwnerIs(I, ModelType())) continue;
+        const std::string Name = AssetName(Kind::Model, I.Pos);
+        if (Unwritable(Kind::Model, I.Pos) != nullptr || IsReference(Kind::Model, Name, I.Pos)) continue;
+        Held.try_emplace(ExportNaming::Lower(Name), I.Pos, Name);
+    }
+    return Held;
+}
+
+const std::pair<int64_t, std::string>* ZonekitZone::Holding(HeldModels& Held, const std::string& Name)
+{
+    const std::string Key = ExportNaming::Lower(Name);
+    if (const auto H = Held.find(Key); H != Held.end()) return &H->second;
+    std::string Shown;
+    const int64_t Pos = ModelBeside(Key, Shown);
+    return Pos >= 0 && !Shown.empty() ? &Held.try_emplace(Key, Pos, Shown).first->second : nullptr;
+}
+
+void ZonekitZone::ExportComplete(const std::unordered_map<std::string, int64_t>& Bodies, const ExportWriters::ModelTextures& Tex,
+                                 const DiskGame::Context& C, DiskGame::Totals& T)
+{
+    using DiskGame::Kind;
+    using Json = nlohmann::ordered_json;
+    std::map<std::string, std::vector<WornPiece>> Worn;
+    for (const auto& [Body, Pos] : Bodies)
+        if (Body.find("_head") != std::string::npos) continue;   // a head sharing its body's data wears nothing
+        else if (auto P = WornPieces(Pos); !P.empty()) Worn.emplace(Body, std::move(P));
+    if (Worn.empty()) return;
+    HeldModels Held = ModelsHeld();
+    auto Pairs = CharacterHeads();
+    std::vector<std::string> Unpaired;
+    for (const auto& [Body, Pieces] : Worn)
+        if (std::none_of(Pairs.begin(), Pairs.end(), [&](const auto& P) { return P.first == Body; })) Unpaired.push_back(Body);
+    if (!Unpaired.empty() && DiskGame::CharacterHeads.Of(C.Settings) != "off")
+        for (const auto& [Body, Heads] : CharacterHeadsElsewhere(Unpaired)) ::CharacterHeads::Add(Pairs, Body, Heads);
+    for (auto& [Body, Pieces] : Worn)
+    {
+        if (C.Cancelled()) return;
+        const auto B = Held.find(Body);
+        if (B == Held.end()) continue;
+        const std::string Shown = B->second.second, Name = ExportNaming::SafeFileName(Shown);
+        // its head too, when its character has one that is no piece already
+        if (const auto P = std::find_if(Pairs.begin(), Pairs.end(), [&](const auto& X) { return X.first == Body; }); P != Pairs.end() && !P->second.empty())
+            if (std::none_of(Pieces.begin(), Pieces.end(), [&](const WornPiece& W) { return ExportNaming::Lower(W.Name) == P->second.front(); }))
+                Pieces.insert(Pieces.begin(), { P->second.front(), "" });
+        std::vector<CoDModel_t> Parts(1);
+        Parts[0].AssetName = Name;
+        Parts[0].AssetPointer = Live().Addr((uint64_t)Bodies.at(Body));
+        std::vector<std::string> Tags(1);
+        Json List = Json::array(), Missing = Json::array();
+        std::string Lost;
+        for (WornPiece& W : Pieces)
+        {
+            if (W.Name.starts_with(',')) W.Name.erase(0, 1);   // a model another zone holds, as its stub here is named
+            const auto* H = Holding(Held, W.Name);
+            if (H == nullptr)
+            {
+                Missing.push_back(W.Name);
+                Lost += (Lost.empty() ? "" : ", ") + W.Name;
+                continue;
+            }
+            Parts.emplace_back();
+            Parts.back().AssetName = ExportNaming::SafeFileName(H->second);
+            Parts.back().AssetPointer = Live().Addr((uint64_t)H->first);
+            Tags.push_back(W.Tag);
+            List.push_back({ { "model", Parts.back().AssetName } });
+            if (!W.Tag.empty()) List.back()["tag"] = W.Tag;
+        }
+        if (!Lost.empty())
+        {
+            Counter("models_complete_pieces_elsewhere") += Missing.size();
+            T.Warnings.push_back(ZoneName + ": " + Shown + " wears " + std::to_string(Missing.size()) + (Missing.size() == 1 ? " piece" : " pieces") +
+                                 " no zone read here holds, left out of its _COMPLETE model: " + Lost);
+        }
+        if (Parts.size() == 1) continue;   // none of them: the body alone, as it is
+        const fs::path Dir = fs::path(C.KindDir(Kind::Model)) / Name;
+        const std::string Joined = Name + "_COMPLETE";
+        size_t Read = 0;
+        std::string Crash;
+        // each piece is bound in its own space, its root the bone it hangs from
+        const int Code = ExportWriters::ExportComposite(Joined, Parts, Dir.string(), Tex, Read, Crash, 1, Tags);
+        if (Code == static_cast<int>(ExportGameResult::Placeholder))
+        {
+            if (Read < Parts.size()) T.Warnings.push_back(ZoneName + ": " + Shown + "'s pieces hang from bones it does not have: no _COMPLETE model");
+            continue;
+        }
+        if (Code == static_cast<int>(ExportGameResult::Success) && Read == Parts.size()) Counter("models_complete_written")++;
+        else T.Fail(ZoneName, Kind::Model, Joined, "whole character: code " + std::to_string(Code) + ", parts read " + std::to_string(Read) + " of " +
+                                                       std::to_string(Parts.size()) + (Crash.empty() ? "" : " " + Crash));
+        // what it is made of, which the Library says beside it
+        Json J{ { "model", Name }, { "parts", std::move(List) } };
+        if (!Missing.empty()) J["missing"] = std::move(Missing);
+        const std::string Text = J.dump(1, '\t') + "\n";
+        if (!ExportWriters::WriteBytes(Dir / (Joined + ".parts.json"), reinterpret_cast<const uint8_t*>(Text.data()), Text.size()))
+            T.Fail(ZoneName, Kind::Model, Joined, "parts write failed");
+    }
+}
+
 void ZonekitZone::ExportWithHeads(const std::unordered_map<std::string, int64_t>& Bodies, const ExportWriters::ModelTextures& Tex,
                                   const DiskGame::Context& C, DiskGame::Totals& T)
 {
@@ -1172,14 +1457,7 @@ void ZonekitZone::ExportWithHeads(const std::unordered_map<std::string, int64_t>
     if (Bodies.empty()) return;
     auto Pairs = CharacterHeads();
     // the models this zone holds whole, by lower-case name (a head need not be asked for)
-    std::unordered_map<std::string, std::pair<int64_t, std::string>> Held;
-    for (const auto& I : R.Instances)
-    {
-        if (!OwnerIs(I, ModelType())) continue;
-        const std::string Name = AssetName(Kind::Model, I.Pos);
-        if (Unwritable(Kind::Model, I.Pos) != nullptr || IsReference(Kind::Model, Name, I.Pos)) continue;
-        Held.try_emplace(ExportNaming::Lower(Name), I.Pos, Name);
-    }
+    HeldModels Held = ModelsHeld();
     // the bodies exported here that no character of this zone pairs: their characters elsewhere
     std::vector<std::string> Unpaired;
     for (const auto& [Body, Pos] : Bodies)
@@ -1229,7 +1507,7 @@ void ZonekitZone::ExportWithHeads(const std::unordered_map<std::string, int64_t>
             size_t Read = 0;
             std::string Crash;
             // the head is bound in its own space (MW2's: j_spine4 its origin): moved onto the body's
-            const int Code = ExportWriters::ExportComposite(Joined, Parts, Dir, Tex, Read, Crash, true);
+            const int Code = ExportWriters::ExportComposite(Joined, Parts, Dir, Tex, Read, Crash, 1);
             if (Code == static_cast<int>(ExportGameResult::Success) && Read == 2) Counter("models_with_heads_written")++;
             else T.Fail(ZoneName, Kind::Model, Joined, "body with head: code " + std::to_string(Code) + ", parts read " + std::to_string(Read) +
                                                           (Crash.empty() ? "" : " " + Crash));

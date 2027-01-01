@@ -293,6 +293,16 @@ namespace
             DefineImages(Out);
         }
         std::string IndexKey() const override { return ZonekitZone::IndexKey() + "_images1"; }
+        // a few sounds asked: the zone's sound banks alone are walked. Anything else reads the zone whole
+        // (its models and materials were not compared through a partial open)
+        bool OpensPartially() const override { return true; }
+        PartialLimits Partially() const override
+        {
+            const DiskGame::Selection* Want = DiskGame::PartialScope::Wanted();
+            const bool Sounds = Want != nullptr && std::all_of(Want->begin(), Want->end(), [](const DiskGame::AssetId& A) { return A.K == Kind::Sound; });
+            return Sounds ? PartialLimits() : PartialLimits{ .Assets = 0 };
+        }
+        std::vector<const char*> SoundTypes() const override { return { "soundbank", "soundbanktransient" }; }
         void Served(bool On) override
         {
             ImagesServed.reset(), RecordsServed.reset();

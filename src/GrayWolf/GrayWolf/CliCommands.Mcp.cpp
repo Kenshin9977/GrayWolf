@@ -951,6 +951,7 @@ namespace
         if (OptBool(Args, "map_radiant", false)) Cmd.insert(Cmd.end(), { "--map-radiant", "on" });
         if (OptBool(Args, "decompile", false)) Cmd.push_back("--decompile");
         Cmd.push_back(OptBool(Args, "with_heads", true) ? "--with-heads" : "--with-heads=off");
+        if (!OptBool(Args, "with_pieces", true)) Cmd.push_back("--with-pieces=off");
         if (const auto L = OptString(Args, "languages"); !L.empty()) Cmd.insert(Cmd.end(), { "--languages", L });
         if (!OptBool(Args, "pull_dependencies", true)) throw ToolError("pull_dependencies=false is not offered by the CLI yet");
         // the full-size images on the game's CDN: asked before the export, not after it (the answer
@@ -1058,7 +1059,7 @@ namespace
     // the graywolf_export argument a setting or a kind's format is given by, when it takes one
     const std::map<std::string, std::string> kExportArgument = {
         { "material_gdt", "material_gdt" }, { "split_maps", "split_maps" }, { "model_images", "model_images" }, { "exportimgnames", "image_lists" },
-        { "sound_aliases", "sound_aliases" }, { "map_radiant", "map_radiant" }, { "decompile", "decompile" }, { "char_heads", "with_heads" },
+        { "sound_aliases", "sound_aliases" }, { "map_radiant", "map_radiant" }, { "decompile", "decompile" }, { "char_heads", "with_heads" }, { "char_pieces", "with_pieces" },
         { "model", "model_format" }, { "anim", "anim_format" }, { "image", "image_format" }, { "sound", "audio_format" } };
 
     Mcp::ToolResult GameInfo(const Json& Args, Mcp::Call& C)
@@ -1442,7 +1443,7 @@ namespace
         std::vector<std::string> Cmd = { "disk-export", Zone, "--install", I.Path, "--game", I.Game, "--out", Utf8(Dir.P),
                                          "--assets", Csv(Assets, nullptr, "assets"), "--type", Csv(Kinds, nullptr, "kinds"),
                                          "--model-format", "cast", "--anim-format", "cast", "--image-format", "dds", "--audio-format", "wav",
-                                         "--lods", "--model-images", "off", "--with-heads=off" };
+                                         "--lods", "--model-images", "off", "--with-heads=off", "--with-pieces=off" };
         if (PlanCdn(I.Game, Kinds, C, false).Download) Cmd.push_back("--cdn-images");
         const Report R = RunExportChild(Cmd, 1800, C.Cancel);
 
@@ -1576,7 +1577,8 @@ namespace
             "xanim_bin (Black Ops III mod tools) needs xanim_rig: the model (.xmodel_bin, .xmodel_export) the anims' GDT entries "
             "name, on whose skeleton every frame is posed. Black Ops III mod tools: material_gdt (material/image GDT entries), sound_aliases (alias CSV beside the audio), map_radiant (a map's "
             ".map). decompile: scripts decompiled (kind script). with_heads: each character's body also joined with its head "
-            "(models/<body>+<head>/, one skeleton). model_images: each model's textures also linked into models/<model>/images/ "
+            "(models/<body>+<head>/, one skeleton). with_pieces: a character the game dresses with separate models (armour, helmet) also "
+            "whole beside its body, models/<body>/<body>_COMPLETE_LOD0: the file to open. model_images: each model's textures also linked into models/<model>/images/ "
             "(true or \"on\", the default), into one folder per material, models/<model>/images/<material>/ (\"material\"), or not "
             "(false or \"off\"); the images themselves stay in <out>/<game>/images/. image_lists: each model material's "
             "<material>_images.txt (texture role and file), unset = the saved setting. What the assets need from other zones (textures, rigs) is pulled "
@@ -1596,6 +1598,7 @@ namespace
                 "sound_aliases": {"type": "boolean", "default": false},
                 "map_radiant": {"type": "boolean", "default": false}, "decompile": {"type": "boolean", "default": false},
                 "with_heads": {"type": "boolean", "default": true},
+                "with_pieces": {"type": "boolean", "default": true},
                 "languages": )" + OptStr + R"(,
                 "pull_dependencies": {"type": "boolean", "default": true}, "wait": {"type": "boolean", "default": true}}})"),
             Schema(R"({"type": "object", "properties": {"job": {"type": "string"}, "state": {"type": "string"}, "out": {"type": "string"},

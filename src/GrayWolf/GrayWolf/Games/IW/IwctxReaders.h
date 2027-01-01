@@ -66,10 +66,13 @@ namespace IwctxReaders
         int64_t Pos = -1;       // where it is in the zone and its channels, 0 unknown (TellSounds)
         uint8_t Channels = 0;
     };
+    // the file the export writes for a sound, under sounds/, without its extension
+    std::string SoundFileOf(const std::string& Full);
     // The sounds as the install index keeps them (IDiskZone::SoundHeaders), each once by name, from their
     // sndassets in the zone's bytes alone: named as ExportSounds writes them, their frames' size, rate,
     // channels and count
-    void TellSounds(ByteView Z, const std::vector<SoundEntry>& Sounds, std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out);
+    void TellSounds(ByteView Z, const std::vector<SoundEntry>& Sounds, std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out,
+                    std::vector<int64_t>* At = nullptr);
     // The same of one sound, whatever the layout it comes from: Full its name
     void TellSound(const std::string& Full, uint64_t Bytes, uint32_t Rate, uint32_t Channels, uint64_t Frames,
                    std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out);

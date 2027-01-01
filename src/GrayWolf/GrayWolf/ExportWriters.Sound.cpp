@@ -349,6 +349,23 @@ bool WriteSound(const SoundSource& S, const std::filesystem::path& Path, const s
     }
     ExportWriters::MakeDirs(Path.parent_path());
 
+    // a preview: its samples in a WAV, which the player decodes at once (encoded for it, they took 2 s for a long
+    // one of MW2 Campaign Remastered); the game's own Opus packets as below
+    if (S.Is != SoundSource::Form::Opus && F != "WAV" && SettingsManager::GetSetting(SoundPreviewSetting, "false") == "true")
+    {
+        std::vector<int16_t> Samples;
+        uint32_t Channels = 0, Rate = 0;
+        if (Pcm(S, Samples, Channels, Rate))
+        {
+            SoundSource Plain;
+            Plain.Is = SoundSource::Form::Pcm16;
+            Plain.Data = reinterpret_cast<const uint8_t*>(Samples.data());
+            Plain.Size = Plain.Available = Samples.size() * sizeof(int16_t);
+            Plain.Channels = Channels, Plain.Rate = Rate;
+            return WriteSound(Plain, std::filesystem::path(Path).replace_extension(".wav"), "WAV", Why);
+        }
+    }
+
     // WMA (WmaSounds.h): decoded to a PCM WAV, then written as one (a .wav under WAV)
     if (IsFile && WmaSounds::IsWma(S.Data, S.Size) && WmaSounds::Available())
     {

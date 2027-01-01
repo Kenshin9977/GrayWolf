@@ -3007,11 +3007,17 @@ def cast_mesh(node, name, mat):
     for k in {Ly.get("uv_set", 0) for Ly in (d.get("stack") or {}).get("layers") or []}:   # a set the file leaves out: the first
         if k and first_uvs is not None and "UVMap%d" % k not in me.uv_layers:
             me.uv_layers.new(name="UVMap%d" % k).uv.foreach_set("vector", first_uvs.ravel())
-    # a material whose upper layers are weighed by colours the file leaves out ("exportvtxcolor" off; the set's folder says
-    # it reads them, "tmco/..."): its first layer alone, not the last one over all of it
-    first = c is None and "stack" in d and not d["stack"].get("covers") and "c" in str(d.get("techset", "")).split("/")[0]
-    if c is None and needed:
-        c = np.full(len(me.vertices), 0x00ffffff if first else 0xffffffff, np.uint32)
+    # a material whose upper layers (char, frost, rust: what the game lays over at run time) are weighed by vertex colours
+    # the file does not hold, which a model file then writes all white ("exportvtxcolor" off, or a mesh without them): its
+    # first layer alone, not the last one over all of it (Black Ops 6's Mangler came out charred). Where the game gives
+    # the technique set, its folder says whether it reads them at all ("tmco/...")
+    white = c is None or bool((np.asarray(c, np.uint32) == 0xffffffff).all())
+    upper = ((d.get("stack") or {}).get("layers") or [])[1:]
+    first = white and any("weight" in Ly for Ly in upper) and (
+        "techset" not in d or "c" in str(d["techset"]).split("/")[0])
+    faded = first and any(Ly.get("weight") == "vertex_alpha" for Ly in upper)   # (weighed by their alpha, else it stays full)
+    if first or (c is None and needed):
+        c = np.full(len(me.vertices), 0x00ffffff if faded else 0xffffffff, np.uint32) if needed else None
     if c is not None:
         c = np.asarray(c, np.uint32).view(np.uint8).reshape(-1, 4)
         if (c != 255).any() or needed:
@@ -3024,12 +3030,16 @@ def cast_mesh(node, name, mat):
             me.uv_layers.new(name="UVMap%d" % k).uv.foreach_set("vector", at)
     for layer in ("LayerWeights", "LayerWeights1"):   # a model file holds no layer weights: full, where Blender would read 0
         if mat is not None and mat.node_tree is not None and mat.node_tree.get("graywolf_" + layer):
-            w = np.full(len(me.vertices) * 4, 0.0 if first else 1.0, np.float32)
+            w = np.full(len(me.vertices) * 4, 1.0, np.float32)
+            for Ly in upper if first else []:   # (the first layer's own weight stays full: a cut out material's shape)
+                wt = str(Ly.get("weight", ""))
+                if wt[:1] in tuple("rgba") and wt != "vertex_alpha" and wt.endswith("1") == layer.endswith("1"):
+                    w["rgba".index(wt[0])::4] = 0.0
             if c is None and layer == "LayerWeights":   # a layer laid whole over the others with nothing to show it by: those colours'
                 for Ly in stack[1:]:
                     if "color" not in Ly and not any(q in Ly for q in ("opacity", "reveal", "mask")) and Ly.get("weight", "") in ("r", "g", "b", "a"):
                         w["rgba".index(Ly["weight"])::4] = 0.0
-            if layer == "LayerWeights" and "stack" in d and c is not None:
+            if layer == "LayerWeights" and "stack" in d and c is not None and not first:
                 w = c.astype(np.float32).ravel() / 255.0   # (its vertices' colours are those weights: Vanguard)
             me.color_attributes.new(layer, "FLOAT_COLOR", "POINT").data.foreach_set("color", w)
     if mat is not None:
@@ -3041,7 +3051,8 @@ def cast_mesh(node, name, mat):
             me.use_auto_smooth = True
         me.normals_split_custom_set_from_vertices(np.asarray(N, np.float32))
     try:
-        me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), bool))
+)PY"
+R"PY(        me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), bool))
     except (AttributeError, TypeError):
         pass
     return me
@@ -3065,8 +3076,7 @@ def skin(ob, node, arm, names):
     for s, e in zip(np.concatenate(([0], cut)), np.concatenate((cut, [len(b)]))):
         if s == e:
             continue
-)PY"
-R"PY(        bone = int(b[s])
+        bone = int(b[s])
         if bone not in groups:
             groups[bone] = ob.vertex_groups.new(name=names[bone])
         groups[bone].add(v[s:e].tolist(), float(w[s]), "REPLACE")

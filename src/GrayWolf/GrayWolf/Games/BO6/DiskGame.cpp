@@ -8,6 +8,7 @@
 
 #include "Games/Common/MeshDecode.h"
 #include "Games/Common/HavokTagfile.h"
+#include "AppLog.h"
 #include "DiskGame.h"
 #include "FileSystems.h"
 #include "Games/BO6/TechsetFormat.h"
@@ -21,6 +22,7 @@
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwHeadList.h"
 #include "Games/IW/IwLanguageNames.h"
+#include "Games/IW/IwPieces.h"
 #include "Games/IW/IwSplines.h"
 #include "Games/IW/IwWeaponStats.h"
 #include "HalfFloats.h"
@@ -47,6 +49,7 @@
 #include <set>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace
@@ -241,6 +244,152 @@ namespace
             return IwctxAnimOwners::BodyHeads(IwctxAnimOwners::Zones(std::move(All), AnimOwnerLayout()).Facts(false));
         }
 
+        // (body, head) model hashes of each operator skin of the zone: an operatorskin names two script bundles,
+        // its head's at 0x30, its body's at 0x38, and a bundle its model (fields {u64 type, u64 value} from 0x30:
+        // the 12th of a body's, the 15th of a head's, type 0xf). Of global's 463 skins, every model found that is
+        // a mp_bd_ or mp_hd_ zone's is of the right one
+        std::vector<std::pair<uint64_t, uint64_t>> SkinPairs()
+        {
+            constexpr uint64_t Mask = 0x7FFFFFFFFFFFFFFFull, AssetName = 0xf;
+            std::vector<std::pair<uint64_t, uint64_t>> Out;
+            const ByteView& Z = Zone();
+            const auto Top = [&](const auto& F, const char* Type, int64_t Size) {
+                for (const auto& I : Walk().Instances)
+                    if (I.Parent < 0 && OwnerIs(I, Type) && I.Pos + Size <= (int64_t)Z.size()) F(I.Pos);
+            };
+            std::unordered_map<uint64_t, int64_t> Bundles;
+            Top([&](int64_t P) { Bundles.emplace(At<uint64_t>(Z, P) & Mask, P); }, "scriptbundle", 0x120);
+            const auto Model = [&](uint64_t Bundle, int64_t Field) -> uint64_t {
+                // (a bundle of this zone: linked to its address when the zone was opened)
+                const auto It = Bundles.find(Bundle & Mask);
+                const int64_t At0 = It != Bundles.end() ? It->second : Live().Contains(Bundle) ? (int64_t)(Bundle - Live().Origin()) : -1;
+                if (Bundle == 0 || At0 < 0 || At0 + 0x120 > (int64_t)Z.size() || (int64_t)At<uint64_t>(Z, At0 + 0x28) <= Field) return 0;
+                const int64_t P = At0 + 0x30 + Field * 0x10;
+                return At<uint64_t>(Z, P) == AssetName ? At<uint64_t>(Z, P + 8) & Mask : 0;
+            };
+            Top([&](int64_t P) {
+                const uint64_t Body = Model(At<uint64_t>(Z, P + 0x38), 11), Head = Model(At<uint64_t>(Z, P + 0x30), 14);
+                if (Body != 0 && Head != 0) Out.emplace_back(Body, Head);
+            }, "operatorskin", 0x40);
+            return Out;
+        }
+
+        // the heads the operator skins of `global` give the bodies of other zones, read once per process while
+        // the file is unchanged (this zone parked meanwhile)
+        std::vector<std::pair<std::string, std::vector<std::string>>> CharacterHeadsElsewhere(const std::vector<std::string>& Bodies) override
+        {
+            std::vector<std::pair<std::string, std::vector<std::string>>> Out;
+            std::vector<std::string> Found;
+            std::string Why;
+            if (Campaign || Game == nullptr || Install.empty() || !Game->ResolveZones(Install, { "cod24\\global.ff" }, Options, Found, Why) || Found.empty()) return Out;
+            struct Kept
+            {
+                std::filesystem::file_time_type When;
+                std::vector<std::pair<uint64_t, uint64_t>> Pairs;
+            };
+            static std::mutex Lock;
+            static std::map<std::string, Kept> Read;
+            std::error_code Ec;
+            const auto When = std::filesystem::last_write_time(Found.front(), Ec);
+            const std::lock_guard<std::mutex> G(Lock);
+            auto It = Read.find(Found.front());
+            if (It == Read.end() || Ec || It->second.When != When)
+            {
+                if (!Park()) return Out;
+                Kept K{ When, {} };
+                {
+                    const DiskGame::PartialScope Whole(nullptr);
+                    DiskGame::ExportOptions O = Options;
+                    O.ZoneAlone = true;
+                    if (auto Other = Game->Open(Found.front(), O, Why))
+                        if (auto* Skins = dynamic_cast<BlackOps6Zone*>(Other.get())) K.Pairs = Skins->SkinPairs();
+                    if (K.Pairs.empty()) AppLog::Log().warn("the operator skins of {} were not read: {}", Found.front(), Why.empty() ? "none found" : Why);
+                }
+                Resume();
+                Counter("skin_zones_read")++;
+                Counter("skin_pairs") += K.Pairs.size();
+                It = Read.insert_or_assign(Found.front(), std::move(K)).first;
+            }
+            for (const auto& B : Bodies)
+            {
+                const uint64_t H = IwctxReaders::AssetHash(B);
+                std::vector<std::string> Heads;
+                for (const auto& [Body, Head] : It->second.Pairs)
+                    if (Body == H) Heads.push_back(ExportNaming::Lower(GameBlackOps6::HashedName("xmodel", Head)));
+                if (!Heads.empty()) ::CharacterHeads::Add(Out, B, Heads);
+            }
+            return Out;
+        }
+
+        // A model of another zone (a head, a piece: its name, lower case, or xmodel_<hash>): in a zone loaded beside,
+        // else in the one the install index says defines it, loaded beside now and linked
+        int64_t ModelBeside(const std::string& Name, std::string& Shown) override
+        {
+            if (Game == nullptr || Install.empty()) return -1;
+            const uint64_t Mask = Rules().AssetHashMask;
+            constexpr std::string_view Hashed = "xmodel_";
+            const bool ByHash = Name.size() > Hashed.size() && Name.starts_with(Hashed) && Name.find_first_not_of("0123456789abcdef", Hashed.size()) == std::string::npos;
+            const uint64_t Hash = (ByHash ? std::stoull(Name.substr(Hashed.size()), nullptr, 16) : IwctxReaders::AssetHash(Name)) & Mask;
+            const auto Find = [&]() -> int64_t {
+                for (const auto& S : Beside.All())
+                    for (const auto& I : S->R.Instances)
+                        if (I.Parent < 0 && I.Owner < S->R.OwnerNames.size() && S->R.OwnerNames[I.Owner] == "xmodel" && (uint64_t)I.Pos + 8 <= S->Bytes.size() &&
+                            (ExportNaming::At<uint64_t>(S->Bytes, I.Pos) & Mask) == Hash)
+                            return (int64_t)(S->Base + (uint64_t)I.Pos - Live().Origin());
+                return -1;
+            };
+            int64_t Pos = Find();
+            if (Pos < 0)
+            {
+                std::string Error;
+                Park();
+                const auto Index = DiskGame::ZoneIndex::For(*Game, Options, Install, IndexKey(), nullptr, nullptr, Error);
+                Resume();
+                const auto* Loaded = ExportWriters::ZoneProfile(Profile(), Error);
+                if (!Index || Loaded == nullptr) return -1;
+                // (a hash the name lists do not know: the index's model of that hash, named by its own zone)
+                std::string Indexed = Name;
+                for (size_t Z = 0; ByHash && Z < Index->Zones().size() && Indexed == Name; Z++)
+                    for (const auto& A : Index->Defined(Z))
+                        if (A.K == Kind::Model && (IwctxReaders::AssetHash(A.Name) & Mask) == Hash)
+                        {
+                            Indexed = A.Name;
+                            break;
+                        }
+                std::vector<std::string> Found;
+                for (const size_t Z : Index->DefinedIn({ Kind::Model, Indexed }))
+                    if (Game->ResolveZones(Install, { Index->Zones()[Z] }, Options, Found, Error) && !Found.empty()) break;
+                if (Found.empty()) return -1;
+                std::map<std::string, size_t> Counts;
+                Beside.Lazy = false;   // (its models are listed from its walk)
+                Counts["model_zones_beside"] += Beside.Load({ Found.front() }, *Loaded, Live().Origin() + Image().size(), Counts);
+                Beside.Link(Walk(), Live().Origin(), Zone(), Rules(), [this](uint64_t Field, uint64_t Value) {
+                    if (Live().Contains(Field)) Live().Poke(Field - Live().Origin(), Value);
+                }, Counts, {}, WholeKeys(), WholeHashes());
+                Beside.Serve();
+                for (const auto& [K, N] : Counts) Counter(K) += N;
+                Pos = Find();
+                if (Pos >= 0) NamesBeside[Hash] = ExportNaming::Lower(Indexed);
+            }
+            if (Pos >= 0)
+                if (const auto It = NamesBeside.find(Hash); It != NamesBeside.end()) Shown = It->second;
+                else Shown = Name;
+            return Pos;
+        }
+
+        // the models its scriptable attaches (Games/IW/IwPieces.h)
+        std::vector<WornPiece> WornPieces(int64_t Pos) override
+        {
+            std::vector<WornPiece> Out;
+            const auto Bytes = [this](uint64_t A, uint64_t N) -> const uint8_t* {
+                if (Live().Contains(A) && A - Live().Origin() + N <= Image().size()) return Image().data() + (A - Live().Origin());
+                return Beside.Locate(A, N);
+            };
+            for (const auto& P : IwPieces::Of(Campaign ? IwPieces::BlackOps6Campaign : IwPieces::BlackOps6, Bytes, Live().Addr((uint64_t)Pos)))
+                Out.push_back({ Live().Contains(P.Model) ? AssetName(Kind::Model, (int64_t)(P.Model - Live().Origin())) : GameBlackOps6::HashedName("xmodel", P.Model), P.Tag });
+            return Out;
+        }
+
         // its string tables, and the anim owners' facts of the zone (and of the zones loaded beside
         // it), its scene bundles, AI types and entities
         void Documents(std::vector<std::pair<std::string, std::string>>& Out) const override
@@ -411,6 +560,7 @@ namespace
         ExportOptions Options;
         std::string Install;
         IwBeside::Set Beside;
+        std::map<uint64_t, std::string> NamesBeside;   // the models ModelBeside loaded, by hash
         bool BesideTried = false, MaterialsTried = false;
         // the transient zone numbers the map's surface records name (ReadMap's layout)
         std::set<int32_t> TransientNumbers() const;
@@ -627,21 +777,22 @@ namespace
         void ExportSounds(const Context& C, Totals& T)
         {
             std::vector<IwctxReaders::SoundEntry> Found;
-            if (const size_t N = FindSounds(Found)) Counter("sounds_named_by_language") += N;
+            if (const size_t N = FindSounds(Found, OpenedPartially() ? C.Only.get() : nullptr)) Counter("sounds_named_by_language") += N;
             for (auto& E : Found) E.Address = Live().Addr((uint64_t)E.Pos);
             IwctxReaders::ExportSounds(C, T, Name(), Found);
         }
 
-        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out) const override
+        bool SoundHeaders(std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Out, std::vector<int64_t>* At) const override
         {
             std::vector<IwctxReaders::SoundEntry> Found;
             FindSounds(Found);
-            IwctxReaders::TellSounds(Image(), Found, Out);
+            IwctxReaders::TellSounds(Image(), Found, Out, At);
             return true;
         }
 
         // the zone's sndassets, named; how many another language's name named
-        size_t FindSounds(std::vector<IwctxReaders::SoundEntry>& Found) const
+        // (Only: the sounds a zone read for them alone is asked)
+        size_t FindSounds(std::vector<IwctxReaders::SoundEntry>& Found, const DiskGame::Selection* Only = nullptr) const
         {
             static IwLanguageNames ByLanguage({ std::begin(GameBlackOps6::Languages), std::end(GameBlackOps6::Languages) });
             constexpr int64_t CampaignChannels = 0x3a;
@@ -655,7 +806,7 @@ namespace
                                       At<uint16_t>(Image(), I.Pos + Rate), At<uint32_t>(Image(), I.Pos + GameBlackOps6::SoundFrames), I.Pos,
                                       At<uint8_t>(Image(), I.Pos + (Campaign ? CampaignChannels : IwctxReaders::SoundChannels)) });
                 }
-            return ByLanguage.Rename(Hashes, Found);
+            return ByLanguage.Rename(Hashes, Found, Only);
         }
 
         void ExportImages(const Context& C, Totals& T)
@@ -1327,10 +1478,10 @@ namespace
         const LevelNaming* LevelNames() const override { return IwLevelNames::Presence<>(); }   // PRESENCE/<ZONE>
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return std::make_unique<BlackOps6Zone>(std::string(), Campaign); }
         bool ImagesFromCdn() const override { return true; }
-        // the char_heads setting (its zones' CharacterHeads)
+        // the char_heads and char_pieces settings (its zones' CharacterHeads, WornPieces)
         const std::vector<DiskGame::Setting>& Settings() const override
         {
-            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads };
+            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::CharacterPieces };
             return Own;
         }
 

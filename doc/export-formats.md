@@ -22,6 +22,15 @@ change them. The command line has its own options, named below.
   materials read (**Split maps** below) and the `.cast` names the split files in its slots. With
   the split off, it names only the textures that read right whole, the packed ones as `extra0`,
   `extra1`...
+- **Whole characters** (`_COMPLETE`, `_ASSEMBLED`): beside a model's own file, its folder may hold one file with
+  several models on one skeleton, in the same formats, with its own `_import.py` and a `.parts.json` naming
+  the models in it. Open that one file: nothing is left to place by hand.
+  - `<body>_COMPLETE_LOD0`: a body and the pieces the game itself dresses it with
+    ([Characters in pieces](games.md#notes-kind-by-kind)).
+  - `<body>_ASSEMBLED_LOD0`: models **you** picked together that fit one skeleton (a body, a head, a cannon),
+    placed as the Viewport shows them, even from different zones. 2 to 32 picked models; those that do not
+    fit keep only their own files, and the panel says which. On the command line: `--join-models` with `--assets`.
+    The Library's **Save as one file** writes the same from models already exported, in Cast (without face shapes).
 - **Split maps**: `--split-maps` (GUI **Packed maps**) says when the packed maps are also written as
   one standard file each (`<image>_normal`, `_roughness`, `_metalness`, `_ao`...; PNG, or TGA when
   the images are TGA) beside the stored ones:

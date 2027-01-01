@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "ParallelFor.h"
 
 #include "ModelImages.h"
 
@@ -504,14 +505,7 @@ void LinkForRun(const DiskGame::Context& C, DiskGame::Totals& T)
         for (size_t I; (I = Next++) < List.size() && !C.Cancelled(); Done++) Folder(List[I].first, List[I].second, Link, Listing, Split, SplitExt, Known, N);
     };
     const unsigned Threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
-    std::vector<std::thread> Pool;
-    for (unsigned I = 0; I < Threads; I++) Pool.emplace_back(Work);
-    while (Done < List.size() && !C.Cancelled())
-    {
-        C.Working("linking the models' images", Done, List.size());
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    for (std::thread& Th : Pool) Th.join();
+    RunTold(Threads, Work, [&] { C.Working("linking the models' images", Done, List.size()); });
     C.Working("");
     const auto Add = [&](const char* Name, size_t V) {
         if (V) T.Counters[Name] += V;

@@ -450,6 +450,10 @@ namespace DiskGame
     // head. Not common: a game whose zones give the pairs (ZonekitZone::CharacterHeads) lists it
     // among its Settings().
     extern const Setting CharacterHeads;
+    // char_pieces: a body the game dresses with other models (a boss's armour plates, its cannon) also
+    // whole, as models/<body>/<body>_COMPLETE, one model on one skeleton, the list of what it wears in
+    // <body>_COMPLETE.parts.json. Not common: a game whose zones say (ZonekitZone::WornPieces) lists it
+    extern const Setting CharacterPieces;
     // model_hitboxes: beside each model, its bones' hit boxes (<model>_HITBOX, on the same skeleton).
     // Not common: a game whose live adapter translates them (ICoDGame::TranslateHitboxModel) lists it.
     extern const Setting ModelHitboxes;
@@ -475,6 +479,13 @@ namespace DiskGame
     };
     using MaterialBook = std::map<std::string, BookedMaterial>;
     class IDiskZone;
+
+    // What an open read of a zone's file, kept for the next one of it (IDiskZone::TakeRead)
+    struct FileRead
+    {
+        virtual ~FileRead() = default;
+        virtual uint64_t Footprint() const = 0;
+    };
 
     // What a run writes, the same for every game.
     struct Context
@@ -517,6 +528,9 @@ namespace DiskGame
         // Only these assets when set, whatever NameFilter says: the dependencies a run pulls from
         // the zone that defines them, or the assets a user picked.
         std::shared_ptr<const Selection> Only;
+        // The models of Only are one selection: those that fit one skeleton are also written joined, as the
+        // viewport shows them together (ModelAssembly.h)
+        bool JoinPicked = false;
         // The camo the run's models wear, by its asset's name or its display name: what a camo's preview
         // exports. "" none. Read by the zones that know camos (ZonekitZone::CamoNamed). "list": none, the
         // camos each model can wear written beside it (camos.txt). "none": none, but the pieces of a model only
@@ -529,7 +543,15 @@ namespace DiskGame
             std::string Path;
             std::shared_ptr<const Selection> Only;   // what the zone was read for (null: read whole)
             std::unique_ptr<IDiskZone> Zone;
+            std::string Options;                     // what it was opened with (HeldWith)
+            bool Sounds = false;                     // it has the sounds alone, all of them (HasEverySound)
+            // Set: kept for any asset previewed next, when it weighs no more than this: the zone when it was
+            // read whole, else what it read of its file (Read)
+            uint64_t AtMost = 0;
+            std::unique_ptr<FileRead> Read;
         };
+        // AtMost for previews: 4 GB, and a third of the memory free now
+        static uint64_t HeldForPreviews();
         std::shared_ptr<HeldZone> Held;
         // --limit: at most this many assets of each kind, the first ones Wants accepts in the run
         // (all its zones); 0 for all. Not applied to Only (the dependencies those assets pull).
@@ -646,6 +668,13 @@ namespace DiskGame
         // Black Ops III's compiler limits, a mode turned down for the map's size). Not a failure.
         std::vector<std::string> Warnings;
         std::vector<std::string> Forced;           // ForcedSettings' Report lines ("mod_tools_xmodel_format=xmodel_bin (added)")
+        // models picked together written as one file too (Context::JoinPicked): its name, without _LOD0
+        struct Joined
+        {
+            std::string Name, Folder, Body;
+            std::vector<std::string> Pieces;
+        };
+        std::vector<Joined> Assembled;
         // the run's asset index: one row per file a data kind wrote (bundles, mapinfo, struct dumps,
         // mapents), written once after the run as <out>/asset_index.csv (Export)
         struct IndexRow
@@ -681,6 +710,17 @@ namespace DiskGame
         // walked only the assets asked and what they reach (DiskGame::PartialScope): what it needs
         // may be its own assets, which a later open asking for them gives
         virtual bool OpenedPartially() const { return false; }
+        // why it was read whole although a few assets were asked (PartialScope), empty otherwise
+        virtual std::string ReadWholeWhy() const { return {}; }
+        // of the assets Listed (the install index's), those it would be read whole for: its resume index does not find them
+        virtual std::vector<AssetId> NotAlone(const std::vector<std::pair<AssetId, Weight>>& Listed) const { (void)Listed; return {}; }
+        // read whole for them because that was as quick: no fallback
+        virtual bool ReadWholeAsQuick() const { return false; }
+        // opened partially, yet any sound of the zone may be asked of it: kept between previews for the next sound
+        virtual bool HasEverySound() const { return false; }
+        // Its file as decompressed, and its resume index, given away once the zone is done with (nothing when
+        // it read neither): the next open of it takes them instead of reading them again (PartialScope)
+        virtual std::unique_ptr<FileRead> TakeRead() { return nullptr; }
         // its bytes as decompressed from its file, unchanged by the session (nothing when the reader
         // keeps none, or made them from a resume index): what the install index hands the string
         // cipher's rebuild (CipherHarvest)
@@ -700,8 +740,9 @@ namespace DiskGame
         }
         // Its sounds with their shape as their headers in the zone (or its banks' entry tables) tell it,
         // named as the export writes them, no sound data read and no package opened: what the index keeps
-        // of them for a game whose SoundsBesideIndex is true. False: the reader has none to tell this way
-        virtual bool SoundHeaders(std::vector<std::pair<AssetId, Weight>>& Out) const { (void)Out; return false; }
+        // of them for a game whose SoundsBesideIndex is true. False: the reader has none to tell this way.
+        // At: where each one added to Out is in the zone, for its resume index (left empty: in no asset)
+        virtual bool SoundHeaders(std::vector<std::pair<AssetId, Weight>>& Out, std::vector<int64_t>* At = nullptr) const { (void)Out, (void)At; return false; }
         // The parts it holds that other zones' assets name by hash, (asset type, hash): an
         // xmodelsurfs a model of another zone points at (Black Ops 6). Kept in the install index
         // beside Defines (ZoneIndex::PartIn), for a reader to load the zone holding a part.
@@ -1168,16 +1209,22 @@ namespace DiskGame
     class PartialScope
     {
     public:
-        explicit PartialScope(std::shared_ptr<const Selection> Only);
+        // Read, when given: what an open before this one read of the same zone, taken by this one
+        explicit PartialScope(std::shared_ptr<const Selection> Only, std::unique_ptr<FileRead> Read = nullptr);
         ~PartialScope();
         PartialScope(const PartialScope&) = delete;
         PartialScope& operator=(const PartialScope&) = delete;
         // what the open running on this thread asks for; nullptr: the whole zone
         static const Selection* Wanted();
+        static std::unique_ptr<FileRead> Read();
 
     private:
         std::shared_ptr<const Selection> Previous;
+        std::unique_ptr<FileRead> PreviousRead;
     };
+
+    // ZoneIndex::ReporterScope checked on an index made for nothing under Dir: failures, one per line
+    std::string ReporterSelfTest(const std::string& Dir);
 
     struct SideShelf;   // a file kept beside the install index (DiskGame.Index.cpp)
     class ZoneIndex
@@ -1209,6 +1256,9 @@ namespace DiskGame
         // What a build tells the run it happens in when its caller gave no Step of its own (a
         // reader asking for the index in the middle of a zone's export): said in the run's log,
         // stepped on its progress, stopped by its cancel. Set by Export for its run, one at a time.
+        // Who keeps it past the run calls nothing: the scope's end waits for the calls going on, and
+        // the later ones do nothing (they refer to the run's own objects). Cancel is the run's
+        // caller's, which outlives it.
         struct Reporter
         {
             std::function<void(const std::string&)> Log;
@@ -1223,6 +1273,10 @@ namespace DiskGame
             ~ReporterScope();
             ReporterScope(const ReporterScope&) = delete;
             ReporterScope& operator=(const ReporterScope&) = delete;
+
+        private:
+            struct Gate;
+            std::shared_ptr<Gate> Told;
         };
         const std::vector<std::string>& Zones() const { return Ix.Zones(); }   // as ListZones names them
         uint64_t Footprint(size_t Zone) const { return Ix.Footprint(Zone); }

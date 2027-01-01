@@ -171,6 +171,7 @@ namespace
         const char* Profile() const override { return "t7"; }
         // its readers and Fixups work from the walk's instances: a partial walk serves them
         bool OpensPartially() const override { return true; }
+        std::vector<const char*> SoundTypes() const override { return { "sound" }; }
         const ICoDGame& LiveGame() const override { return LiveGames::Get("T7"); }
         // pixels the BO3 way: inline after the image, or the largest mip from the packages
         VirtualGameSession::Handlers Handlers() override { return { SlotString, GameBlackOps3::LoadXImage }; }
@@ -434,9 +435,10 @@ namespace
             return In(*Languages);
         };
         const size_t Written = Bo3ExportZoneSounds(FastFilePath(), C.KindDir(DiskGame::Kind::Sound), C.NameFilter,
-                                                   AudioFormat, Report, &Files, C.OnSoundHeader, NameOf,
+                                                   AudioFormat, Report, SoundAliasCsv::Wanted(C) ? &Files : nullptr, C.OnSoundHeader, NameOf,
                                                    C.Only ? [&C](const std::string& N) { return C.Wants(DiskGame::Kind::Sound, N); }
-                                                          : std::function<bool(const std::string&)>());
+                                                          : std::function<bool(const std::string&)>(),
+                                                   C.Only.get(), [this] { return !WaitedOnNames; });
         // how the entries were named, as counters (sounds_named_by_bank, ..._aliases, ..._index, sounds_unnamed)
         for (const char* Key : { "named_by_bank", "named_by_aliases", "named_by_index", "unnamed", "name_collisions" })
         {

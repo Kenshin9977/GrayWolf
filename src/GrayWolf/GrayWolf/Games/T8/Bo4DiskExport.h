@@ -108,6 +108,7 @@ namespace Bo4DiskExport
         // Sounds: entries without samples in any bank of their language (a line that language does not
         // record, its key a placeholder), not counted in Images
         size_t Empty = 0;
+        size_t ListBytes = 0;   // the banks' entries and names kept for the next sounds asked (ExportSounds' Only)
         // Images: sized headers with no pixels on disk (FilledAtRuntime), not written
         size_t Runtime = 0;
         // References: name-only headers (no size, no mips) of an image another zone defines
@@ -124,7 +125,8 @@ namespace Bo4DiskExport
     using NameTest = std::function<bool(const std::string&)>;
     using HeaderFn = std::function<void(const DiskGame::SoundHeader&)>;
     ExportStats ExportSounds(CoDPackageCache* Packages, const std::string& Zone, const std::string& OutDir,
-                             const NameTest& Wants, const StepFn& Step = nullptr, const HeaderFn& Headers = nullptr);
+                             const NameTest& Wants, const StepFn& Step = nullptr, const HeaderFn& Headers = nullptr,
+                             const DiskGame::Selection* Only = nullptr);
 
     // Every material's texture slots: (material hash, slot, semantic hash, image hash), the
     // image found through the resolved pointer (inline or back reference); 0 when unresolved.

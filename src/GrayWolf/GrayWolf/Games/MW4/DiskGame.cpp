@@ -164,10 +164,10 @@ namespace
     {
     public:
         explicit ModernWarfare4Game(const BO7Family::Spec& S = ModernWarfare4()) : Game(S) {}
-        // char_heads, and video_hdr (its HDR films)
+        // char_heads, char_pieces, and video_hdr (its HDR films)
         const std::vector<DiskGame::Setting>& Settings() const override
         {
-            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::VideoHdr };
+            static const std::vector<DiskGame::Setting> Own{ DiskGame::CharacterHeads, DiskGame::CharacterPieces, DiskGame::VideoHdr };
             return Own;
         }
         // a zone in sp26 is the campaign's whichever is asked (its tables, its index), one in cod26 not

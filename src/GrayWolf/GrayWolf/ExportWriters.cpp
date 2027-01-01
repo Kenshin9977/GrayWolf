@@ -9,6 +9,7 @@
 #include "ICoDGame.h"
 #include "Image.h"
 #include "SettingsManager.h"
+#include "StageClock.h"
 #include "Strings.h"
 
 #include <DbgHelp.h>
@@ -28,6 +29,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <tuple>
@@ -969,7 +971,8 @@ namespace
         const std::string* Dir;
         const ModelTextures* T;
         size_t* Read;
-        bool Rebind;
+        size_t RebindFrom;
+        const std::vector<std::string>* Tags;
     };
     int CompositeSeh(const CompositeCall* C)
     {
@@ -977,7 +980,7 @@ namespace
         {
             return static_cast<int>(LiveExport::ExportCompositeModel(*C->Name, *C->Parts, *C->Dir, C->T->ImagesDir, C->T->Relative, C->T->Extension,
                                                                      C->T->Take ? &C->T->Take : nullptr, C->Read,
-                                                                     C->T->Fill ? &C->T->Fill : nullptr, C->Rebind, C->T->PerMaterial));
+                                                                     C->T->Fill ? &C->T->Fill : nullptr, C->RebindFrom, C->T->PerMaterial, *C->Tags));
         }
         __except (NoteCrash(GetExceptionInformation())) { return -1; }
     }
@@ -1433,9 +1436,9 @@ std::vector<std::pair<size_t, std::string>> ModelFilesOnPool::Finish()
 }
 
 int ExportComposite(const std::string& Name, const std::vector<CoDModel_t>& Parts, const std::string& Dir, const ModelTextures& Textures,
-                    size_t& PartsRead, std::string& Crash, bool Rebind)
+                    size_t& PartsRead, std::string& Crash, size_t RebindFrom, const std::vector<std::string>& Tags)
 {
-    const CompositeCall Call{ &Name, &Parts, &Dir, &Textures, &PartsRead, Rebind };
+    const CompositeCall Call{ &Name, &Parts, &Dir, &Textures, &PartsRead, RebindFrom, &Tags };
     return Guarded([&]() { return CompositeSeh(&Call); }, Crash);
 }
 
@@ -1513,9 +1516,11 @@ struct SoundSink::State
             PathDone.wait(L, [&]() { return !InFlight.count(Key); });
             InFlight.insert(Key);
         }
-        auto Job = [this, J = std::move(J), Then = std::move(Then), Key = std::move(Key)]() {
+        auto Job = [this, J = std::move(J), Then = std::move(Then), Key = std::move(Key), Clock = StageClock::Current()]() {
             std::string Crash;
+            const auto From = std::chrono::steady_clock::now();
             const int Code = Guarded([&]() { return WriteSoundJobSeh(J.get()); }, Crash);
+            if (Clock) Clock->Beside("the pool's decode and write", std::chrono::duration<double>(std::chrono::steady_clock::now() - From).count());
             if (Code < 0) J->Ok = false;
             // the bytes freed before waiting on a lock
             J->Keep.reset();
@@ -1594,11 +1599,13 @@ void SoundSink::ExportOn(const ICoDGame* Game, const CoDSound_t& Sound, const st
     std::string Full;
     std::string Crash;
     std::unique_ptr<XSound> Read;
+    std::optional<StageClock::Stage> Reading(std::in_place, "read from its file");
     const int ReadCode = Guarded([&]() {
         Full = (std::filesystem::path(Dir) / (Sound.AssetName + Extension)).string();
         if (SkipPrevious && HasFile(Full)) return 1;
         return Game == nullptr ? 0 : ReadSoundSeh(Game, &Sound, &Read);
     }, Crash);
+    Reading.reset();
     if (ReadCode < 0) return Report(-1, Crash);
     if (ReadCode == 1) return Report(static_cast<int>(ExportGameResult::Success), "");
     // nothing read: a failure the run reports (not a sound counted written)
@@ -1626,6 +1633,7 @@ void SoundSink::Locked(const std::function<void()>& F)
 
 void SoundSink::Finish()
 {
+    const StageClock::Stage Timed("decode and write");
     St->Pool.Drain();
 }
 

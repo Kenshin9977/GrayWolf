@@ -59,6 +59,7 @@ namespace Iw64
         const char* Profile() const override { return Game.Profile; }
         // its readers and Fixups work from the walk's instances: a partial walk serves them
         bool OpensPartially() const override { return true; }
+        std::vector<const char*> SoundTypes() const override { return { "sound", "loaded_sound" }; }
         const ICoDGame& LiveGame() const override { return LiveGames::Get(Game.Live); }
         VirtualGameSession::Handlers Handlers() override { return { SlotString, DiskImage }; }
         // an asset pointer's back reference names the slot holding it (resolve_deref, 0xf3f60)

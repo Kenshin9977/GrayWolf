@@ -14,6 +14,7 @@
 #include "MapCollision.h"
 #include "MapScene.h"
 #include "MovieLayout.h"
+#include "ResumeIndex.h"
 #include "ScriptExport.h"
 #include "SoundAliasCsv.h"
 #include "VirtualGameSession.h"
@@ -98,7 +99,12 @@ public:
     // the whole zone, which writes the index for the next time.
     bool Open(std::string& Error);
     bool OpenedPartially() const override { return Partial; }
+    bool HasEverySound() const override { return SoundsWalked; }
+    std::string ReadWholeWhy() const override { return WholeWhy; }
+    bool ReadWholeAsQuick() const override { return WholeIsQuicker; }
+    std::vector<DiskGame::AssetId> NotAlone(const std::vector<std::pair<DiskGame::AssetId, DiskGame::Weight>>& Listed) const override;
     bool OpensBetterAgain() const override { return BetterAgain; }
+    std::unique_ptr<DiskGame::FileRead> TakeRead() override;
     // (the session serves a copy-on-write copy: Bytes stay as LoadBytes decoded them)
     std::span<const uint8_t> Decoded() const override { return Partial ? std::span<const uint8_t>() : std::span<const uint8_t>(Bytes.data(), Bytes.size()); }
 
@@ -111,6 +117,12 @@ public:
         size_t Walks = 4000;
     };
     virtual PartialLimits Partially() const { return {}; }
+    // The asset types a game's sound kind walks, when its sounds are not assets of their own (an alias list naming
+    // files, a bank): a partial open asked for sounds walks every asset of them, so any sound is found as the whole
+    // zone gives it, and the zone is kept for the next (HasEverySound). Empty: the sounds are found by name
+    // (SoundsAt). The resume index finds those assets as the sounds SoundHolderKey(0), (1)...
+    virtual std::vector<const char*> SoundTypes() const { return {}; }
+    static std::string SoundHolderKey(size_t N) { return "?holder" + std::to_string(N); }
 
 private:
     bool OpenPartially(const DiskGame::Selection& Want, const std::string& File, const std::function<void(const char*)>& Lap);
@@ -118,6 +130,16 @@ private:
     // the zone neither read nor walked; false otherwise
     bool OpenFromHeads(const DiskGame::Selection& Want, const std::string& File, const std::function<void(const char*)>& Lap);
     void WriteResume(const std::string& File) const;
+    void ResumeSounds(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const;
+    // what the resume index finds: what the install index lists (DefinesAt, and its sounds: SoundTypes' or
+    // SoundsAt's), so that an asset listed is one a partial open finds
+    void Resumed(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const
+    {
+        DefinesAt(Out);
+        ResumeSounds(Out);
+    }
+    // Want only assets of the kinds BesideZone names: served with an empty zone, its file not read
+    bool OpenUnread(const DiskGame::Selection& Want, std::string& Error, const std::function<void(const char*)>& Lap);
     // the names the resume index keeps the camos' items by (CamoLayout::ItemAt), of the script bundles' type (which
     // lists no other): "camo:<camo>", and "camo:" alone, there in every index written since they are kept
     static std::string CamoItemKey(const std::string& Camo) { return "camo:" + Camo; }
@@ -127,9 +149,9 @@ private:
     std::vector<std::string> ResumeTypes() const;
     // the heads the game keeps (Heads) are beside the resume index File, or it keeps none
     bool HeadsKept(const std::string& ResumeFile) const;
-    // one of Assets is among those the zone defines (DefinesAt)
+    // one of Assets is among those the zone defines (Resumed)
     bool DefinesAny(const std::vector<DiskGame::AssetId>& Assets) const;
-    // every asset asked is among those the zone defines (DefinesAt)
+    // every asset asked is among those the zone defines (Resumed)
     bool DefinesAll(const DiskGame::Selection& Assets) const;
     std::vector<DiskGame::AssetId> Unlisted;   // asked of a partial open, not in its resume index
     bool NoCamoItems = false;                  // a camo asked, its resume index from before the camos' items were kept
@@ -207,6 +229,12 @@ protected:
     // a resume index cannot name): what the install index lists and a resume index finds. The
     // models, animations and materials; a game adds its own kinds
     virtual void DefinesAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const;
+    // the sounds found by name in a resume index, each named as the install index lists it, at its asset: those
+    // SoundHeaders lists (a game whose index hears them from a dry run instead says where they are itself)
+    virtual void SoundsAt(std::vector<std::pair<DiskGame::AssetId, int64_t>>& Out) const;
+    // a kind whose exporter reads files beside the zone (its sound banks) and nothing of the zone: a run
+    // asking for assets of such kinds alone does not read the zone
+    virtual bool BesideZone(DiskGame::Kind) const { return false; }
     // what the game's reader knows of the asset at Pos beyond its bytes in the zone (W.Bytes, set):
     // its data streamed from packages (added), its pixels or samples (DiskGame::Weight)
     virtual void Weigh(DiskGame::Kind K, int64_t Pos, DiskGame::Weight& W) const {}
@@ -296,6 +324,16 @@ protected:
     // xmodel_<hash>), served beside it for ExportWithHeads (its zone loaded beside, found through
     // the install index): its position (address - origin, past the zone) and name, -1 when none
     virtual int64_t ModelBeside(const std::string& Name, std::string& Shown) { return -1; }
+
+    // A model the game attaches to another when it spawns (an armour plate, a helmet), as its data says
+    struct WornPiece
+    {
+        std::string Name;   // as the model kind names it
+        std::string Tag;    // the body's bone it hangs from ("": its own bones say)
+    };
+    // What the model at Pos wears, intact: with the char_pieces setting on, the model kind also writes
+    // each such body whole, as models/<body>/<body>_COMPLETE (ExportComplete). None by default.
+    virtual std::vector<WornPiece> WornPieces(int64_t Pos) { (void)Pos; return {}; }
 
     // For the game's own overrides
     // views kept as members, so a reader may hold their address (a ZoneView)
@@ -865,6 +903,14 @@ private:
     void ExportLocalize(const DiskGame::Context& C, DiskGame::Totals& T);
     // the char_heads setting's models (CharacterHeads): Bodies the model kind exported here, by
     // lower-case name -> position; written with the model kind's textures
+    // (Held: the models this zone holds whole, by lower-case name)
+    using HeldModels = std::unordered_map<std::string, std::pair<int64_t, std::string>>;
+    HeldModels ModelsHeld() const;
+    // a model of Held, or one served beside (ModelBeside), then held; nullptr when neither
+    const std::pair<int64_t, std::string>* Holding(HeldModels& Held, const std::string& Name);
+    // the char_pieces setting's: each of Bodies the game dresses with other models (WornPieces), whole
+    void ExportComplete(const std::unordered_map<std::string, int64_t>& Bodies, const ExportWriters::ModelTextures& Tex,
+                        const DiskGame::Context& C, DiskGame::Totals& T);
     void ExportWithHeads(const std::unordered_map<std::string, int64_t>& Bodies, const ExportWriters::ModelTextures& Tex,
                          const DiskGame::Context& C, DiskGame::Totals& T);
     void ExportGdt(const DiskGame::Context& C, DiskGame::Totals& T);
@@ -889,6 +935,11 @@ private:
     std::optional<CoDAssets::Scoped<ZonekitZone*>> ServingThis;
     std::optional<CoDAssets::Scoped<std::shared_ptr<CoDPackageCache>>> ServedPackages;
     bool Walked = false;
+    bool SoundsWalked = false;        // a partial open's walk took every asset the sounds come from (SoundTypes)
+    bool NoSoundHolders = false;      // its resume index lists none of them (one from before they were): written again
+    std::string WholeWhy;             // why it was read whole for a few assets asked
+    bool WholeIsQuicker = false;      // the assets asked are so much of the zone that it was read whole at once, as quick
+    std::string WhyShort;             // what a partial walk stopped on
     bool Partial = false;             // opened from the resume index, only some assets walked
     std::set<std::string> Listed;     // a partial open's: the types its asset list names
     mutable ByteView ZoneView, ImageView;   // Zone() and Image()
@@ -897,6 +948,11 @@ private:
         std::vector<std::pair<uint64_t, int64_t>> Keys;
         std::map<std::pair<std::string, uint64_t>, int64_t> ByHash;
     } Whole;                          // a partial open's: its resume index's keys and hashes
+    // (TakeRead) what the zone read, and when its files were written; its resume index as read, but for Whole's and WholeRanked's
+    struct Read;
+    std::string SourcesKey;
+    std::string ResumeFile;
+    ZoneResume ResumeRead;
     std::map<std::string, std::vector<int64_t>> WholeRanked;   // a partial open's: Ranked's instances
     const char* MaterialType = nullptr;   // ExportsMaterials' type: Defines lists those materials
     const char* EffectType = nullptr;     // ExportsFx's type: Defines lists those effects

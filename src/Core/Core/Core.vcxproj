@@ -127,6 +127,7 @@
     <ClInclude Include="WraithAsset.h" />
     <ClInclude Include="WraithModel.h" />
     <ClInclude Include="WraithNameIndex.h" />
+    <ClInclude Include="StageClock.h" />
     <ClInclude Include="WraithX.h" />
     <ClInclude Include="XAnimRawExport.h" />
     <ClInclude Include="XMBExport.h" />
@@ -177,6 +178,7 @@
     <ClCompile Include="WraithAsset.cpp" />
     <ClCompile Include="WraithModel.cpp" />
     <ClCompile Include="WraithNameIndex.cpp" />
+    <ClCompile Include="StageClock.cpp" />
     <ClCompile Include="WraithX.cpp" />
     <ClCompile Include="XAnimRawExport.cpp" />
     <ClCompile Include="XMBExport.cpp" />

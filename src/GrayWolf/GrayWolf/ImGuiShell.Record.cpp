@@ -168,7 +168,7 @@ namespace ShellUi
         void Fail(const std::string& Why) { Error += Why + "\n"; Failed = true; }
 
         // The steps up to the next wait, all in this frame. A step's keys, applied in this order: label, type,
-        // filter, view, select (+game), merge, rig, video, camera {yaw pitch zoom image_zoom}, orbit (deg/s), seek, play,
+        // filter, view, select (+game), merge, rig, video, camera {yaw pitch zoom image_zoom}, orbit (deg/s), seek, play, export_shown,
         // focus (a window brought forward: "Load Game"), loadgame (LoadGamePanel::Script), camo, wait (s)
         void RunSteps(ShellState& S)
         {
@@ -209,6 +209,7 @@ namespace ShellUi
                     if (k < 0) Fail("not listed: " + St["rig"].get<std::string>());
                     else { S.Rigs->SetManual(S.Catalog.Models[S.Selected].Path, S.Catalog.Models[k].Path); V.AnimRigPaths.clear(); }
                 }
+                if (St.value("export_shown", false)) S.ExportPreview = true;   // the Viewport's Export, of previews
                 // set once the selection shows (a model coming in resets the camera)
                 if (St.contains("camera")) Camera = St["camera"];
                 if (St.contains("orbit")) OrbitRadPerSec = St["orbit"].get<float>() * 3.14159265f / 180.0f;

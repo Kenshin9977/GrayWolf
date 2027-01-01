@@ -12,6 +12,7 @@
 #include "Encryption.h"
 #include "FileSystems.h"
 #include "KeptFiles.h"
+#include "StageClock.h"
 
 #include "CoDAssets.h"
 #include "ICoDGame.h"
@@ -52,6 +53,7 @@ uint64_t HashSoundStringV17(const std::string& Value)
 
 bool SABSupport::ParseSAB(const std::string& FilePath)
 {
+    const StageClock::Stage Timed("bank tables");
     // TODO: make each SAB version its own class.
 
     auto Reader = BinaryReader();

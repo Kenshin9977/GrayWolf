@@ -37,6 +37,7 @@
 #include "MaterialGdt.h"
 #include "CastMaterials.h"
 #include "ModelImportScript.h"
+#include "ModelAssembly.h"
 #include "ModelImages.h"
 
 #include <filesystem>
@@ -352,6 +353,8 @@ namespace
         return Result;
     }
 
+    std::atomic<ModelAssembly::Kept*> Keeping{ nullptr };   // LiveExport::KeepModels
+
     // Expected: the model's materials sidecar, when described. Its files all there are not enough to
     // skip it: a sidecar that differs (materials read better since) rewrites the model too, whose
     // .cast carries the same material slots.
@@ -359,6 +362,7 @@ namespace
     {
         // written or up to date, its folder is one this run's model_images pass links
         ModelImages::Note(ExportPath);
+        if (const auto* Keep = Keeping.load(); Keep != nullptr && Keep->Wants(std::filesystem::path(ExportPath).filename().string())) return true;
         auto SkipPrevModels = SettingsManager::GetSetting("skipprevmodel") == "true";
 
         if (!SkipPrevModels)
@@ -505,6 +509,7 @@ namespace
     {
         // every file below is named after this base: claimed before any exists (ShouldExportModel)
         ExportWriters::Claim(std::filesystem::path(ExportPath) / Model->AssetName);
+        if (auto* Keep = Keeping.load()) Keep->Add(*Model, ExportPath);
         // a character on Black Ops III's bone axes (DiskGame::Bo3Axes), every format alike
         if (SettingsManager::GetSetting("bo3_skeleton") == "true")
             for (const auto& Turn : Bo3Skeleton::Apply(*Model)) Model->Comments.push_back(Bo3Skeleton::Comment(Turn));
@@ -721,6 +726,8 @@ namespace
         return true;
     }
 }
+
+void LiveExport::KeepModels(ModelAssembly::Kept* Kept) { Keeping = Kept; }
 
 void LiveExport::ForgetWrittenImages()
 {
@@ -1025,7 +1032,8 @@ ExportGameResult LiveExport::ExportModel(const CoDModel_t* Model, const std::str
 ExportGameResult LiveExport::ExportCompositeModel(const std::string& Name, const std::vector<CoDModel_t>& Parts, const std::string& ExportPath,
                                                   const std::string& ImagesPath, const std::string& ImageRelativePath,
                                                   const std::string& ImageExtension, const ImageTaker* TakeImages, size_t* PartsRead,
-                                                  const MaterialFiller* FillMaterials, bool Rebind, bool MaterialFolders)
+                                                  const MaterialFiller* FillMaterials, size_t RebindFrom, bool MaterialFolders,
+                                                  const std::vector<std::string>& Tags)
 {
     // each part's largest LOD, its bones joined by name (a bone of two parts is one bone: the part's
     // own skeleton is the composite's, its rig on the same tags), its materials by name
@@ -1034,10 +1042,10 @@ ExportGameResult LiveExport::ExportCompositeModel(const std::string& Name, const
     Materials::Sidecar Sidecar;
     std::vector<CastMaterialSlots> Slots;
     bool Described = true;
-    size_t Read = 0;
+    size_t Read = 0, Drawn = 0;   // (Drawn: the parts after the first that have a mesh)
     for (const CoDModel_t& Part : Parts)
     {
-        const bool Last = &Part == &Parts.back();
+        const size_t At = (size_t)(&Part - Parts.data());
         std::unique_ptr<XModel_t> Generic = ReadModel(&Part);
         if (Generic == nullptr) continue;
         PrepareTextures(*Generic, ExportPath, ImagesPath, ImageRelativePath, ImageExtension, TakeImages, FillMaterials, MaterialFolders);
@@ -1045,11 +1053,21 @@ ExportGameResult LiveExport::ExportCompositeModel(const std::string& Name, const
         if (Lod < 0) continue;
         const auto Mesh = CoDXModelTranslator::TranslateXModel(Generic, (uint32_t)Lod);
         if (Mesh == nullptr) continue;
+        if (At < Tags.size() && !Tags[At].empty())
+        {
+            const auto Has = [&](const std::string& Name) {
+                return std::any_of(Merged->Bones.begin(), Merged->Bones.end(), [&](const WraithBone& B) { return B.TagName == Name; });
+            };
+            // its root is that bone (Join's Rebind moves it there); a bone known by its hash alone: its root already has that name
+            if (!Mesh->Bones.empty() && Has(Tags[At])) Mesh->Bones.front().TagName = Tags[At];
+            else if (Mesh->Bones.empty() || !Has(Mesh->Bones.front().TagName)) continue;
+        }
         Read++;
+        if (At > 0 && std::any_of(Mesh->Submeshes.begin(), Mesh->Submeshes.end(), [](const WraithSubmesh& M) { return !M.Faces.empty(); })) Drawn++;
         const DescribedLod D = DescribeLod(Generic->ModelLods[(size_t)Lod]);
         Described = Described && D.Ok && D.Slots.size() == Mesh->Materials.size() && D.Sidecar.Materials.size() == Mesh->Materials.size();
         std::vector<bool> New;
-        Merged->Join(*Mesh, nullptr, &New, Rebind && Last);
+        Merged->Join(*Mesh, nullptr, &New, At >= RebindFrom);
         for (size_t M = 0; M < New.size(); M++)
         {
             if (!New[M]) continue;
@@ -1064,6 +1082,7 @@ ExportGameResult LiveExport::ExportCompositeModel(const std::string& Name, const
     }
     if (PartsRead != nullptr) *PartsRead = Read;
     if (Read == 0) return ExportGameResult::UnknownError;
+    if (Drawn == 0 && RebindFrom == 1) return ExportGameResult::Placeholder;   // its pieces draw nothing (hit volumes): the body is whole
     if (!ShouldExportModel((std::filesystem::path(ExportPath) / Merged->AssetName).string(), Described ? &Sidecar : nullptr))
         return ExportGameResult::Success;
     WriteModelFiles(Merged, ExportPath, Described ? &Slots : nullptr);

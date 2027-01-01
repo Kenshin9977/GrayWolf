@@ -14,6 +14,7 @@
 
 class WraithAnim;
 class WraithModel;
+namespace ModelAssembly { struct Kept; }
 namespace Materials { struct Sidecar; struct Source; class ICamo; }   // MaterialDescription.h, CamoDescription.h
 
 enum class ExportGameResult
@@ -46,12 +47,16 @@ namespace LiveExport
     Materials::Source SourceOf(const XMaterial_t& Material);
     // A composite model (WWII's: a list of part models; a character's body and head) as one model,
     // <Name>_LOD0: each part's largest LOD in place, the bones of the same name joined (WraithModel::Join);
-    // Rebind: the last part (a head) is bound in its own space, moved onto the joined bind pose;
-    // PartsRead: how many parts were read
+    // RebindFrom: the parts from this index on (a head, a boss's armour plates) are bound in their own
+    // space, each moved onto the joined bind pose; Tags: by part, the bone it hangs from by its root
+    // ("": its own bones' names say), a part whose bone is not there left out;
+    // PartsRead: how many parts were read and placed. Placeholder when the pieces of a body (RebindFrom 1)
+    // hold no mesh: nothing written
     ExportGameResult ExportCompositeModel(const std::string& Name, const std::vector<CoDModel_t>& Parts, const std::string& ExportPath,
                                           const std::string& ImagesPath, const std::string& ImageRelativePath,
                                           const std::string& ImageExtension, const ImageTaker* TakeImages, size_t* PartsRead,
-                                          const MaterialFiller* FillMaterials = nullptr, bool Rebind = false, bool MaterialFolders = false);
+                                          const MaterialFiller* FillMaterials = nullptr, size_t RebindFrom = SIZE_MAX, bool MaterialFolders = false,
+                                          const std::vector<std::string>& Tags = {});
     // The name of a material image's semantic hash (Greyhound's table), nullptr when unknown
     const char* SemanticName(uint32_t Semantic);
     ExportGameResult ExportAnim(const CoDAnim_t* Anim, const std::string& ExportPath);
@@ -64,6 +69,10 @@ namespace LiveExport
     ExportGameResult ExportWraithAnim(WraithAnim& Anim, const std::string& ExportPath);
     ExportGameResult ExportWraithModel(std::unique_ptr<WraithModel>& Model, const std::string& ExportPath,
                                        const Materials::Sidecar* Sidecar);
+
+    // While set, each model it Wants is given to it as it is written, and written even where its files are there
+    // (ModelAssembly.h). The process's, not the thread's: the files are written on a pool
+    void KeepModels(ModelAssembly::Kept* Kept);
 
     // Forgets the textures written so far, so the next one is written again (a new export run)
     void ForgetWrittenImages();
