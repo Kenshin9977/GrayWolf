@@ -9,6 +9,8 @@
 #include "ImGuiBlender.h"      // Settings > Blender
 #include "CdnObjects.h"         // the full-size images' question
 #include "ImGuiDialogs.h"      // the downloads folder
+#include "PreviewCache.h"      // Settings > Previews
+#include "SettingsManager.h"   // its sizes
 #include "TempFolder.h"
 #include "ImGuiFolders.h"      // Settings > Folders
 #include "ImGuiLoadGamePanel.h"   // Settings > Export formats
@@ -34,6 +36,28 @@ namespace ShellUi
         ImGui::EndMenu();
     }
 
+    // Settings > Previews: how much Load Game keeps for the next preview (PreviewCache)
+    static void DrawPreviewSettingsMenu()
+    {
+        if (!ImGui::BeginMenu("Settings")) return;
+        if (ImGui::BeginMenu("Previews"))
+        {
+            const auto Size = [](const char* Label, const char* Key, int Now, int Lo, int Hi, const char* Tip) {
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7);
+                int V = Now;
+                if (ImGui::InputInt(Label, &V, 1, 4) && std::clamp(V, Lo, Hi) != Now)
+                    SettingsManager::SetSetting(Key, std::to_string(std::clamp(V, Lo, Hi)));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Tip);
+            };
+            Size("GB of memory for recent zones", PreviewCache::MemorySetting, PreviewCache::MemoryGb(), 0, PreviewCache::MemoryMost,
+                 "Zones already read stay loaded, so the next preview from one is quicker. 0 keeps none.");
+            Size("GB of disk for preview files", PreviewCache::DiskSetting, PreviewCache::DiskGb(), PreviewCache::DiskLeast, PreviewCache::DiskMost,
+                 "Kept in your temp folder, so a preview seen before opens at once. The oldest are deleted past this.");
+            ImGui::EndMenu();
+        }
+        ImGui::EndMenu();
+    }
+
     void DrawMainMenuBar(ID3D11Device* Dev, LoadGamePanel& Panel, bool& OpenHelp, bool& Close, bool& Update)
     {
         if (ImGui::BeginMainMenuBar())
@@ -42,6 +66,7 @@ namespace ShellUi
             DrawUpdatesMenu();
             DrawBlenderSettingsMenu();
             DrawFormatAndFolderSettingsMenu();
+            DrawPreviewSettingsMenu();
             if (ImGui::BeginMenu("Help"))
             {
                 if (ImGui::MenuItem("Search syntax")) OpenHelp = true;
@@ -76,7 +101,7 @@ namespace ShellUi
         {
             if (ImGui::BeginMenuBar())
             {
-                ImGui::Text("%d assets", (int)Models.size());
+                ImGui::Text("%d assets", (int)Models.size() - S.Assets.Hidden);
                 ImGui::TextDisabled("|");
                 if (S.Selected >= 0 && S.Selected < (int)Models.size()) ImGui::Text("Selected: %s", Models[S.Selected].Name.c_str());
                 else ImGui::TextDisabled("No selection");

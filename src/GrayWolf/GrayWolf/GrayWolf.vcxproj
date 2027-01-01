@@ -225,6 +225,8 @@
     <ClCompile Include="DiskGame.Materials.cpp" />
     <ClCompile Include="DiskGame.LevelNames.cpp" />
     <ClCompile Include="DiskGame.Monitor.cpp" />
+    <ClCompile Include="PreviewCache.cpp" />
+    <ClCompile Include="SessionStore.cpp" />
     <ClCompile Include="DiskGame.Sizes.cpp" />
     <ClCompile Include="ZonekitZone.cpp" />
     <ClCompile Include="ZonekitZone.Data.cpp" />
@@ -379,6 +381,8 @@
     <ClInclude Include="CliCommands.h" />
     <ClInclude Include="McpServer.h" />
     <ClInclude Include="MemoryBudget.h" />
+    <ClInclude Include="PreviewCache.h" />
+    <ClInclude Include="SessionStore.h" />
     <ClInclude Include="ZoneTableWalker.h" />
     <ClInclude Include="AppLog.h" />
     <ClInclude Include="CascFileSystem.h" />
@@ -474,6 +478,7 @@
     <ClInclude Include="ModelViewport.h" />
     <ClInclude Include="ImGuiShell.h" />
     <ClInclude Include="ImGuiShell.Internal.h" />
+    <ClInclude Include="Notes.h" />
     <ClInclude Include="AudioPlayer.h" />
     <ClInclude Include="VideoHdr.h" />
     <ClInclude Include="VideoMedia.h" />

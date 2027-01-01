@@ -185,6 +185,7 @@ namespace ShellUi
                 if (St.contains("type")) S.Assets.TypeFilter = TypeIndex(St["type"].get<std::string>());
                 if (St.contains("filter")) std::snprintf(S.Assets.Filter, sizeof(S.Assets.Filter), "%s", St["filter"].get<std::string>().c_str());
                 if (St.contains("view")) S.Assets.GridView = St["view"].get<std::string>() == "grid";
+                if (St.contains("noted")) S.Assets.NotedOnly = St["noted"].get<bool>();
                 if (St.contains("select"))
                 {
                     const std::string Name = St["select"].get<std::string>();

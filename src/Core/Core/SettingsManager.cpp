@@ -186,6 +186,14 @@ std::string SettingsManager::GetSetting(const std::string& Key, const std::strin
     return Default;
 }
 
+std::map<std::string, std::string> SettingsManager::Snapshot()
+{
+    std::lock_guard<std::recursive_mutex> G(SettingsLock);
+    std::map<std::string, std::string> Out(SettingsCache.begin(), SettingsCache.end());
+    for (const auto& [Key, Value] : RunOverrides) Out[Key] = Value;
+    return Out;
+}
+
 float SettingsManager::GetSettingFloat(const std::string& Key, float Default, float Lo, float Hi)
 {
     const std::string V = GetSetting(Key, "");

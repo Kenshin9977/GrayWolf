@@ -65,6 +65,7 @@ namespace Theme
         inline constexpr const char* ChevronDown  = "\xEE\x9C\x8D";   // U+E70D
         inline constexpr const char* ChevronRight = "\xEE\x9D\xAC";   // U+E76C
         inline constexpr const char* Settings     = "\xEE\x9C\x93";   // U+E713
+        inline constexpr const char* Note         = "\xEE\x9C\x8F";   // U+E70F
         inline constexpr const char* External     = "\xEE\xA2\xA7";   // U+E8A7
     }
 

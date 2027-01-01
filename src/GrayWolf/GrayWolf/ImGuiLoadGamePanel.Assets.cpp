@@ -10,6 +10,7 @@
 #include "CdnObjects.h"
 #include "ImGuiDialogs.h"
 #include "PickList.h"
+#include "Notes.h"
 #include "AppLog.h"
 #include "DiskGame.h"
 #include "ExportFormats.h"
@@ -189,16 +190,20 @@ void LoadGamePanel::RowPicks::Clear()
     Version++;
 }
 
-void LoadGamePanel::RowPicks::Rebind(std::shared_ptr<const AssetRows> NewRows, std::shared_ptr<const DiskGame::ZoneIndex> NewIx)
+DiskGame::Selection LoadGamePanel::RowPicks::Rebind(std::shared_ptr<const AssetRows> NewRows, std::shared_ptr<const DiskGame::ZoneIndex> NewIx,
+                                                    const DiskGame::Selection& Wanted)
 {
-    const DiskGame::Selection Kept = Assets();
     Rows = std::move(NewRows);
     Ix = std::move(NewIx);
     On.clear();
     Count = 0;
     Kinds.clear();
     Version++;
-    Add(Kept);
+    DiskGame::Selection Unlisted = Wanted;
+    if (Wanted.empty() || !Rows) return Unlisted;
+    for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size(); R++)
+        if (Wanted.count(Asset(R))) Set(R, true), Unlisted.erase(Asset(R));
+    return Unlisted;
 }
 
 void LoadGamePanel::RowPicks::Add(const DiskGame::Selection& Assets)
@@ -206,6 +211,30 @@ void LoadGamePanel::RowPicks::Add(const DiskGame::Selection& Assets)
     if (Assets.empty() || !Rows) return;
     for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size(); R++)
         if (Assets.count(Asset(R))) Set(R, true);
+}
+
+void LoadGamePanel::ShowPicks(const std::shared_ptr<const AssetRows>& Rows, const std::shared_ptr<const DiskGame::ZoneIndex>& Ix)
+{
+    SaveSession();   // the picks on screen put by under their game first
+    PicksGame = Disk->Id();
+    const auto [It, New] = PicksKept.try_emplace(PicksGame);
+    if (New && KeepSession) Session::LoadPicks(PicksGame, It->second);
+    const Session::Picks& Kept = It->second;
+    PicksUnlisted = AssetPicks.Rebind(Rows, Ix, Kept.Assets);
+    PicksKeptAt = AssetPicks.Version;   // nothing changed: the same picks
+    AssetFocus = -1;
+    FocusRestored = -1;
+    PreviewQueued = -1;                 // a row number of the old list
+    ScrollToFocus = false;
+    if (Kept.Focus.Name.empty() || !Rows) return;
+    for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size(); R++)
+    {
+        const DiskGame::AssetId& A = AssetPicks.Asset(R);
+        if (A.K != Kept.Focus.K || A.Name != Kept.Focus.Name) continue;
+        AssetFocus = FocusRestored = (int)R;
+        ScrollToFocus = true;
+        break;
+    }
 }
 
 DiskGame::Selection LoadGamePanel::RowPicks::Assets() const
@@ -216,11 +245,31 @@ DiskGame::Selection LoadGamePanel::RowPicks::Assets() const
     return S;
 }
 
+void LoadGamePanel::KeepForUndo()
+{
+    DiskGame::Selection Now = AssetPicks.Assets();
+    Now.insert(PicksUnlisted.begin(), PicksUnlisted.end());
+    if (!Now.empty()) PicksKept[PicksGame].Cleared = std::move(Now);
+}
+
+// the picks cleared, back beside any made since
+void LoadGamePanel::UndoClear()
+{
+    Session::Picks& Kept = PicksKept[PicksGame];
+    DiskGame::Selection Wanted = std::move(Kept.Cleared);
+    Kept.Cleared.clear();
+    const DiskGame::Selection Now = AssetPicks.Assets();
+    Wanted.insert(Now.begin(), Now.end());
+    Wanted.insert(PicksUnlisted.begin(), PicksUnlisted.end());
+    PicksUnlisted = AssetPicks.Rebind(AssetPicks.Rows, AssetPicks.Ix, Wanted);
+}
+
 // The rows matching the query, the kinds on and "picked only"; the counts per kind before the
 // kinds are applied (the chips show them). Nothing is done while none of these changed.
 void LoadGamePanel::Search(const std::shared_ptr<const AssetRows>& Rows, const DiskGame::ZoneIndex* Ix)
 {
-    std::string Key = std::string(AssetQueryBuf) + "|" + (AssetPickedOnly ? "picked " + std::to_string(AssetPicks.size()) : std::string()) + "|";
+    std::string Key = std::string(AssetQueryBuf) + "|" + (AssetPickedOnly ? "picked " + std::to_string(AssetPicks.size()) : std::string()) + "|" +
+                      (AssetNotedOnly ? "noted " + std::to_string(Notes::Version()) : std::string()) + "|";
     for (const DiskGame::Kind K : AssetKindsOff) Key += std::to_string((int)K) + ",";
     if (Rows == AssetSearchedIn && Key == AssetSearchedFor) return;
     AssetSearchedIn = Rows;
@@ -242,6 +291,7 @@ void LoadGamePanel::Search(const std::shared_ptr<const AssetRows>& Rows, const D
         const uint32_t Z = Rows->Rows[R].first;
         const DiskGame::AssetId& A = Rows->Id(Ix, R);
         if (AssetPickedOnly && !AssetPicks.Has(R)) continue;
+        if (AssetNotedOnly && !Notes::Find({ Disk->Id(), A.K, A.Name })) continue;
         AssetHitKinds[A.K]++;
         if (AssetKindsOff.count(A.K)) continue;
         AssetHitsTotal++;
@@ -308,43 +358,36 @@ void LoadGamePanel::DrawAssetTab()
     std::shared_ptr<const AssetRows> Rows;
     std::shared_ptr<const DiskGame::ZoneIndex> Ix;
     size_t ZoneCount = 0;
-    DiskGame::Selection Back;
     {
         std::lock_guard<std::mutex> Lock(Mutex);
         Rows = DiskAssets;
         Ix = DiskIndex;
         ZoneCount = DiskZoneNames.size();
-        // the picks belong to the game they were made in: kept while another one is looked at
+        // the row clicked belongs to the zone list it was clicked in (the picks come along: ShowPicks)
         if (AssetPicksFor != DiskZonesFor)
         {
-            const auto GameOf = [](const std::string& For) { return For.substr(0, For.find('|', For.find('|') + 1)); };
-            PicksOf[GameOf(AssetPicksFor)] = AssetPicks.Assets();
-            Back = std::move(PicksOf[GameOf(DiskZonesFor)]);
-            AssetPicks.Clear();
             AssetFocus = -1;
             TopRow = -1;
+            PreviewQueued = -1;
             AssetPicksFor = DiskZonesFor;
             AssetSearchedFor.clear();
         }
     }
+    const bool SameGame = PicksGame == Disk->Id();
     // the rows read again behind: not while a click is under way, which goes to the row it began on
-    if (AssetPicks.Rows && Rows && AssetPicks.Rows != Rows && Back.empty() && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+    if (SameGame && AssetPicks.Rows && Rows && AssetPicks.Rows != Rows && ImGui::IsMouseDown(ImGuiMouseButton_Left))
     {
         Rows = AssetPicks.Rows;
         Ix = AssetPicks.Ix;
     }
-    if (AssetPicks.Rows != Rows)   // an index rebuilt: the same assets picked in it, the same one highlighted
+    // other rows (the start, an index rebuilt, another game): the same assets picked in them
+    if (AssetPicks.Rows != Rows || !SameGame)
     {
-        if (AssetFocus >= 0 && AssetPicks.Rows && Rows && AssetFocus < (int)AssetPicks.Rows->Rows.size())
-        {
-            const DiskGame::AssetId Focused = AssetPicks.Asset((uint32_t)AssetFocus);
-            AssetFocus = -1;
-            for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size() && AssetFocus < 0; R++)
-                if (Same(Rows->Id(Ix.get(), R), Focused)) AssetFocus = (int)R;
-        }
-        AssetPicks.Rebind(Rows, Ix);
+        const bool Rebuilt = SameGame && AssetPicks.Rows != nullptr;
+        ShowPicks(Rows, Ix);
+        // (rows read again behind: the list stays where it is, the row highlighted again without scrolling to it)
+        if (Rebuilt) FocusRestored = -1, ScrollToFocus = false;
     }
-    AssetPicks.Add(Back);
     if (!FilmWanted.empty()) OpenWantedFilm(Rows.get(), Ix.get());
     // the film files of the game's folder are listed without an index
     const bool Listed = Rows && !Rows->Rows.empty();
@@ -426,19 +469,24 @@ void LoadGamePanel::DrawAssetTab()
     const bool Wide = Room.x > ImGui::GetFontSize() * 50.0f;
     const float Pane = std::min(ImGui::GetFontSize() * 22.0f, Room.x * 0.38f);
     // nothing clicked or picked yet: the list takes the room, a line under it says what to do
-    static const char* const Hint = "Tick to pick for export (Shift+click: every row between), click a name to see where it is, double-click to preview.";
+    static const char* const Hint = "Tick to pick for export (Shift+click: every row between), click a name to preview it.";
     const float HintRoom = ImGui::CalcTextSize(Hint, nullptr, false, Room.x).y + ImGui::GetStyle().ItemSpacing.y;
-    const bool ShowPane = (AssetFocus >= 0 && AssetFocus < (int)Rows->Rows.size()) || !AssetPicks.empty();
+    const size_t Undoable = PicksKept[PicksGame].Cleared.size();
+    const bool ShowPane = (AssetFocus >= 0 && AssetFocus < (int)Rows->Rows.size()) || !AssetPicks.empty() || Undoable;
     ImGui::BeginChild("##assetlist", !ShowPane ? ImVec2(0, -HintRoom)
                                      : Wide    ? ImVec2(-Pane - ImGui::GetStyle().ItemSpacing.x, 0)
                                                : ImVec2(0, Room.y * 0.62f));
     {
         // the search, "picked only", the kinds as chips with their counts
         const std::string PickedLabel = "Picked only (" + Thousands(AssetPicks.size()) + ")";
-        ImGui::SetNextItemWidth(-(ImGui::CalcTextSize(PickedLabel.c_str()).x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::GetStyle().ItemSpacing.x));
+        ImGui::SetNextItemWidth(-(ImGui::CalcTextSize(PickedLabel.c_str()).x + ImGui::CalcTextSize("With notes").x +
+                                  (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::GetStyle().ItemSpacing.x) * 2));
         ImGui::InputTextWithHint("##assetquery", "Search by name, weapon, operator, map or camo: AK-47, zombie, nuketown\xE2\x80\xA6", AssetQueryBuf, sizeof(AssetQueryBuf));
         ImGui::SameLine();
         ImGui::Checkbox(PickedLabel.c_str(), &AssetPickedOnly);
+        ImGui::SameLine();
+        ImGui::Checkbox("With notes", &AssetNotedOnly);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only the assets you have written a note on");
         bool First = true;
         for (const auto& [K, N] : AssetHitKinds)
         {
@@ -461,6 +509,8 @@ void LoadGamePanel::DrawAssetTab()
         }
         DrawResultsLine(Ix.get());
         // how many results are picked, the ones past the list's cap too (the header's box)
+        if (!PicksUnlisted.empty())
+            ImGui::TextDisabled("%s of your picks are not in this list (kept for when they are)", Thousands(PicksUnlisted.size()).c_str());
         if (AssetMatchesPickedAt != AssetPicks.Version)
         {
             AssetMatchesPicked = (size_t)std::count_if(AssetMatches.begin(), AssetMatches.end(), [&](uint32_t R) { return AssetPicks.Has(R); });
@@ -469,6 +519,7 @@ void LoadGamePanel::DrawAssetTab()
 
         std::string Filters = AssetQueryBuf[0] ? std::string("name containing \"") + AssetQueryBuf + "\"" : std::string();
         if (AssetPickedOnly) Filters += (Filters.empty() ? "" : ", ") + std::string("picked only");
+        if (AssetNotedOnly) Filters += (Filters.empty() ? "" : ", ") + std::string("with notes only");
         if (!AssetKindsOff.empty()) Filters += (Filters.empty() ? "" : ", ") + Thousands(AssetKindsOff.size()) + " kinds hidden";
         const ImGuiTableFlags Flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter |
                                       ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable;
@@ -478,6 +529,7 @@ void LoadGamePanel::DrawAssetTab()
             {
                 AssetQueryBuf[0] = 0;
                 AssetPickedOnly = false;
+                AssetNotedOnly = false;
                 AssetKindsOff.clear();
             }
         }
@@ -490,6 +542,7 @@ void LoadGamePanel::DrawAssetTab()
             ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("material").x + ImGui::GetFontSize());
             ImGui::TableSetupColumn("Zone", ImGuiTableColumnFlags_WidthStretch, 1.2f);
             PickList::HeadersRow(AssetMatchesPicked, AssetMatches.size(), [&](bool On) {
+                if (!On && AssetMatchesPicked > 1) KeepForUndo();
                 for (const uint32_t R : AssetMatches) AssetPicks.Set(R, On);
             }, "Every result of this search and these kinds");
             const PickList::List Picks{ PickList::Checks, (int)AssetHits.size(), [&](int Row, bool On) { AssetPicks.Set(AssetHits[Row], On); } };
@@ -502,6 +555,14 @@ void LoadGamePanel::DrawAssetTab()
                         break;
                     }
             PickList::Rows(Picks, [&](ImGuiListClipper& Clipper) {
+                // the asset clicked last run, scrolled to once
+                int ScrollRow = -1;
+                if (ScrollToFocus)
+                {
+                    const auto At = std::find(AssetHits.begin(), AssetHits.end(), (uint32_t)AssetFocus);
+                    if (At != AssetHits.end()) Clipper.IncludeItemByIndex(ScrollRow = (int)(At - AssetHits.begin()));
+                    ScrollToFocus = false;
+                }
                 while (Clipper.Step())
                     for (int Row = Clipper.DisplayStart; Row < Clipper.DisplayEnd; Row++)
                     {
@@ -516,17 +577,22 @@ void LoadGamePanel::DrawAssetTab()
                         PickList::Item(Row);
                         ImGui::Checkbox("##pick", &Picked);   // the scope applies it
                         ImGui::TableSetColumnIndex(1);
-                        if (ImGui::Selectable(Rows->Shown(Ix.get(), R).c_str(), AssetFocus == (int)R,
+                        const std::string* Note = Notes::Find({ Disk->Id(), A.K, A.Name });
+                        const std::string Label = (Note ? std::string(Theme::Icon::Note) + "  " : std::string()) + Rows->Shown(Ix.get(), R) + "###name";
+                        if (ImGui::Selectable(Label.c_str(), AssetFocus == (int)R,
                                               ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick))
                         {
+                            // a click previews it; one only on the game's server (a download) takes a double click,
+                            // which also previews the focused row again
+                            const bool Double = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                            const bool Wanted = Double ? !Busy.load() : (AssetFocus != (int)R || FocusRestored == (int)R) && !Cdn;
+                            FocusRestored = -1;
+                            if (AssetFocus != (int)R) PreviewQueued = -1;
+                            if (Wanted && A.K != DiskGame::Kind::Anim) PreviewQueued = (int)R;
                             AssetFocus = (int)R;
-                            // a double click previews it (a film file: played from where it is stored)
-                            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && A.K != DiskGame::Kind::Anim)
-                            {
-                                if (File) ShowFilm(*Rows, R);
-                                else StartPreview(A, Cdn ? Cdn->Zone : std::string());
-                            }
                         }
+                        if (Row == ScrollRow) ImGui::SetScrollHereY(0.5f);
+                        if (Note && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", Note->c_str());
                         ImGui::TableSetColumnIndex(2);
                         ImGui::TextDisabled("%s", DiskGame::KindName(A.K));
                         ImGui::TableSetColumnIndex(3);
@@ -554,6 +620,15 @@ void LoadGamePanel::DrawAssetTab()
         }
     }
     ImGui::EndChild();
+    // the last row clicked, once what runs has ended (a preview cancelled drops it)
+    if (Busy.load() && DiskCancel.load()) PreviewQueued = -1;
+    if (PreviewQueued >= 0 && PreviewQueued < (int)Rows->Rows.size() && !Busy.load())
+    {
+        const uint32_t R = (uint32_t)std::exchange(PreviewQueued, -1);
+        const DiskGame::CdnAsset* Cdn = Rows->CdnOf(R);
+        if (Rows->FilmOf(R)) ShowFilm(*Rows, R);
+        else StartPreview(Rows->Id(Ix.get(), R), Cdn ? Cdn->Zone : std::string());
+    }
     if (!ShowPane)
     {
         ImGui::PushTextWrapPos(0.0f);
@@ -576,6 +651,7 @@ void LoadGamePanel::DrawAssetTab()
         ImGui::TextUnformatted(Rows->Shown(Ix.get(), (uint32_t)AssetFocus).c_str());
         ImGui::PopTextWrapPos();
         ImGui::TextDisabled("%s", DiskGame::KindName(A.K));
+        Notes::Box({ Disk->Id(), A.K, A.Name }, ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 2.0f + ImGui::GetStyle().FramePadding.y * 2.0f));
         ImGui::Spacing();
         const auto In = Cdn || File ? std::vector<size_t>() : Ix->HeldIn(A);
         if (File)
@@ -641,14 +717,15 @@ void LoadGamePanel::DrawAssetTab()
         if (A.K == DiskGame::Kind::Anim && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("An animation is not previewed: exported alone, it has no model to play on");
         ImGui::PushTextWrapPos(0.0f);
-        if (File) ImGui::TextDisabled("Preview lists it in the Library and plays it in the Viewport (or double-click its row).");
+        if (File) ImGui::TextDisabled("Preview lists it in the Library and plays it in the Viewport (or click its row).");
         else if (A.K == DiskGame::Kind::Camo)
             ImGui::TextDisabled("Preview exports it alone to a temporary folder and shows its main image in the Viewport, the others in the "
-                                "Library (or double-click its row). To see it worn, preview a weapon and choose it with the Camo button.");
+                                "Library (or click its row). To see it worn, preview a weapon and choose it with the Camo button.");
         else
-            ImGui::TextDisabled("Preview exports it alone to a temporary folder and shows it in the Viewport (or double-click its row). "
+            ImGui::TextDisabled("Preview exports it alone to a temporary folder and shows it in the Viewport (or %s its row). "
                                 "%s come along, from whichever zone holds them.",
-                                A.K == DiskGame::Kind::Fx ? "Its materials, images and models, and the effects it starts," : "Its images and materials");
+                                Cdn ? "double-click" : "click",
+                                A.K == DiskGame::Kind::Fx? "Its materials, images and models, and the effects it starts," : "Its images and materials");
         ImGui::PopTextWrapPos();
     }
     if (!AssetPicks.empty())
@@ -657,7 +734,7 @@ void LoadGamePanel::DrawAssetTab()
         ImGui::Separator();
         ImGui::Text("Picked (%s)", Thousands(AssetPicks.size()).c_str());
         ImGui::SameLine();
-        if (ImGui::SmallButton("Clear##picks")) AssetPicks.Clear();
+        if (ImGui::SmallButton("Clear##picks")) KeepForUndo(), AssetPicks.Clear(), PicksUnlisted.clear();
         size_t Shown = 0;
         for (uint32_t R = 0; R < (uint32_t)AssetPicks.On.size() && Shown < 12; R++)
         {
@@ -674,6 +751,12 @@ void LoadGamePanel::DrawAssetTab()
             Shown++;
         }
         if (AssetPicks.size() > 12) ImGui::TextDisabled("and %s more (\"Picked only\" lists them)", Thousands(AssetPicks.size() - 12).c_str());
+    }
+    if (const size_t Cleared = PicksKept[PicksGame].Cleared.size())
+    {
+        ImGui::Spacing();
+        if (ImGui::SmallButton(("Undo clear (" + Thousands(Cleared) + ")##picks").c_str())) UndoClear();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Picks the assets cleared last again, beside what is picked now");
     }
     ImGui::EndChild();
 }
@@ -777,18 +860,22 @@ void LoadGamePanel::SyncCamos(PreviewCamos& C)
 }
 
 // Worker: the previewed model's zone read for it (its preview written again, unchanged, when the zone is
-// not kept yet), asked for the camos the model can wear, and kept
+// not kept), asked for the camos the model can wear, and kept
 void LoadGamePanel::DoListCamos()
 {
-    if (!CamoZone) CamoZone = std::make_shared<DiskGame::Context::HeldZone>();
-    if (!CamoZone->Zone)
+    // (a zone walked for another asset does not know this model's)
+    const auto Reads = [&](const auto& Held) { return Held->Zone && (!Held->Only || Held->Only->count(PreviewWanted) != 0); };
+    auto Held = PreviewZones.Take(PreviewPrint, PreviewZonePath);
+    if (!Reads(Held))
     {
         CamoListing = true;
         DoPreview();
         CamoListing = false;
+        Held = PreviewZones.Take(PreviewPrint, PreviewZonePath);
     }
-    ListCamos(CamoZone->Zone.get());
-    if (CamoZone->Zone && !CamoZone->Zone->Park()) CamoZone->Zone.reset();
+    ListCamos(Reads(Held) ? Held->Zone.get() : nullptr);
+    if (Held->Zone && !Held->Zone->Park()) Held->Zone.reset();
+    PreviewZones.Put(std::move(Held), true);
 }
 
 // Worker: the camos the previewed model can wear, by the zone read for it; none without one
@@ -841,14 +928,17 @@ void LoadGamePanel::Script(const std::string& StepJson)
     };
     const auto Asset = [&](int R) { return Rows->Id(Ix.get(), (uint32_t)R); };
     const auto ZoneOf = [&](int R) { const DiskGame::CdnAsset* C = Rows->CdnOf((uint32_t)R); return C ? C->Zone : std::string(); };
+    if (St.contains("noted")) AssetNotedOnly = St["noted"].get<bool>();
     if (St.contains("focus")) AssetFocus = Row(St["focus"].get<std::string>());
     if (St.contains("pick"))
         for (const auto& N : St["pick"])
             if (const int R = Row(N.get<std::string>()); R >= 0)
             {
-                if (AssetPicks.Rows != Rows) AssetPicks.Rebind(Rows, Ix);
+                if (Disk != nullptr && (AssetPicks.Rows != Rows || PicksGame != Disk->Id())) ShowPicks(Rows, Ix);
                 AssetPicks.Set((uint32_t)R, true);
             }
+    if (St.contains("clear") && St["clear"].get<bool>()) KeepForUndo(), AssetPicks.Clear(), PicksUnlisted.clear();
+    if (St.contains("undo") && St["undo"].get<bool>()) UndoClear();
     if (St.contains("preview"))
         if (const int R = Row(St["preview"].get<std::string>()); R >= 0)
         {
@@ -938,8 +1028,7 @@ void LoadGamePanel::DoPreview()
     if (!Game.ResolveZones(Install, { Named.empty() ? Ix->Zones()[In.front()] : Named }, Options, Zones, Error)) return Failed(Error);
 
     DiskGame::Context C;
-    std::error_code Ec;
-    C.OutRoot = (fs::temp_directory_path(Ec) / "graywolf_preview" / Game.Id()).string();
+    const fs::path GameDir = PreviewCache::Root() / Game.Id();
     C.Only = std::make_shared<DiskGame::Selection>(DiskGame::Selection{ A });
     C.Kinds = { A.K };
     const bool Dressable = A.K == DiskGame::Kind::Model && Game.MayWearCamo(A.Name);
@@ -950,11 +1039,39 @@ void LoadGamePanel::DoPreview()
         CamosKnown = A.K == DiskGame::Kind::Model && Camos.Model == A.Name;
         if (!CamosKnown) Camos = {};
     }
-    if (!CamosKnown) CamoZone.reset();   // another model's
     const bool Listing = Dressable && !CamosKnown && CamoWanted.empty();   // its camos listed too, while its zone is read
-    if ((Listing || !CamoWanted.empty()) && !CamoZone) CamoZone = std::make_shared<DiskGame::Context::HeldZone>();
-    C.Held = CamoZone;
-    const auto Held = Listing ? std::move(CamoZone) : nullptr;   // (not kept after: a zone's memory for every weapon looked at)
+    PreviewPrint = PreviewCache::Fingerprint(Game, Options);
+    PreviewZonePath = Zones.front();
+    // the preview asked before, its files still as written: shown as they are
+    std::string Asked = PreviewPrint;
+    for (const auto& Z : Zones) Asked += Z + " " + PreviewCache::FileStamp(Z) + "\n";
+    const std::string Key = PreviewCache::Hash(Asked + std::to_string((int)A.K) + "\n" + A.Name + "\n" + C.Camo);
+    // what is shown once its files are there
+    const auto Show = [&](const std::string& Name, const char* How) {
+        std::lock_guard<std::mutex> Lock(Mutex);
+        PreviewDir = GameDir.string();
+        PreviewName = Name;
+        Status = "preview of " + A.Name + How + PreviewDir;
+        if (Dressable) Camos.Model = A.Name, Camos.Worn = CamoWanted;
+        else Camos = {};
+    };
+    if (!CamoListing)
+        if (const auto Had = PreviewCache::Find(Key))
+        {
+            Show(Had->Name, " written before, in ");
+            {
+                std::lock_guard<std::mutex> Lock(Mutex);
+                if (Dressable && !Camos.Listed && Had->Listed) Camos.List = Had->Camos, Camos.Listed = true;
+            }
+            PreviewReady.store(true);
+            return;
+        }
+    // written aside first, so that what it wrote is known (PreviewCache::Keep moves it in place)
+    const fs::path Staged = PreviewCache::Staging(Game.Id());
+    C.OutRoot = Staged.string();
+    C.Held = PreviewZones.Take(PreviewPrint, PreviewZonePath);
+    // the zone kept for the next preview (a weapon's camos being tried, whatever the memory setting)
+    const auto KeepZone = [&] { PreviewZones.Put(C.Held, CamoListing || !CamoWanted.empty()); };
     // the images as the game stores them (DDS), whatever the export setting: no full size decode
     // and PNG encode for the viewer to decode again (Cold War's skybox: 1.9 s -> 0.6 s)
     SettingsManager::SetRunSetting("exportimg", "DDS");
@@ -981,26 +1098,47 @@ void LoadGamePanel::DoPreview()
     size_t Written = 0;
     // (a file the same as one already in the preview folder, from an earlier preview, is kept as is: shown)
     for (const auto& [K, V] : T.Kinds) Written += V.Written + V.Known;
-    if (T.Cancelled) return;
-    if (Written == 0)
-        return Failed(!T.ZoneErrors.empty() ? T.ZoneErrors.front() : !T.Failures.empty() ? T.Failures.front() : "its reader wrote no file for it");
-    std::string NoPicture;
-    const std::string Picture = A.K == DiskGame::Kind::Camo ? CamoPicture(C.OutRoot, A.Name, NoPicture) : std::string();
-    if (!NoPicture.empty() && Picture.empty()) return Failed(NoPicture);
+    if (T.Cancelled || Written == 0)
     {
-        std::lock_guard<std::mutex> Lock(Mutex);
-        PreviewDir = C.OutRoot;
-        // (a name cut short: its first characters, which the Assets browser finds the file by)
-        // (an effect: its file, under its folders)
-        PreviewName = !Picture.empty() ? Picture
-                      : A.K == DiskGame::Kind::Fx ? (fs::path(DiskGame::KindFolder(A.K)) / DiskGame::EffectFile(A.Name)).generic_string()
-                      : A.Name.ends_with('*')   ? A.Name.substr(0, A.Name.size() - 1)
-                                                : A.Name;
-        Status = "preview of " + A.Name + " written to " + C.OutRoot;
-        if (Dressable) Camos.Model = A.Name, Camos.Worn = CamoWanted;
-        else Camos = {};
+        KeepZone();
+        PreviewCache::Drop(Staged, Game.Id());
+        if (T.Cancelled) return;
+        return Failed(!T.ZoneErrors.empty() ? T.ZoneErrors.front() : !T.Failures.empty() ? T.Failures.front() : "its reader wrote no file for it");
     }
+    std::string NoPicture;
+    const std::string Picture = A.K == DiskGame::Kind::Camo ? CamoPicture(Staged, A.Name, NoPicture) : std::string();
+    if (!NoPicture.empty() && Picture.empty())
+    {
+        KeepZone();
+        PreviewCache::Drop(Staged, Game.Id());
+        return Failed(NoPicture);
+    }
+    const PreviewCache::Moved Files = PreviewCache::Keep(Staged, Game.Id());
+    PreviewCache::Preview Shown;
+    // (a name cut short: its first characters, which the Assets browser finds the file by)
+    // (an effect: its file, under its folders)
+    Shown.Name = !Picture.empty() ? Picture
+                 : A.K == DiskGame::Kind::Fx ? (fs::path(DiskGame::KindFolder(A.K)) / DiskGame::EffectFile(A.Name)).generic_string()
+                 : A.Name.ends_with('*')   ? A.Name.substr(0, A.Name.size() - 1)
+                                           : A.Name;
+    Show(Shown.Name, " written to ");
     if (!CamoListing) PreviewReady.store(true);
     // (shown already; without the install's camos kept, their zones are read only when the list is asked: DoListCamos)
-    if (Held && Held->Zone && Game.CamosKept(Options)) ListCamos(Held->Zone.get());
+    if (Listing && C.Held->Zone && Game.CamosKept(Options))
+    {
+        ListCamos(C.Held->Zone.get());
+        if (!C.Held->Zone->Park()) C.Held->Zone.reset();
+    }
+    KeepZone();
+    // one that did not go whole is written again the next time
+    if (Files.Whole && T.Failures.empty() && T.ZoneErrors.empty())
+    {
+        if (Dressable)
+        {
+            std::lock_guard<std::mutex> Lock(Mutex);
+            Shown.Listed = Camos.Listed, Shown.Camos = Camos.List;
+        }
+        PreviewCache::Remember(Key, Files.Files, Shown);
+    }
+    PreviewCache::TrimDisk(Files.Files);
 }

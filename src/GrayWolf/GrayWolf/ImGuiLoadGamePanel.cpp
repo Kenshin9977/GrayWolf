@@ -44,7 +44,7 @@ void LoadGamePanel::ChooseOutput(const std::string& Dir)
     Persist();
 }
 
-LoadGamePanel::LoadGamePanel()
+LoadGamePanel::LoadGamePanel(bool Keep) : KeepSession(Keep)
 {
     // Last session's choices first; they are what the user is most likely to want again.
     SetBuf(GameBuf, sizeof(GameBuf), SettingsManager::GetSetting("game_folder", ""));
@@ -57,6 +57,20 @@ LoadGamePanel::LoadGamePanel()
     ExportByAsset = SettingsManager::GetSetting("disk_pick_by", "asset") != "zone";
     WantTab = ExportByAsset ? 0 : 1;
     Status = "No game loaded";
+    // the game, the search and the filters as the session left them (the picks: ShowPicks)
+    if (KeepSession && Session::LoadView(ViewKept))
+    {
+        if (!ViewKept.Folder.empty())
+        {
+            SetBuf(GameBuf, sizeof(GameBuf), ViewKept.Folder);
+            InstallPath = ViewKept.Folder;   // read with the same reader: a folder may hold several games
+            InstallDiskId = ViewKept.Reader;
+        }
+        SetBuf(AssetQueryBuf, sizeof(AssetQueryBuf), ViewKept.Query);
+        AssetPickedOnly = ViewKept.PickedOnly;
+        AssetNotedOnly = ViewKept.NotedOnly;
+        AssetKindsOff = ViewKept.KindsOff;
+    }
 }
 
 LoadGamePanel::~LoadGamePanel()
@@ -65,6 +79,43 @@ LoadGamePanel::~LoadGamePanel()
     // (the side file's catch-up stopped: its zones read so far kept in its partial file, resumed next time)
     CatchUpCancel.store(true);
     if (CatchUp.joinable()) CatchUp.join();
+    SaveSession();
+    if (KeepSession) Session::Flush();
+}
+
+void LoadGamePanel::SaveSession()
+{
+    if (!KeepSession) return;
+    Session::View Now = ViewKept;
+    if (!GameEditing && DiskChosenFor == GameBuf)   // not a half-typed folder
+    {
+        Now.Folder = GameBuf;
+        Now.Reader = Disk != nullptr ? Disk->Id() : "";
+    }
+    Now.Query = AssetQueryBuf;
+    Now.PickedOnly = AssetPickedOnly;
+    Now.NotedOnly = AssetNotedOnly;
+    Now.KindsOff = AssetKindsOff;
+    if (!(Now == ViewKept))
+    {
+        ViewKept = std::move(Now);
+        Session::SaveView(ViewKept);
+    }
+    if (PicksGame.empty()) return;
+    Session::Picks& Kept = PicksKept[PicksGame];
+    bool Changed = AssetPicks.Version != PicksKeptAt;
+    if (Changed)
+    {
+        Kept.Assets = AssetPicks.Assets();
+        Kept.Assets.insert(PicksUnlisted.begin(), PicksUnlisted.end());
+        PicksKeptAt = AssetPicks.Version;
+    }
+    if (AssetPicks.Rows && AssetFocus >= 0 && AssetFocus < (int)AssetPicks.Rows->Rows.size())
+    {
+        const DiskGame::AssetId& A = AssetPicks.Asset((uint32_t)AssetFocus);
+        if (A.K != Kept.Focus.K || A.Name != Kept.Focus.Name) Kept.Focus = A, Changed = true;
+    }
+    if (Changed) Session::SavePicks(PicksGame, Kept);
 }
 
 void LoadGamePanel::Persist()
@@ -142,7 +193,8 @@ void LoadGamePanel::StartWork(const char* Label, void (LoadGamePanel::*Fn)())
     Busy.store(true);
     Done.store(false);
     Worker = std::thread([this, Fn] {
-        if (Fn != &LoadGamePanel::DoPreview && Fn != &LoadGamePanel::DoListCamos) CamoZone.reset();
+        // an export or an index gets the memory the previews' zones hold
+        if (Fn != &LoadGamePanel::DoPreview && Fn != &LoadGamePanel::DoListCamos) PreviewZones.Clear();
         (this->*Fn)();
         Busy.store(false);
         Done.store(true);
@@ -487,4 +539,5 @@ void LoadGamePanel::Draw(ID3D11Device* Dev)
     BarHeight = ImGui::GetCursorPosY() - Top + ImGui::GetStyle().ItemSpacing.y;
 
     ImGui::End();
+    SaveSession();   // what this frame changed, before anything else can go wrong
 }

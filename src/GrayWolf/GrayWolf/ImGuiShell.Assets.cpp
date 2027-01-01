@@ -12,6 +12,8 @@
 #include "ImGuiTheme.h"        // icons, pills
 #include "GameBadges.h"        // a game's icon and title
 #include "PickList.h"          // Shift/Ctrl+click, Ctrl+A, a box
+#include "Notes.h"             // the notes on assets
+#include "ImGuiDialogs.h"      // ContainsNoCase
 
 #include "imgui.h"
 #include "imgui_internal.h"    // RenderTextEllipsis
@@ -124,6 +126,33 @@ namespace ShellUi
             if (!Text.empty()) { Text.pop_back(); ImGui::SetClipboardText(Text.c_str()); }
         }
 
+        // The note of a listed file, nullptr for none
+        const std::string* NoteOf(const Item& M) { return Notes::Find(Notes::OfFile(M.Path, M.Kind, M.Game, M.Name)); }
+
+        // An asset previewed and also exported is listed twice (the preview's temporary folder is
+        // listed to show it): the export's row stands for both. A preview with no export keeps its own.
+        void FindTwins(AssetsTab& A, const std::vector<Item>& Models)
+        {
+            A.Twin.assign(Models.size(), -1);
+            A.Hidden = 0;
+            const auto Key = [](const Item& M) {
+                return ExportNaming::Lower(M.Game) + '|' + std::to_string(M.Kind) + '|' + ExportNaming::Lower(M.Name);
+            };
+            std::unordered_map<std::string, int> Exported;
+            std::vector<int> Previews;
+            for (int i = 0; i < (int)Models.size(); i++)
+                if (ContainsNoCase(Models[i].Path, "graywolf_preview")) Previews.push_back(i);
+            if (Previews.empty()) return;
+            for (int i = 0; i < (int)Models.size(); i++)
+                if (!ContainsNoCase(Models[i].Path, "graywolf_preview")) Exported.emplace(Key(Models[i]), i);
+            for (const int i : Previews)
+                if (const auto At = Exported.find(Key(Models[i])); At != Exported.end())
+                {
+                    A.Twin[i] = At->second;
+                    A.Hidden++;
+                }
+        }
+
         // The rows: Models filtered and sorted (AssetsTab::View).
         void BuildView(ShellState& S)
         {
@@ -132,7 +161,8 @@ namespace ShellUi
             const std::string Key = std::to_string(A.TypeFilter) + "|" + std::to_string(A.HideModelTextures) + "|" + std::to_string(A.SortCol) + "|" +
                 std::to_string(A.SortAsc) + "|" + std::to_string(A.fMinBones) + "," + std::to_string(A.fMaxBones) + "," + std::to_string(A.fMinMeshes) + "," +
                 std::to_string(A.fMaxMeshes) + "," + std::to_string(A.fMinMats) + "," + std::to_string(A.fMaxMats) + "," + std::to_string(A.fMinKB) + "," +
-                std::to_string(A.fMaxKB) + "|" + std::to_string(A.GroupByGame) + "|" + A.GameFilter + "|" + A.Filter;
+                std::to_string(A.fMaxKB) + "|" + std::to_string(A.GroupByGame) + "|" + A.GameFilter + "|" + A.Filter +
+                (A.NotedOnly ? "|noted " + std::to_string(Notes::Version()) : std::string());
             // Models in another order (a merge, a replace) invalidates View's indices: built at once;
             // header fields filled in only move rows: a few times a second
             const bool HeadersMatter = (A.SortCol >= 3 && A.SortCol <= 6) || A.fMinBones || A.fMaxBones || A.fMinMeshes || A.fMaxMeshes || A.fMinMats || A.fMaxMats;
@@ -143,10 +173,12 @@ namespace ShellUi
             A.ViewVersion = S.Catalog.ModelsVersion;
             A.ViewHeaders = S.Catalog.HeaderVersion;
             A.ViewBuiltAt = ImGui::GetTime();
+            FindTwins(A, Models);
             A.View.clear(); A.View.reserve(Models.size());
             for (int i = 0; i < (int)Models.size(); i++)
             {
                 const Item& M = Models[i];
+                if (A.Twin[i] >= 0) continue;
                 if (A.TypeFilter == 1 && M.Kind != 0) continue;
                 if (A.TypeFilter == 2 && M.Kind != 1) continue;
                 if (A.TypeFilter == 3 && M.Kind != 2) continue;
@@ -162,6 +194,7 @@ namespace ShellUi
                 if ((A.fMinMats   > 0 && (int)M.Mats   < A.fMinMats)   || (A.fMaxMats   > 0 && (int)M.Mats   > A.fMaxMats))   continue;
                 { const long long KB = M.SizeBytes / 1024;
                   if ((A.fMinKB > 0 && KB < A.fMinKB) || (A.fMaxKB > 0 && KB > A.fMaxKB)) continue; }
+                if (A.NotedOnly && !NoteOf(M)) continue;
                 A.View.push_back(i);
             }
             // Models is kept sorted by name: that order needs no sort
@@ -387,6 +420,10 @@ namespace ShellUi
                 DrawPresets(A);
                 ImGui::EndPopup();
             }
+            ImGui::SameLine();
+            static const std::string Noted = std::string(Theme::Icon::Note) + "  With notes###noted";
+            if (Theme::Pill(Noted.c_str(), A.NotedOnly)) A.NotedOnly = !A.NotedOnly;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only the assets you have written a note on");
         }
 
         // List | Grid, the grid's cell size, the rows shown and the picks.
@@ -427,7 +464,7 @@ namespace ShellUi
                 if (A.GridView) { A.Grid->DrawSizeSlider(); ImGui::SameLine(); }
             }
             ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("%d / %d assets", (int)A.View.size(), (int)S.Catalog.Models.size());
+            ImGui::TextDisabled("%d / %d assets", (int)A.View.size(), (int)S.Catalog.Models.size() - A.Hidden);
             if (S.MultiSel.size() > 1)
             {
                 ImGui::SameLine();
@@ -450,7 +487,7 @@ namespace ShellUi
             if (!View.empty() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive())
             {
                 int CurPos = -1;
-                for (int k = 0; k < (int)View.size(); k++) if (View[k] == S.Selected) { CurPos = k; break; }
+                for (int k = 0; k < (int)View.size(); k++) if (View[k] == A.Shown(S.Selected)) { CurPos = k; break; }
                 bool Moved = false;
                 const int Step = A.GridView && A.Grid ? A.Grid->Columns() : 1;   // the grid: Up/Down a row, Left/Right a cell
                 if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) { CurPos = (CurPos < 0) ? 0 : std::min(CurPos + Step, (int)View.size() - 1); Moved = true; }
@@ -474,7 +511,7 @@ namespace ShellUi
         }
 
         // highlighted: in MultiSel, or the previewed one when nothing else is selected
-        bool IsSelected(const ShellState& S, int idx) { return S.MultiSel.empty() ? S.Selected == idx : S.MultiSel.count(idx) != 0; }
+        bool IsSelected(const ShellState& S, int idx) { return S.MultiSel.empty() ? S.Assets.Shown(S.Selected) == idx : S.MultiSel.count(idx) != 0; }
 
         // the View's rows into MultiSel (the list's or the grid's PickList)
         void PickRow(ShellState& S, int Row, bool On)
@@ -492,10 +529,11 @@ namespace ShellUi
         // on the menu always acts on what it looks like it acts on.
         void AssetContextMenu(ShellState& S, int idx)
         {
-            if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && S.Selected != idx && !S.MultiSel.count(idx))
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && S.Assets.Shown(S.Selected) != idx && !S.MultiSel.count(idx))
             {
                 S.MultiSel.clear();
                 LoadSelection(S, idx);
+                S.Viewport.Audio.Stop();   // a right click is for the menu, not to hear it
             }
             if (ImGui::BeginPopupContextItem("row_context"))
             {
@@ -513,7 +551,7 @@ namespace ShellUi
             int ScrollTo = -1;
             if (S.ScrollToSelected)
             {
-                for (int k = 0; k < (int)View.size(); k++) if (View[k] == S.Selected) { ScrollTo = k; break; }
+                for (int k = 0; k < (int)View.size(); k++) if (View[k] == A.Shown(S.Selected)) { ScrollTo = k; break; }
                 S.ScrollToSelected = false;
             }
             A.Grid->SetLighting(S.Viewport.Lighting);   // the cells look like the viewport
@@ -583,7 +621,7 @@ namespace ShellUi
             PickList::Rows(Picks, [&](ImGuiListClipper& Clipper) {
                 if (S.ScrollToSelected)
                     for (int k = 0; k < (int)View.size(); k++)
-                        if (View[k] == S.Selected) { Clipper.IncludeItemByIndex(k); break; }
+                        if (View[k] == A.Shown(S.Selected)) { Clipper.IncludeItemByIndex(k); break; }
                 while (Clipper.Step())
                 for (int Row = Clipper.DisplayStart; Row < Clipper.DisplayEnd; Row++)
                 {
@@ -592,7 +630,7 @@ namespace ShellUi
                     const char* Ty = (M.Kind == 0) ? "model" : (M.Kind == 1) ? "image" : (M.Kind == 2) ? "audio" : (M.Kind == 3) ? "anim" : (M.Kind == 4) ? "map" : (M.Kind == 5) ? "fx" : "video";
                     ImGui::PushID(idx); // names can repeat (e.g. shared texture stems) - disambiguate the row
                     ImGui::TableNextRow();
-                    if (S.ScrollToSelected && S.Selected == idx) { ImGui::SetScrollHereY(); S.ScrollToSelected = false; }
+                    if (S.ScrollToSelected && A.Shown(S.Selected) == idx) { ImGui::SetScrollHereY(); S.ScrollToSelected = false; }
                     ImGui::TableSetColumnIndex(0);
                     PickList::Item(Row);
                     if (IsPreview(M.Path))   // (before the name, which may be cut)
@@ -600,8 +638,11 @@ namespace ShellUi
                         ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "preview");
                         ImGui::SameLine();
                     }
-                    if (ImGui::Selectable(M.Name.c_str(), IsSelected(S, idx), ImGuiSelectableFlags_SpanAllColumns))
+                    const std::string* Note = NoteOf(M);
+                    const std::string Label = (Note ? std::string(Theme::Icon::Note) + "  " + M.Name : M.Name) + "###name";
+                    if (ImGui::Selectable(Label.c_str(), IsSelected(S, idx), ImGuiSelectableFlags_SpanAllColumns))
                         ClickAsset(S, idx);
+                    if (Note && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", Note->c_str());
                     AssetContextMenu(S, idx);
                     ImGui::TableSetColumnIndex(1);
                     if (!M.Game.empty())

@@ -150,6 +150,7 @@ namespace ShellUi
         std::vector<std::string> Games;
         uint64_t GamesVersion = ~0ull;
         bool HideModelTextures = false;
+        bool NotedOnly = false;   // only the assets with a note (Notes.h)
         // The list or the grid (AssetGrid, made on first use); anims' cells play on their rig (ShellState::Rigs),
         // or on GridRig when set (ui-grid-shot --rig).
         bool GridView = false;
@@ -160,6 +161,11 @@ namespace ShellUi
         // The Assets table's rows: Models filtered and sorted, built again only when a filter, the sort
         // or Models changed (that last at most a few times a second while headers stream in).
         std::vector<int> View;
+        // beside Models: the exported row standing for a preview's copy of the same asset (-1: its own
+        // row), and how many are so hidden (BuildView)
+        std::vector<int> Twin;
+        int Hidden = 0;
+        int Shown(int Index) const { return Index >= 0 && Index < (int)Twin.size() && Twin[Index] >= 0 ? Twin[Index] : Index; }
         std::string ViewKey;
         uint64_t ViewVersion = ~0ull, ViewHeaders = ~0ull;
         double ViewBuiltAt = -1e9;
@@ -212,6 +218,7 @@ namespace ShellUi
         char AnimModelFilter[128] = "";
         // the sidebar beside the view: the selection's every field, an anim's model picker (kept in the settings)
         bool ShowDetails = false;
+        bool ShowNote = true;   // the note's box under the view (kept in the settings)
 
         // a moving camo (PreviewGpuMesh::CamoMoves): its clock, in seconds; the camera kept as it is when
         // the next model comes in, the same one in another camo
