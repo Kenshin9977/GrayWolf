@@ -3,6 +3,8 @@
 // ui-record (UiRecord.h): a script played on the shell, one fixed time step a frame, every frame
 // written as a PNG, the audio player's sound pulled at the same pace into audio.wav.
 #include "ImGuiShell.Internal.h"
+#include "ImGuiFolders.h"      // Settings > Folders
+#include "TempFolder.h"
 #include "ModelPreview.h"   // SavePreviewPng
 
 #include "DirectXTex.h"     // CaptureTexture
@@ -215,6 +217,11 @@ namespace ShellUi
                 if (St.contains("seek")) V.Audio.Seek(St["seek"].get<double>());
                 if (St.contains("play")) { if (St["play"].get<bool>()) V.Audio.Play(); else V.Audio.Stop(); }
                 if (St.contains("focus")) S.FocusWindow = St["focus"].get<std::string>();
+                if (St.contains("folders"))   // true, or {"temp": a folder chosen for the temporary files}
+                {
+                    OpenFoldersWindow();
+                    if (St["folders"].is_object() && St["folders"].contains("temp")) TempFolder::ChooseDir(St["folders"]["temp"].get<std::string>());
+                }
                 if (St.contains("loadgame")) S.LoadGameScript = St["loadgame"].dump();
                 if (St.contains("camo"))   // {"open": true, "wear": a camo's name, "filter": text, "animated", "play": bool}
                 {

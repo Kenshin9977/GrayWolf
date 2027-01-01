@@ -252,6 +252,21 @@ void ZonekitZone::ExportsStructDumps(DiskGame::Kind K, std::vector<DumpType> Giv
             J["fields"] = Block(To, Size, Path, Depth + 1);
             return J;
         };
+        // where a "rows" field leads, -1 when no read, or more than one, can be its
+        const auto RowsAt = [&](int64_t Bytes) -> int64_t {
+            const auto& I = R.Instances[Root];
+            std::set<int64_t> Pointed;
+            std::vector<int64_t> Of;
+            for (uint32_t Rd = I.FirstRead; Rd < I.EndRead && Rd < R.Reads.size() && Rd < R.ReadPos.size(); Rd++)
+            {
+                if (R.ReadPos[Rd] < 0 || R.Reads[Rd] <= 0) continue;
+                if (R.Reads[Rd] == Bytes) Of.push_back(R.ReadPos[Rd]);
+                for (int64_t B = 0; B + Ptr <= R.Reads[Rd]; B += Ptr)
+                    if (const uint64_t V = PointerAt(R.ReadPos[Rd] + B); V != 0) Pointed.insert(Off(V));
+            }
+            std::erase_if(Of, [&](int64_t To) { return Pointed.contains(To); });
+            return Of.size() == 1 ? Of[0] : -1;
+        };
         Block = [&](int64_t P, int64_t Size, const std::string& Path, int Depth) -> Json {
             Json Out = Json::object();
             if (P < 0 || P + Size > (int64_t)Img.size()) return Out;
@@ -310,7 +325,9 @@ void ZonekitZone::ExportsStructDumps(DiskGame::Kind K, std::vector<DumpType> Giv
                         O += 8;
                         continue;
                     }
-                    const int64_t To = V != 0 ? Off(V) : -1;
+                    int64_t To = V != 0 ? Off(V) : -1;
+                    if (To < 0 && V != 0 && HasName && Named_->second.Kind == "rows")
+                        To = RowsAt(Named_->second.Stride * At<uint32_t>(Img, P + Named_->second.CountAt));
                     if (To >= 0)
                     {
                         F(Shown) = Pointer(To, Here, Depth);

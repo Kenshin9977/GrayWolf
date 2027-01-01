@@ -248,10 +248,56 @@ std::string LevelNames::Lookup(const IDiskGame::LevelNaming& Rules, const std::s
     return std::string();
 }
 
+std::vector<std::pair<std::string, std::string>> LevelNames::Kept(const std::string& File)
+{
+    std::vector<std::pair<std::string, std::string>> Out;
+    std::ifstream In(File, std::ios::binary);
+    std::string Line;
+    if (!In || !std::getline(In, Line) || !Line.starts_with("greyhound-level-names ") || !std::getline(In, Line)) return Out;
+    while (std::getline(In, Line))
+        if (const size_t Tab = Line.find('\t'); Tab != std::string::npos) Out.emplace_back(Line.substr(0, Tab), Line.substr(Tab + 1));
+    return Out;
+}
+
 std::string LevelNames::Of(const std::string& Zone) const
 {
     const auto It = Names.find(Zone);
     return It == Names.end() ? std::string() : It->second;
+}
+
+std::string LevelNames::Key(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install, const std::vector<std::string>& Zones)
+{
+    const IDiskGame::LevelNaming* Rules = Game.LevelNames();
+    std::string KeyText = "format " + std::to_string(Format) + "\n" + Game.Id() + "\n" + Lower(fs::absolute(Install).string()) + "\n";
+    for (const auto& F : Rules->From) KeyText += "from " + F + "\n";
+    for (const auto& F : Rules->Before) KeyText += "before " + F + "\n";
+    for (const auto& L : Rules->Lists) KeyText += "list " + L + "\n";
+    KeyText += "codepage " + std::to_string(Rules->CodePage) + (Rules->Hashed != nullptr ? "\nhashed" : "") + "\n";
+    for (const auto& [P, Keys] : Rules->Keys)
+        for (const auto& K : Keys) KeyText += "key " + P + " " + K + "\n";
+    if (Rules->ByLevels) KeyText += "by levels\n";
+    for (const auto& P : Rules->ByFileName) KeyText += (Rules->PartsOnly ? "part of " : "file name ") + P + "\n";
+    // the game's own settings (CoD1/CoD2's language)
+    for (const Setting& S : Game.Settings()) KeyText += std::string("setting ") + S.Key + "=" + S.Of(Options) + "\n";
+    // (a hash-checked string cipher's texts: those a table rebuilt from the zones may have wrong left out,
+    // StringCipher::Trusted, since 2026-12-31: the names kept before are made again)
+    if (const auto* C = Game.CipherStrings(); C != nullptr && C->HashChecked) KeyText += "trusted texts\n";
+    for (const auto& Z : Zones) KeyText += Z + "\n";
+    return ExportNaming::Hex16(ExportNaming::Fnv1a(KeyText));
+}
+
+std::unique_ptr<LevelNames> LevelNames::Current(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install,
+                                                const std::vector<std::string>& Zones)
+{
+    if (Game.LevelNames() == nullptr) return nullptr;
+    std::ifstream In(KeptFile(Game, Options, Install, ".names"), std::ios::binary);
+    std::string Line;
+    if (!In || !std::getline(In, Line) || Line != "greyhound-level-names " + std::to_string(Format) || !std::getline(In, Line) ||
+        Line != "key " + Key(Game, Options, Install, Zones)) return nullptr;
+    auto Out = std::unique_ptr<LevelNames>(new LevelNames());
+    while (std::getline(In, Line))
+        if (const size_t Tab = Line.find('\t'); Tab != std::string::npos) Out->Names[Line.substr(0, Tab)] = Line.substr(Tab + 1);
+    return Out;
 }
 
 std::unique_ptr<LevelNames> LevelNames::For(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install,
@@ -262,39 +308,22 @@ std::unique_ptr<LevelNames> LevelNames::For(const IDiskGame& Game, const ExportO
     std::vector<std::string> Zones;
     if (!Game.ListZones(Install, Options, Zones, Error)) return nullptr;
 
-    std::string KeyText = "format " + std::to_string(Format) + "\n" + Game.Id() + "\n" + Lower(fs::absolute(Install).string()) + "\n";
-    for (const auto& F : Rules->From) KeyText += "from " + F + "\n";
-    for (const auto& L : Rules->Lists) KeyText += "list " + L + "\n";
-    KeyText += "codepage " + std::to_string(Rules->CodePage) + (Rules->Hashed != nullptr ? "\nhashed" : "") + "\n";
-    for (const auto& [P, Keys] : Rules->Keys)
-        for (const auto& K : Keys) KeyText += "key " + P + " " + K + "\n";
-    if (Rules->ByLevels) KeyText += "by levels\n";
-    for (const auto& P : Rules->ByFileName) KeyText += "file name " + P + "\n";
-    // the game's own settings (CoD1/CoD2's language)
-    for (const Setting& S : Game.Settings()) KeyText += std::string("setting ") + S.Key + "=" + S.Of(Options) + "\n";
-    for (const auto& Z : Zones) KeyText += Z + "\n";
-    const std::string Key = ExportNaming::Hex16(ExportNaming::Fnv1a(KeyText));
+    if (auto Read = Current(Game, Options, Install, Zones)) return Read;
+    const std::string Key = LevelNames::Key(Game, Options, Install, Zones);
     const std::string File = KeptFile(Game, Options, Install, ".names");
 
     auto Out = std::unique_ptr<LevelNames>(new LevelNames());
-    {
-        std::ifstream In(File, std::ios::binary);
-        std::string Line;
-        if (In && std::getline(In, Line) && Line == "greyhound-level-names " + std::to_string(Format) && std::getline(In, Line) &&
-            Line == "key " + Key)
-        {
-            while (std::getline(In, Line))
-                if (const size_t Tab = Line.find('\t'); Tab != std::string::npos) Out->Names[Line.substr(0, Tab)] = Line.substr(Tab + 1);
-            return Out;
-        }
-    }
 
     // the zones holding the strings, in the order From names them, each once
     std::vector<std::string> Sources;
     std::set<std::string> Taken;
-    for (const auto& Pattern : Rules->From)
-        for (const auto& Z : Zones)
-            if (Match(Pattern.c_str(), Stem(Z).c_str(), nullptr) && Taken.insert(Stem(Z)).second) Sources.push_back(Z);
+    for (const auto* Patterns : { &Rules->Before, &Rules->From })
+    {
+        if (!Sources.empty()) break;
+        for (const auto& Pattern : *Patterns)
+            for (const auto& Z : Zones)
+                if (Match(Pattern.c_str(), Stem(Z).c_str(), nullptr) && Taken.insert(Stem(Z)).second) Sources.push_back(Z);
+    }
 
     // the game's string cipher as the install index's build kept it (DiskGame::EnsureStringCipher),
     // never fitted here: without it the encrypted texts are not read, and the names not kept
@@ -345,6 +374,7 @@ std::unique_ptr<LevelNames> LevelNames::For(const IDiskGame& Game, const ExportO
             if (const auto It = Looked.find(Stem(Z)); It != Looked.end()) Name = It->second;
             else if (Name = ByFile(*Rules, Stem(Z), Stems); !Name.empty())
                 if (const auto Level = Looked.find(Name); Level != Looked.end()) Name = Level->second;
+                else if (Rules->PartsOnly) Name.clear();
             if (!Name.empty()) Out->Names[Z] = std::move(Name);
             continue;
         }

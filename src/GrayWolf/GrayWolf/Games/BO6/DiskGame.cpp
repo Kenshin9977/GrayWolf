@@ -13,6 +13,7 @@
 #include "Games/BO6/TechsetFormat.h"
 #include "Games/BO6/VfxLayout.h"
 #include "GameBlackOps6.h"
+#include "Games/IW/IwLevelNames.h"
 #include "Games/IW/IwCamoBook.h"
 #include "Games/IW/IwCamoItems.h"
 #include "Games/IW/IwCamoLayers.h"
@@ -1323,6 +1324,7 @@ namespace
         const char* Id() const override { return Campaign ? "bo6sp" : "bo6"; }
         const char* Title() const override { return Campaign ? "Call of Duty: Black Ops 6 (campaign)" : "Call of Duty: Black Ops 6"; }
         const char* Engine() const override { return Campaign ? "BO6SP" : "BO6"; }
+        const LevelNaming* LevelNames() const override { return IwLevelNames::Presence<>(); }   // PRESENCE/<ZONE>
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return std::make_unique<BlackOps6Zone>(std::string(), Campaign); }
         bool ImagesFromCdn() const override { return true; }
         // the char_heads setting (its zones' CharacterHeads)

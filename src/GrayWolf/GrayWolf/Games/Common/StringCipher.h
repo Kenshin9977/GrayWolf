@@ -31,8 +31,14 @@ namespace StringCipher
     void UseFetched(const std::string& Dir, std::shared_ptr<const Table> T);
     void UseRebuilt(const std::string& Dir, std::shared_ptr<const Table> T);
     // A string's text: decrypted when it starts with a cipher the table knows, as it is when it is
-    // not encrypted; false when it is encrypted with no cipher known (Text left as it was)
-    bool Decrypt(const Table* Cipher, const std::string& Raw, std::string& Text);
+    // not encrypted; false when it is encrypted with no cipher known (Text left as it was). Sure:
+    // false when a byte went through a cell of a rebuilt table no checked string proves (a guess:
+    // the letter may be wrong), true otherwise
+    bool Decrypt(const Table* Cipher, const std::string& Raw, std::string& Text, bool* Sure = nullptr);
+    // A localized text of a table rebuilt from the zones, kept only when it is sure: every byte
+    // through a proven cell and its hash checking (an accented text, whose hash the game takes
+    // its own way, on its cells alone). A text the table is exact for is always kept.
+    bool Trusted(const std::string& Raw, const std::string& Text, bool Sure);
     // Whether an encrypted string's b1 is its decrypted text's hash (bits 32-39 of FNV-1a 64 of the
     // lower-case text, CipherFit.h; not Cold War's): a text a table rebuilt from the zones got wrong
     // fails it but one time in 256. True for a string that is not encrypted.

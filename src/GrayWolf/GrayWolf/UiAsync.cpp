@@ -33,6 +33,7 @@ namespace
         std::string Result;
     };
     std::shared_ptr<DialogJob> Dialog;
+    StandIn Instead;   // set before the first frame
 
     struct Notice
     {
@@ -116,6 +117,12 @@ namespace
         Job->Id = Id;
         Job->Title = Spec.Title;
         Dialog = Job;
+        if (Instead.Dialog)
+        {
+            Job->Result = Instead.Dialog(Id);
+            Job->Done = true;
+            return true;
+        }
         const HWND Owner = OwnerWindow.load();
         std::thread([Job, Owner, Spec = std::move(Spec)] {
             {
@@ -138,6 +145,8 @@ namespace Detail
 }
 
 void SetOwner(HWND Owner) { OwnerWindow = Owner; }
+
+void SetStandIn(StandIn S) { Instead = std::move(S); }
 
 bool PickFolder(const std::string& Id, const std::string& Title, const std::string& Start)
 {
@@ -205,6 +214,7 @@ static void Launch(HWND Owner, const std::string& Target)
 
 void OpenInShell(const std::string& Path, bool Reveal)
 {
+    if (Instead.Open) return Instead.Open(Path);
     const HWND Owner = OwnerWindow.load();
     Run(std::string(Reveal ? "show in folder " : "open ") + Path, [Path, Reveal, Owner] {
         ShellApartment Com;
@@ -235,6 +245,7 @@ void OpenUrl(const std::string& Url)
         Notify("not a web link: " + Url, true);
         return;
     }
+    if (Instead.Open) return Instead.Open(Url);
     const HWND Owner = OwnerWindow.load();
     Run("open " + Url, [Url, Owner] {
         ShellApartment Com;

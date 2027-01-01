@@ -1541,6 +1541,7 @@ namespace
             for (const auto& U : Unresolved) T.Fail(ZoneName, Kind::Model, "", "material " + U);
             Unresolved.clear();
             // the textures, through the image kind's writer, counted apart from the run's images
+            if (SettingsManager::GetSetting("exportmodelimg", "true") != "true") return;
             std::vector<ImageJob> Jobs;
             for (const auto& [Path, Name] : Textures) Jobs.push_back({ Path, Name });
             DiskGame::KindTotals Own;

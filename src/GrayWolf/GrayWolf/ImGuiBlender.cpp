@@ -20,9 +20,6 @@ namespace
     // detection walks Program Files, a folder's maps a directory listing
     constexpr double Refresh = 2.0;
 
-    char PathBuf[1024] = {};   // Settings > Blender's field
-    bool PathLoaded = false;
-
     UiAsync::Cached<Blender::Exe> Detected;
     Blender::Exe BlenderExe(bool* Pending = nullptr)
     {
@@ -90,7 +87,7 @@ namespace
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         {
-            if (!Have) ImGui::SetTooltip("Blender not found: install it, or set blender.exe in Settings > Blender");
+            if (!Have) ImGui::SetTooltip("Blender not found: install it, or set blender.exe in Settings > Folders");
             else if (S.Blend) ImGui::SetTooltip("Opens %s", S.Map.Blend.c_str());
             else ImGui::SetTooltip("Imports it into Blender (its _import.py) and saves it as\n%s:\nnext time, that .blend opens directly",
                                    S.Map.Blend.c_str());
@@ -109,41 +106,32 @@ namespace
     }
 }
 
+std::string BlenderPath(bool& Looking) { return BlenderExe(&Looking).Path; }
+
+std::string BlenderProblem()
+{
+    bool Looking = false;
+    const Blender::Exe B = BlenderExe(&Looking);
+    const std::string Set = SettingsManager::GetSetting("blender_path", "");
+    if (Looking || (!B.Path.empty() && (Set.empty() || B.From == "setting"))) return {};
+    if (Set.empty()) return "Blender not found";
+    return Set + " cannot be used (no blender.exe there): " + (B.Path.empty() ? "choose another one" : "the one above is used instead");
+}
+
+void PickBlender(const std::string& Now)
+{
+    const std::string Start = Now.substr(0, std::min(Now.size(), Now.find_last_of("\\/")));
+    UiAsync::PickOpenFile("blender.exe", "Select blender.exe", { { L"Blender", L"blender.exe;blender-launcher.exe" } }, Start);
+}
+
 void DrawBlenderSettingsMenu()
 {
-    // collected outside the menu: the dialog takes the focus, which closes it
-    if (std::string Picked; UiAsync::Picked("blender.exe", Picked))
-    {
-        SettingsManager::SetSetting("blender_path", Picked);
-        SetBuf(PathBuf, sizeof(PathBuf), Picked);
-    }
     if (!ImGui::BeginMenu("Settings")) return;   // appended to the Settings menu ImGuiUpdates opens
     if (ImGui::BeginMenu("Blender"))
     {
-        if (!PathLoaded || !ImGui::IsAnyItemActive()) SetBuf(PathBuf, sizeof(PathBuf), SettingsManager::GetSetting("blender_path", ""));
-        PathLoaded = true;
-        ImGui::TextUnformatted("blender.exe (leave empty to detect it)");
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 30.0f);
-        ImGui::InputTextWithHint("##blenderpath", "Detected from BLENDER, Program Files, Steam, registry, PATH", PathBuf, sizeof(PathBuf));
-        if (ImGui::IsItemDeactivatedAfterEdit()) SettingsManager::SetSetting("blender_path", PathBuf);
         bool Pending = false;
         const Blender::Exe B = BlenderExe(&Pending);
-        if (ImGui::Button("Browse\xE2\x80\xA6"))
-        {
-            const std::string Start = B.Path.substr(0, std::min(B.Path.size(), B.Path.find_last_of("\\/")));
-            UiAsync::PickOpenFile("blender.exe", "Select blender.exe", { { L"Blender", L"blender.exe;blender-launcher.exe" } }, Start);
-        }
-        ImGui::SameLine();
-        ImGui::BeginDisabled(PathBuf[0] == 0);
-        if (ImGui::Button("Detect"))
-        {
-            SettingsManager::SetSetting("blender_path", "");
-            PathBuf[0] = 0;
-        }
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Clear the path above and find Blender automatically");
         // a map's props on import (the next Open in Blender of a map not saved yet, or Re-import)
-        ImGui::Spacing();
         ImGui::TextUnformatted("Map props on import");
         const bool Objects = SettingsManager::GetSetting("blender_map_props", "fast") == "objects";
         if (ImGui::RadioButton("Fast (map cells)", !Objects)) SettingsManager::SetSetting("blender_map_props", "fast");
@@ -157,7 +145,7 @@ void DrawBlenderSettingsMenu()
             ImGui::SetTooltip("One object per placed prop (linked duplicates, a collection per map cell).\n"
                               "Slower to import and to draw: a big map has tens of thousands of props.");
         if (Pending) ImGui::TextDisabled("Looking for Blender\xE2\x80\xA6");
-        else if (B.Path.empty()) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "Blender not found");
+        else if (B.Path.empty()) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "Blender not found: set blender.exe in Settings > Folders");
         else ImGui::TextDisabled("Using %s (%s)", B.Path.c_str(), B.From.c_str());
         ImGui::EndMenu();
     }

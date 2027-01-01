@@ -31,7 +31,7 @@ struct PreviewShadowSettings
 PreviewShadowSettings LoadPreviewShadowSettings();
 void SavePreviewShadowSettings(const PreviewShadowSettings& S);
 // The Viewport bar's controls; true when S changed in a way to save (a toggle, a slider let go).
-bool DrawPreviewShadowControls(PreviewShadowSettings& S);
+bool DrawPreviewShadowControls(PreviewShadowSettings& S, float Right);   // Right: the screen x they wrap at
 
 // The HLSL put before the preview's pixel shader: PreviewShadow() for a surface, the static KeyShadow.
 const char* PreviewShadowHlsl();

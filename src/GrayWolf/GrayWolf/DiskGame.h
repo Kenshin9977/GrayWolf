@@ -1,6 +1,6 @@
 #pragma once
 
-#include "WeaponNames.h"
+#include "InGameNames.h"
 
 // The template every game's offline extraction fills in. A game gives an IDiskGame (what it is,
 // which zones to read, how to open one, the settings it takes) and its zones an IDiskZone (an
@@ -38,7 +38,7 @@ namespace DiskGame
 {
     // The asset kinds, one row each in Kinds below. A new kind is a row there (and here) plus its
     // exporter in the readers that support it: --type, the report and the GUI read the table.
-    enum class Kind { Model, Anim, Image, Sound, Rawfile, Data, Localize, Map, Script, Gdt, Fx, MaterialLinks, SoundLinks, AssetRefs, Techsets, ScriptBundles, Weapons, WeaponStats, MapInfo, Scriptables, MapEnts, AiTypes, Material, Perks, Camo, Video };
+    enum class Kind { Model, Anim, Image, Sound, Rawfile, Data, Localize, Map, Script, Gdt, Fx, MaterialLinks, SoundLinks, AssetRefs, Techsets, ScriptBundles, Weapons, WeaponStats, MapInfo, Scriptables, MapEnts, AiTypes, Material, Perks, Camo, Video, AnimClasses };
 
     struct KindInfo
     {
@@ -125,6 +125,9 @@ namespace DiskGame
         // Ops 6 and 7, Modern Warfare 4: ZonekitZone::ExportsMovies), each joined back into its Bink 2
         // file, with video_mp4 also an MP4; by name only (tens of GB). A side kind of the install index
         { Kind::Video, "video", "videos", "Videos (Bink 2)", false },
+        // each AI's anim state machine as JSON: which anims answer each state its scripts ask for, the sounds
+        // the anims' notes play (Ghosts, Advanced Warfare, WWII: Games/IW/IwAnimClass.h); by name only
+        { Kind::AnimClasses, "animclasses", "animclasses", "Anim classes (JSON)", false, true },
     };
     constexpr bool KindsInOrder()
     {
@@ -450,6 +453,9 @@ namespace DiskGame
     // model_hitboxes: beside each model, its bones' hit boxes (<model>_HITBOX, on the same skeleton).
     // Not common: a game whose live adapter translates them (ICoDGame::TranslateHitboxModel) lists it.
     extern const Setting ModelHitboxes;
+    // bo3_skeleton: the characters' bones on Black Ops III's axes (Core's Bo3Skeleton.h), for its stock anims to
+    // play on them; an XANIM_BIN written on such a model (--xanim-rig) is on them too.
+    extern const Setting Bo3Axes;
 
     // A material's images as its zone's reader reads them (XImage_t's usage as a number, the
     // semantic's hash, the image's name), by the material's name as the install index lists it
@@ -991,6 +997,10 @@ namespace DiskGame
             // patterns, past a first word that is not (a language, "ww_", "techsets_"), is a part
             // of the shortest such zone its name begins with ("mp_x_entities", "fra_mp_x": mp_x)
             std::vector<std::string> ByFileName = {};
+            // those parts alone: a level no string names, and its parts, keep no name
+            bool PartsOnly = false;
+            // zones read instead of From's when the install has one (the English texts of an install in several languages)
+            std::vector<std::string> Before = {};
         };
         // none by default: the game's zones are shown by file name only
         virtual const LevelNaming* LevelNames() const { return nullptr; }
@@ -1229,14 +1239,14 @@ namespace DiskGame
         std::vector<size_t> PartIn(const std::string& Type, uint64_t Hash) const;
         // an asset's text for Role as the install's language says it (IDiskZone::Labels), "" for none;
         std::string Label(const AssetId& A, const std::string& Role = "name") const;
-        // what an asset is shown with: its label, else its weapon's in-game name (WeaponNames, by its
+        // what an asset is shown with: its label, else the in-game name (InGameNames, by its
         // code name: not in the index), "" for neither; Shown: its name and that one,
         // "sat_camo_prestige_183 (Rosette)"
         std::string DisplayName(const AssetId& A) const;
         std::string Shown(const AssetId& A) const;
         bool Labelled() const { return !Labels.empty(); }
-        // the weapons of the index's game
-        const WeaponNames::Table& Weapons() const;
+        // the in-game names of the index's game, its install's levels with them
+        const InGameNames::Table& Names() const;
         // What the zones only the game's CDN hold define, as their names tell (IDiskGame::AssetsOnCdn,
         // a name cut short completed from this index's models when only one fits), but those this
         // index finds elsewhere; worked out once, kept with the index (not in its file)
@@ -1287,6 +1297,8 @@ namespace DiskGame
         std::shared_ptr<std::mutex> Lock = std::make_shared<std::mutex>();   // Defined's reads of Ix
         const IDiskGame* Owner = nullptr;   // its IndexAliases, for DefinedIn
         mutable std::shared_ptr<std::once_flag> CdnOnce = std::make_shared<std::once_flag>();
+        mutable std::shared_ptr<std::once_flag> NamesOnce = std::make_shared<std::once_flag>();
+        mutable std::shared_ptr<const InGameNames::Table> NamesRead;
         mutable std::vector<CdnAsset> Cdn;   // OnCdn's
     };
 
@@ -1315,6 +1327,11 @@ namespace DiskGame
                                                const std::string& Install,
                                                const std::function<void(size_t Done, size_t Count)>& Step,
                                                std::string& Error);
+        // Its kept file when it is of these zones and rules, no zone opened; nullptr when it is to be made (For)
+        static std::unique_ptr<LevelNames> Current(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install,
+                                                   const std::vector<std::string>& Zones);
+        // (zone, level name) as File (its KeptFile, ".names") holds them, without a zone opened: none when it is not made yet
+        static std::vector<std::pair<std::string, std::string>> Kept(const std::string& File);
         // A zone's level name, as ListZones names the zone; "" for a zone that is not a level
         std::string Of(const std::string& Zone) const;
         size_t Named() const { return Names.size(); }
@@ -1329,6 +1346,7 @@ namespace DiskGame
                                   const std::map<std::string, std::vector<std::string>>& Listed);
 
     private:
+        static std::string Key(const IDiskGame& Game, const ExportOptions& Options, const std::string& Install, const std::vector<std::string>& Zones);
         std::map<std::string, std::string> Names;   // ListZones name -> level name (UTF-8)
     };
 

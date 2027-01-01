@@ -6,6 +6,7 @@
 #include "AppLog.h"           // timed steps
 #include "ExportNaming.h"      // Lower
 #include "UiAsync.h"           // the folder dialogs
+#include "ImGuiDialogs.h"      // SameLineIfRoom
 #include "SettingsManager.h"   // the list or the grid
 #include "FxPreviewCells.h"    // an effect in its grid cell
 #include "ImGuiTheme.h"        // icons, pills
@@ -13,6 +14,7 @@
 #include "PickList.h"          // Shift/Ctrl+click, Ctrl+A, a box
 
 #include "imgui.h"
+#include "imgui_internal.h"    // RenderTextEllipsis
 #include <nlohmann/json.hpp>   // filter presets
 
 #include <algorithm>
@@ -208,7 +210,7 @@ namespace ShellUi
             ImGui::SameLine();
             ImGui::SetNextItemWidth(Em * 11.0f);
             const std::string Shown = A.GameFilter.empty() ? "All games" : GameBadges::ShortTitle(A.GameFilter);
-            if (ImGui::BeginCombo("##game", Shown.c_str()))
+            if (BeginValueCombo("##game", Shown))
             {
                 if (ImGui::Selectable("All games", A.GameFilter.empty())) A.GameFilter.clear();
                 for (const auto& G : A.Games)
@@ -230,22 +232,25 @@ namespace ShellUi
             const auto& Shown = S.Catalog.ShownFolders;
             // the dialog runs on its own thread: its answer is collected on the frame it closes
             const std::string StartIn = Shown.empty() ? std::string() : Shown.back();
-            if (Theme::IconLabelButton(Theme::Icon::FolderOpen, "Open folder\xE2\x80\xA6")) UiAsync::PickFolder("assets.open", "Select a folder of exported assets", StartIn);
+            if (Theme::IconLabelButton(Theme::Icon::FolderOpen, "Open exports\xE2\x80\xA6")) UiAsync::PickFolder("assets.open", "Select a folder of exported assets", StartIn);
             if (std::string Dir; UiAsync::Picked("assets.open", Dir)) OpenFolder(S, Dir, true);
             ImGui::SameLine(0, 2);
-            if (Theme::IconButton("add", Theme::Icon::Add, "Add a folder to the ones already listed"))
+            if (Theme::IconButton("add", Theme::Icon::Add, "Add a folder of exports to those listed"))
                 UiAsync::PickFolder("assets.add", "Select a folder of exported assets to add", StartIn);
             if (std::string Dir; UiAsync::Picked("assets.add", Dir)) OpenFolder(S, Dir, false);
             ImGui::SameLine();
-            ImGui::AlignTextToFramePadding();
-            if (S.Catalog.Walking())
-            {
-                const std::string Dir = S.Catalog.WalkedDir();
-                ImGui::TextDisabled("Scanning %s\xE2\x80\xA6  %zu files", Dir.c_str(), S.Catalog.Seen());
-            }
-            else if (Shown.empty()) ImGui::TextDisabled("No folder open");
-            else if (Shown.size() == 1) ImGui::TextDisabled("%s", Shown[0].c_str());
-            else ImGui::TextDisabled("%s (+%d more)", Shown.back().c_str(), (int)Shown.size() - 1);
+            std::string Text = "No folder open";
+            if (S.Catalog.Walking()) Text = "Scanning " + S.Catalog.WalkedDir() + "\xE2\x80\xA6  " + std::to_string(S.Catalog.Seen()) + " files";
+            else if (!Shown.empty()) Text = Shown.back() + (Shown.size() > 1 ? " (+" + std::to_string(Shown.size() - 1) + " more)" : "");
+            // cut with an ellipsis where the panel ends, whole in its tooltip
+            const ImVec2 At = ImGui::GetCursorScreenPos();
+            const float Width = std::max(1.0f, ImGui::GetContentRegionAvail().x), Y = At.y + ImGui::GetStyle().FramePadding.y;
+            ImGui::Dummy(ImVec2(Width, ImGui::GetFrameHeight()));
+            const ImVec2 TextSize = ImGui::CalcTextSize(Text.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(At.x, Y), ImVec2(At.x + Width, Y + TextSize.y), At.x + Width, Text.c_str(), nullptr, &TextSize);
+            ImGui::PopStyleColor();
+            if (Shown.size() <= 1 && TextSize.x > Width && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Text.c_str());
             if (Shown.size() > 1 && ImGui::IsItemHovered())
             {
                 std::string All;
@@ -289,7 +294,7 @@ namespace ShellUi
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, ImGui::GetStyle().ItemSpacing.y));
             for (int i = 0; i < 8; i++)
             {
-                if (i > 0) ImGui::SameLine();
+                if (i > 0) SameLineIfRoom(ImGui::CalcTextSize(Segs[i].c_str()).x + ImGui::GetStyle().FramePadding.x * 2);
                 if (Theme::Pill(Segs[i].c_str(), A.TypeFilter == i)) A.TypeFilter = i;
             }
             ImGui::PopStyleVar(2);
@@ -519,6 +524,7 @@ namespace ShellUi
                     AssetGridItem It;
                     It.Path = &M.Path; It.Name = &M.Name; It.Format = &M.Format; It.Kind = M.Kind;
                     if (A.Games.size() > 1) It.Game = &M.Game;   // one game listed: no need to say which
+                    It.Preview = IsPreview(M.Path);
                     It.SizeBytes = M.SizeBytes; It.Written = M.Written; It.Id = View[Row];
                     return It;
                 },
@@ -589,6 +595,11 @@ namespace ShellUi
                     if (S.ScrollToSelected && S.Selected == idx) { ImGui::SetScrollHereY(); S.ScrollToSelected = false; }
                     ImGui::TableSetColumnIndex(0);
                     PickList::Item(Row);
+                    if (IsPreview(M.Path))   // (before the name, which may be cut)
+                    {
+                        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "preview");
+                        ImGui::SameLine();
+                    }
                     if (ImGui::Selectable(M.Name.c_str(), IsSelected(S, idx), ImGuiSelectableFlags_SpanAllColumns))
                         ClickAsset(S, idx);
                     AssetContextMenu(S, idx);

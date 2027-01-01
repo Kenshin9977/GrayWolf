@@ -204,7 +204,8 @@ void AssetGrid::Draw(int Count, const std::function<AssetGridItem(int)>& Item, c
                         ImGui::PushStyleColor(ImGuiCol_Header, 0);
                         ImGui::PushStyleColor(ImGuiCol_HeaderHovered, 0);
                         ImGui::PushStyleColor(ImGuiCol_HeaderActive, 0);
-                        ImGui::Selectable("##cell", IsSel, ImGuiSelectableFlags_None, ImVec2(CellW, CellH));
+                        // (as wide as it is drawn: padded by half the gap, the row's ends would be cut)
+                        ImGui::Selectable("##cell", IsSel, (ImGuiSelectableFlags)ImGuiSelectableFlags_NoPadWithHalfSpacing, ImVec2(CellW, CellH));
                         ImGui::PopStyleColor(3);
                         const bool Hovered = ImGui::IsItemHovered();
                         DL->AddRectFilled(Min, Max, IsSel ? ColSel : Hovered ? ColHover : ColCell, Em * 0.3f);
@@ -237,7 +238,7 @@ void AssetGrid::Draw(int Count, const std::function<AssetGridItem(int)>& Item, c
                             ImGui::PopStyleColor();
                             KindX = std::min(TextX1, TextX0 + ImGui::CalcTextSize(GameText.c_str()).x);
                         }
-                        std::string KindText = AssetKindName(A.Kind);
+                        std::string KindText = (A.Preview ? "preview  \xC2\xB7  " : "") + std::string(AssetKindName(A.Kind));
                         if (A.Format && !A.Format->empty()) KindText += "  \xC2\xB7  " + *A.Format;
                         ImGui::PushStyleColor(ImGuiCol_Text, ColKind);
                         if (KindX < TextX1)

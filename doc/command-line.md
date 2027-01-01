@@ -25,14 +25,18 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
 - `--temp-dir <folder>` keeps the temporary files (install indexes, extracted zones...) in that folder for the run
   (setting `temp_dir`): [Temporary files](updates-and-network.md#temporary-files). In the report, `temp_dir_problem=` says
   why it cannot be used; the run then uses `%TEMP%`. `--cache`, when given, still comes first for what it keeps.
-- `--name-filter a,b`: the assets whose name contains `a` or `b`, `=name` that name only. A weapon's
-  whole in-game name (`AK-27`, `ak27`, `"ak 27"`) keeps the assets of its code name (`ar_kite`) too.
+- `--name-filter a,b`: the assets whose name contains `a` or `b`, `=name` that name only. The
+  whole in-game name of a weapon (`AK-27`, `ak27`, `"ak 27"`), an operator (`"Mike Harper"`), a skin
+  (`Wirecutter`), a camo or a level (`Toshin`) keeps the assets of its code name (`ar_kite`) too; the levels' once
+  their names were read (`level-names`, a search, or the game listed in the window).
 - The output does not reach a pipe: use `--report <file>` to read a run's result from a script.
   `result=ok` says the run ended: `failures=` counts what was not written, one `failure` line each,
   and `models_without_mesh=` the model files written with bones only, the first ones named on a `warning` line.
 - `--material-gdt auto|on|off`: the `.gdt` that makes the models show in the Black Ops III Mod Tools'
   APE; `auto` (the default) writes it with `--model-format xmodel_bin` or `xmodel_export`
   ([Black Ops III Mod Tools](export-formats.md#black-ops-iii-mod-tools)).
+- `--bo3-skeleton` with `--type model`: each character's bones on Black Ops III's axes
+  ([Export formats](export-formats.md#black-ops-iii-mod-tools))
 - `--model-hitboxes` with `--type model`: also each model's hitboxes, `<model>_HITBOX`
   ([Hitboxes](export-formats.md#hitboxes); Black Ops III, Black Ops 4).
 - `--camo <name>` with `--type model`: the weapon camo the models wear, by its name or its display name,
@@ -69,7 +73,8 @@ GrayWolf.exe disk-export --game <id> <zone .ff or folder> --install <game folder
 - `mcp`: GrayWolf for AI agents ([MCP](mcp.md)).
 - `identify`: a game or an asset from its name or hash. `coverage`: what one fast file gives,
   per asset type. `disk-where`: which zone defines an asset (`--names`, or
-  `--name-filter`: camos by display name and weapons by in-game name too, `AK-27` gives `sat_vm_ar_kite_*`;
+  `--name-filter`: camos by display name and [weapons, operators, skins and levels by in-game name](games.md#in-game-names) too,
+  `AK-27` gives `sat_vm_ar_kite_*`;
   the name shown is the fifth column; `--type fx` for the effects and `--type sound` for the sounds of
   Modern Warfare (2019) and later, which an index kept from before lists after one more read of the zones).
 - Containers: `casc-list`, `casc-extract`, `xpak-index`, `xsub-index`, `xsub-extract`,

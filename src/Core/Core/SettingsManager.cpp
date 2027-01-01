@@ -20,6 +20,7 @@
 std::unordered_map<std::string, std::string> SettingsManager::SettingsCache;
 std::unordered_map<std::string, std::string> SettingsManager::RunOverrides;
 std::string SettingsManager::SettingsFileName = "";
+std::string SettingsManager::OtherFolder;
 
 namespace
 {
@@ -39,7 +40,7 @@ void SettingsManager::LoadSettings(const std::string& SettingsName, const std::s
     std::error_code Ec;
     SettingsCache.clear();
 
-    auto CurrentPath = FileSystems::GetApplicationPath();
+    const std::string CurrentPath = OtherFolder.empty() ? FileSystems::GetApplicationPath() : OtherFolder;
     auto ConfigPath = (std::filesystem::path(CurrentPath) / (SettingsName + ".json")).string();
 
     SettingsFileName = ConfigPath;

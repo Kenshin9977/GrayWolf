@@ -103,10 +103,10 @@ namespace Theme
         St.Colors[ImGuiCol_ResizeGripActive]     = ImVec4(0.961f, 0.647f, 0.141f, 0.8f);
         St.Colors[ImGuiCol_Tab]                  = ImVec4(0.071f, 0.075f, 0.086f, 1.0f);
         St.Colors[ImGuiCol_TabHovered]           = ImVec4(0.149f, 0.153f, 0.173f, 1.0f);
-        St.Colors[ImGuiCol_TabSelected]          = ImVec4(0.102f, 0.106f, 0.122f, 1.0f);
+        St.Colors[ImGuiCol_TabSelected]          = ImVec4(0.330f, 0.230f, 0.075f, 1.0f);   // the accent, dark enough for the text
         St.Colors[ImGuiCol_TabSelectedOverline]  = ImVec4(0.961f, 0.647f, 0.141f, 1.0f);
         St.Colors[ImGuiCol_TabDimmed]            = ImVec4(0.071f, 0.075f, 0.086f, 1.0f);
-        St.Colors[ImGuiCol_TabDimmedSelected]    = ImVec4(0.102f, 0.106f, 0.122f, 1.0f);
+        St.Colors[ImGuiCol_TabDimmedSelected]    = ImVec4(0.230f, 0.170f, 0.075f, 1.0f);   // (its window without the keyboard)
         St.Colors[ImGuiCol_TabDimmedSelectedOverline] = ImVec4(1.0f, 1.0f, 1.0f, 0.0f);
         St.Colors[ImGuiCol_DockingPreview]       = ImVec4(0.961f, 0.647f, 0.141f, 0.4f);
         St.Colors[ImGuiCol_DockingEmptyBg]       = ImVec4(0.071f, 0.075f, 0.086f, 1.0f);
@@ -189,6 +189,14 @@ namespace Theme
         ImGui::PopStyleColor(4);
         return Hit;
     }
+
+    void Beside(float Width, float Right, float Spacing)
+    {
+        ImGui::SameLine(0, Spacing);
+        if (ImGui::GetCursorScreenPos().x + Width > Right) ImGui::NewLine();
+    }
+
+    float ButtonWidth(const char* Label) { return ImGui::CalcTextSize(Label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f; }
 
     bool Section(const char* Label, bool DefaultOpen)
     {

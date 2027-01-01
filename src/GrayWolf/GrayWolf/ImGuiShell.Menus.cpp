@@ -5,62 +5,55 @@
 #include "AppLog.h"           // session log, verbose
 #include "UiAsync.h"           // shell opens off the frame
 #include "Strings.h"
-#include "SettingsManager.h"   // exportsnd
-#include "ExportFormats.h"     // the sound formats offered
 #include "ImGuiUpdates.h"      // Settings > Updates, the new-version banner
 #include "ImGuiBlender.h"      // Settings > Blender
 #include "CdnObjects.h"         // the full-size images' question
-#include "ImGuiDialogs.h"      // the downloads folder, the temporary files'
+#include "ImGuiDialogs.h"      // the downloads folder
 #include "TempFolder.h"
+#include "ImGuiFolders.h"      // Settings > Folders
+#include "ImGuiLoadGamePanel.h"   // Settings > Export formats
 #include "ProjectLinks.h"      // GitHub, Discord, Ko-fi at the bar's right end
 
 #include "imgui.h"
 #include "imgui_internal.h"   // DockBuilder* for the initial layout
 
 #include <algorithm>
+#include <filesystem>
 
 namespace ShellUi
 {
-    // Settings > Sounds: the format every export writes sounds in (setting exportsnd, what
-    // --audio-format sets for one run; ExportWriters::WriteSound)
-    // Settings > Temporary files
-    static void DrawSoundAndTempSettingsMenus()
+    // Settings > Export formats: what every export writes models, anims, images and sounds as (LoadGamePanel::DrawFormatsWindow)
+    // Settings > Folders: every path that can be chosen (ImGuiFolders)
+    static void DrawFormatAndFolderSettingsMenu()
     {
         if (!ImGui::BeginMenu("Settings")) return;   // appended to the Settings menu ImGuiUpdates opens
-        if (ImGui::BeginMenu("Sounds"))
-        {
-            // Opus by default (ExportWriters::SoundFormatSetting); also in Extract's Formats & options
-            const std::string Current = Strings::ToUpper(SettingsManager::GetSetting(ExportFormats::SoundSetting, ExportFormats::SoundDefault));
-            for (const auto& F : ExportFormats::Sounds)
-            {
-                if (ImGui::MenuItem(F.Label, nullptr, Current == F.Setting)) SettingsManager::SetSetting(ExportFormats::SoundSetting, F.Setting);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", F.Tip);
-            }
-            ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu("Temporary files"))
-        {
-            TempFolderRow();
-            ImGui::EndMenu();
-        }
+        if (ImGui::MenuItem("Export formats\xE2\x80\xA6")) OpenFormatsWindow();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The files models, animations, images and sounds are written as");
+        if (ImGui::MenuItem("Folders\xE2\x80\xA6")) OpenFoldersWindow();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where exports, downloads, temporary files and screenshots go, and which Blender is used");
         ImGui::EndMenu();
     }
 
-    bool DrawMainMenuBar(ID3D11Device* Dev, bool& OpenHelp)
+    void DrawMainMenuBar(ID3D11Device* Dev, LoadGamePanel& Panel, bool& OpenHelp, bool& Close, bool& Update)
     {
-        bool Quit = false;
         if (ImGui::BeginMainMenuBar())
         {
-            if (ImGui::BeginMenu("File")) { if (ImGui::MenuItem("Exit")) Quit = true; ImGui::EndMenu(); }
+            if (ImGui::BeginMenu("File")) { if (ImGui::MenuItem("Exit")) Close = true; ImGui::EndMenu(); }
             DrawUpdatesMenu();
             DrawBlenderSettingsMenu();
-            DrawScreenshotSettingsMenu();
-            DrawSoundAndTempSettingsMenus();
+            DrawFormatAndFolderSettingsMenu();
             if (ImGui::BeginMenu("Help"))
             {
                 if (ImGui::MenuItem("Search syntax")) OpenHelp = true;
                 ImGui::Separator();
-                if (ImGui::MenuItem("Open session log")) UiAsync::OpenInShell(AppLog::SessionPath());
+                const std::string Log = Panel.ExportLog(), App = AppLog::SessionPath();
+                if (ImGui::MenuItem("Export log", nullptr, false, !Log.empty())) UiAsync::OpenInShell(Log);
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", Log.empty() ? "No export of this game in the export folder yet" : ("What the last export wrote and did not write\n" + Log).c_str());
+                if (ImGui::MenuItem("App log")) UiAsync::OpenInShell(App);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("What GrayWolf did since it started\n%s", App.c_str());
+                if (ImGui::MenuItem("Open log folder")) UiAsync::OpenInShell(std::filesystem::absolute(App).parent_path().string());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("The app log's folder. Each export's log is in its game's export folder.");
                 bool Verbose = AppLog::Verbose();
                 if (ImGui::MenuItem("Verbose log (every step timed)", nullptr, &Verbose)) AppLog::SetVerbose(Verbose);
                 ImGui::EndMenu();
@@ -69,8 +62,7 @@ namespace ShellUi
             ImGui::EndMainMenuBar();
         }
         // a newer GrayWolf: Download / Later, then Restart now (the helper replaces the files)
-        if (DrawUpdateBanner()) Quit = true;
-        return Quit;
+        if (DrawUpdateBanner()) Update = true;
     }
 
     // Bottom status bar (trims the work area before the dockspace claims the rest). Uses the
@@ -137,10 +129,47 @@ namespace ShellUi
             ImGui::TextDisabled("Tip: sort by any column by clicking its header.");
             ImGui::TextDisabled("Number ranges (bones, meshes, materials, size) are under Filters in the toolbar.");
             ImGui::Spacing();
-            if (ImGui::Button("Got it", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+            const float Width = ImGui::GetFontSize() * 8.0f;
+            CentreButtons(1, Width);
+            if (ImGui::Button("Got it", ImVec2(Width, 0))) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
     }
+
+    // What ends GrayWolf (Asked): true to do it, at once when nothing would be lost, else once answered. It
+    // stops an export or an index.
+    static bool AskStop(const LoadGamePanel& Panel, bool& Asked, const char* Ask, const char* Doing, const char* Yes, const char* No)
+    {
+        if (!Asked) return false;
+        const std::string Running = Panel.Stopped();
+        if (!ImGui::IsPopupOpen(Ask))
+        {
+            if (Running.empty()) return Asked = false, true;
+            ImGui::OpenPopup(Ask);
+        }
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (!ImGui::BeginPopupModal(Ask, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return false;
+        if (Running.empty()) ImGui::Text("It is done: nothing is lost by %s.", Doing);
+        else ImGui::Text("%s: %s stops it.", Running.c_str(), Doing);
+        ImGui::TextDisabled("The files already written stay.");
+        ImGui::Spacing();
+        const ImVec2 Size(ImGui::GetFontSize() * 9.0f, 0);
+        CentreButtons(2, Size.x);
+        const bool Do = ImGui::Button(Yes, Size);
+        ImGui::SameLine();
+        if (ImGui::Button(No, Size) || Do)
+        {
+            Asked = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+        return Do;
+    }
+
+    // File > Exit or the window's cross
+    bool AskClose(const LoadGamePanel& Panel, bool& Asked) { return AskStop(Panel, Asked, "Close GrayWolf?", "closing", "Close", "Keep open"); }
+    // The update banner's restart
+    bool AskUpdate(const LoadGamePanel& Panel, bool& Asked) { return AskStop(Panel, Asked, "Restart GrayWolf?", "restarting", "Restart now", "Later"); }
 
     // The question an export or a preview puts when it needs an image mip only the game's server
     // holds and cdn_images is "ask" (CdnObjects): once ever (the answer is saved), the export
@@ -167,17 +196,19 @@ namespace ShellUi
         ImGui::TextUnformatted("Download them now? They are kept in this folder:");
         const bool Writable = CdnFolderRow();
         ImGui::Spacing();
-        ImGui::TextDisabled("These choices are saved; the export formats' \"Full-size images\" box and the button under it change them.");
+        ImGui::TextDisabled("These choices are saved; the export formats' \"Full-size images\" box and Settings > Folders change them.");
         ImGui::Spacing();
         const auto Close = [](bool Download) {
             CdnObjects::Answer(Download);
             ImGui::CloseCurrentPopup();
         };
+        const ImVec2 Size(ImGui::GetFontSize() * 9.0f, 0);
+        CentreButtons(2, Size.x);
         ImGui::BeginDisabled(!Writable);
-        if (ImGui::Button("Download", ImVec2(140, 0))) Close(true);
+        if (ImGui::Button("Download", Size)) Close(true);
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Don't download", ImVec2(140, 0))) Close(false);
+        if (ImGui::Button("Don't download", Size)) Close(false);
         // answered elsewhere (none pending any more): nothing left to ask
         if (!Asked && ImGui::IsPopupOpen("Full-size images")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();

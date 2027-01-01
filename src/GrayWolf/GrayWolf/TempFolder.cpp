@@ -105,7 +105,7 @@ void TempFolder::Start(const std::string& ThisRun)
     if (UserFolder::Same(AtStart, System)) return;
     if (const std::string Why = Use(AtStart); !Why.empty())
     {
-        Failed = Sentence(AtStart, Why) + std::format(": this run uses {} instead. Choose another one (Settings > Temporary files, the setting "
+        Failed = Sentence(AtStart, Why) + std::format(": this run uses {} instead. Choose another one (Settings > Folders, the setting "
                                                       "temp_dir, or --temp-dir)", UserFolder::Utf8(System));
         AppLog::Log().warn("{}", Failed);
         return;
@@ -130,6 +130,8 @@ void TempFolder::ChooseDir(const std::string& Utf8Dir)
 {
     SettingsManager::SetSetting(DirSetting, Utf8Dir.empty() ? std::string() : UserFolder::Utf8(UserFolder::Of(Utf8Dir)));
 }
+
+bool TempFolder::NeedsRestart() { return !UserFolder::Same(Folder(), AtStart); }
 
 std::string TempFolder::DirProblem()
 {

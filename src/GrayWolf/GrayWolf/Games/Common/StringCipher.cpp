@@ -2,6 +2,7 @@
 
 #include "Games/Common/StringCipher.h"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,7 @@ struct StringCipher::Table
     struct Pair
     {
         uint8_t R = 0, K = 0;
+        bool Guessed = false;   // a table rebuilt from the zones: no checked string proves it (R's bit 3 in the file)
     };
     std::array<std::vector<int>, 0x40> Select;   // by id - 0x80: the cipher per b1, -1 none
     std::vector<std::vector<Pair>> Ciphers;      // per position
@@ -62,12 +64,12 @@ namespace
                 for (size_t I = 0; I < C.size(); I++)
                 {
                     const int R = Hex(Pairs[I * 3]), K1 = Hex(Pairs[I * 3 + 1]), K2 = Hex(Pairs[I * 3 + 2]);
-                    if (R < 0 || R > 7 || K1 < 0 || K2 < 0)
+                    if (R < 0 || K1 < 0 || K2 < 0)
                     {
                         T.Error = Path + ": cipher " + std::to_string(N) + " malformed";
                         return false;
                     }
-                    C[I] = { (uint8_t)R, (uint8_t)(K1 * 16 + K2) };
+                    C[I] = { (uint8_t)(R & 7), (uint8_t)(K1 * 16 + K2), (R & 8) != 0 };
                 }
                 T.Ciphers.push_back(std::move(C));
             }
@@ -183,8 +185,9 @@ void StringCipher::UseRebuilt(const std::string& Dir, std::shared_ptr<const Tabl
     Put(RebuiltTables, Dir, std::move(T));
 }
 
-bool StringCipher::Decrypt(const Table* Cipher, const std::string& Raw, std::string& Text)
+bool StringCipher::Decrypt(const Table* Cipher, const std::string& Raw, std::string& Text, bool* Sure)
 {
+    if (Sure != nullptr) *Sure = true;
     const auto Id = Raw.empty() ? 0 : (uint8_t)Raw[0];
     if ((Id & 0xC0) != 0x80)
     {
@@ -200,6 +203,7 @@ bool StringCipher::Decrypt(const Table* Cipher, const std::string& Raw, std::str
     std::string Out(Raw.size() - 3, '\0');
     for (size_t I = 0; I < Out.size(); I++)
     {
+        if (Sure != nullptr && C[I].Guessed) *Sure = false;
         const auto Byte = (uint8_t)Raw[I + 3];
         const uint8_t V = Byte != C[I].K ? (uint8_t)(Byte ^ C[I].K) : Byte;
         const uint8_t R = C[I].R & 7;
@@ -215,4 +219,10 @@ bool StringCipher::HashChecks(const std::string& Raw, const std::string& Text)
     uint64_t H = 0xCBF29CE484222325ull;
     for (const char C : Text) H = (H ^ (uint8_t)(C >= 'A' && C <= 'Z' ? C + 32 : C)) * 0x100000001B3ull;
     return (uint8_t)(H >> 32) == (uint8_t)Raw[1];
+}
+
+bool StringCipher::Trusted(const std::string& Raw, const std::string& Text, bool Sure)
+{
+    if (!Sure) return false;
+    return HashChecks(Raw, Text) || std::any_of(Text.begin(), Text.end(), [](char C) { return (uint8_t)C >= 0x80; });
 }

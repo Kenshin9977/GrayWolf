@@ -1226,6 +1226,15 @@ void AddModelPreviewCommands(CliCommandBuilders& B)
         Sub->add_option("--size", Options.UiGridSize, "Window size WxH (default 1920x1080)");
         Sub->add_option("--fps", Options.UiRecordFps, "Frames a second, each one that step of time (default 30)");
     };
+#ifdef GW_UI_TESTS
+    B["ui-test"] = [](CLI::App& App, CliOptions& Options) {
+        auto* Sub = App.add_subcommand("ui-test", "Test the GUI hidden: its flows clicked through and every window's layout checked (--out <dir>: the captures; exit code 5 on a failure)");
+        Sub->add_option("--filter", Options.UiTestFilter, "Only the tests whose name holds this (checks/, flows/, layout/)");
+        Sub->add_option("--size", Options.UiGridSize, "The flows' window size WxH (default 1920x1080); the layout tests have their own");
+        Sub->add_flag("--captures", Options.UiTestShots, "Save every screen checked, not only the failing ones");
+        Sub->callback([&Options] { Options.UiTest = true; });
+    };
+#endif
     B["anim-rigs"] = [](CLI::App& App, CliOptions& Options) {
         auto* Sub = App.add_subcommand("anim-rigs", "Each anim of a folder with the model the browser plays it on and its score (AnimRigs.h)");
         Sub->add_option("dir", Options.AnimRigs, "Folder of exported assets")->required()->check(CLI::ExistingDirectory);

@@ -11,12 +11,16 @@ private:
     // Values for this run only (SetRunSetting): read first, never saved
     static std::unordered_map<std::string, std::string> RunOverrides;
     static std::string SettingsFileName;
+    static std::string OtherFolder;
 
     static std::string ModifyValue(const std::string& Key, const std::string& Value);
     static std::string UnModifyValue(const std::string& Key, const std::string& Value);
 
 public:
 
+    // Before LoadSettings: the settings file is read and saved in Dir instead of beside the exe (ui-test: the
+    // user's own is neither read nor written)
+    static void UseFolder(const std::string& Dir) { OtherFolder = Dir; }
     static void LoadSettings(const std::string& SettingsName, const std::map<std::string, std::string>& Defaults);
     // Same, but when <SettingsName>.json is missing and <LegacyName>.json exists beside the exe,
     // reads the old file (left in place) and writes <SettingsName>.json from then on

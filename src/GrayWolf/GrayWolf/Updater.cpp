@@ -743,6 +743,16 @@ std::string AppVersion()
                        HIWORD(Info->dwProductVersionLS), LOWORD(Info->dwProductVersionLS));
 }
 
+std::string VersionText()
+{
+    // GrayWolf.rc's own number, which the release's build replaces with the tag's (build.yml): past every
+    // release's, so that a build of one's own is never offered an older one
+    constexpr const char* Unstamped = "1.46.3.2";
+    const std::string V = AppVersion();
+    if (V == Unstamped || V == "0") return "development build";
+    return V.ends_with(".0") ? V.substr(0, V.size() - 2) : V;
+}
+
 std::string LocalPackagesVersion(const std::string& PackageDir)
 {
     std::ifstream In(P(PackageDir) / PackagesStamp, std::ios::binary);
@@ -1328,5 +1338,12 @@ View Get()
     std::lock_guard<std::mutex> G(Lock);
     return State;
 }
+
+#ifdef GW_UI_TESTS
+void StandIn(const View& V)
+{
+    Set([&](View& Of) { Of = V; });
+}
+#endif
 }
 }

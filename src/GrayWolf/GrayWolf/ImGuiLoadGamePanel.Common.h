@@ -8,8 +8,10 @@
 #include "SettingsManager.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"   // RenderTextEllipsis
 #include "ImGuiTheme.h"   // the accent, icons
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -22,6 +24,7 @@ namespace LoadGameUi
     inline constexpr const char* IndexLabel = "install index";
     inline constexpr const char* PreviewLabel = "preview";
     inline constexpr const char* SizesLabel = "size samples";
+    inline constexpr const char* CountsLabel = "counts";   // the index read again behind: nothing is greyed for it
 
     inline size_t Total(const std::map<DiskGame::Kind, size_t>& Counts)
     {
@@ -70,6 +73,29 @@ namespace LoadGameUi
         // and a list read again drops the zones picked
         for (const auto& [K, V] : O.Settings) Key += "|" + K + "=" + V;
         return Key;
+    }
+
+    // The room a button takes at a line's end, the space before it included
+    inline float ButtonRoom(const char* Label)
+    {
+        const ImGuiStyle& S = ImGui::GetStyle();
+        return ImGui::CalcTextSize(Label, nullptr, true).x + S.FramePadding.x * 2 + S.ItemSpacing.x;
+    }
+    inline constexpr const char* BrowseLabel = "Browse\xE2\x80\xA6";
+
+    // Text on the current line (aligned as ImGui's own), at most Width wide: cut with an ellipsis, whole in its tooltip
+    inline void CutText(const std::string& Text, float Width, ImGuiCol Colour = ImGuiCol_TextDisabled)
+    {
+        ImVec2 At = ImGui::GetCursorScreenPos();
+        At.y += ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset;
+        const ImVec2 Size = ImGui::CalcTextSize(Text.c_str());
+        const float W = std::clamp(Size.x, 1.0f, std::max(1.0f, Width));
+        ImGui::ItemSize(ImVec2(W, Size.y), 0.0f);
+        if (!ImGui::ItemAdd(ImRect(At, ImVec2(At.x + W, At.y + Size.y)), 0)) return;
+        if (Size.x > W && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Text.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(Colour));
+        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), At, ImVec2(At.x + W, At.y + Size.y), At.x + W, Text.c_str(), nullptr, &Size);
+        ImGui::PopStyleColor();
     }
 
     // A turning arc the height of a line, then the next item on the same line: work under way

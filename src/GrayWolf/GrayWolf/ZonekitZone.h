@@ -746,9 +746,12 @@ protected:
     // dump's own guess; "hash" an 8-byte hash, {"id", "name" when known}, or 0); public: a game
     // family's helpers name them
 public:
+    // "rows": a pointer the walk links to nothing (the zone keeps it as -1, inline), to CountAt's u32 (the same
+    // block's) times Stride bytes: the asset's one read of that size that no pointer of it names
     struct DumpField
     {
         std::string Name, Kind;
+        int64_t CountAt = 0, Stride = 0;
     };
 
 protected:

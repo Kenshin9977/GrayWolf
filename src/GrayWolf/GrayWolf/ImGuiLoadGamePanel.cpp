@@ -33,12 +33,23 @@ namespace
     }
 }
 
+static constexpr const char* ScanAgain = "Look for games again";
+static constexpr const char* DefaultOut = "exported_files";   // beside the exe
+
+std::string LoadGamePanel::OutputRoot() const { return AbsoluteFolder(DiskOutBuf); }
+bool LoadGamePanel::DefaultOutput() const { return OutputRoot() == AbsoluteFolder(DefaultOut); }
+void LoadGamePanel::ChooseOutput(const std::string& Dir)
+{
+    SetBuf(DiskOutBuf, sizeof(DiskOutBuf), AbsoluteFolder(Dir.empty() ? DefaultOut : Dir));
+    Persist();
+}
+
 LoadGamePanel::LoadGamePanel()
 {
     // Last session's choices first; they are what the user is most likely to want again.
     SetBuf(GameBuf, sizeof(GameBuf), SettingsManager::GetSetting("game_folder", ""));
-    SetBuf(DiskOutBuf, sizeof(DiskOutBuf), AbsoluteFolder(SettingsManager::GetSetting("disk_out", "exported_files")));
-    const std::string Kinds = "," + SettingsManager::GetSetting("disk_kinds", "image") + ",";
+    SetBuf(DiskOutBuf, sizeof(DiskOutBuf), AbsoluteFolder(SettingsManager::GetSetting("disk_out", DefaultOut)));
+    const std::string Kinds = "," + SettingsManager::GetSetting("disk_kinds", "map,model,image") + ",";   // (a map's zone picked first gives the map)
     for (const DiskGame::KindInfo& K : DiskGame::Kinds)
         DiskKindFlags.push_back(Kinds.find(std::string(",") + K.Name + ",") != std::string::npos);
     SetBuf(DiskNameFilterBuf, sizeof(DiskNameFilterBuf), SettingsManager::GetSetting("disk_name_filter", ""));
@@ -86,6 +97,7 @@ void LoadGamePanel::DoScan()
     Installs = std::move(Found);
     InstallIndex = -1;
     ScannedOnce = true;
+    Scans++;
     Status = Installs.empty()
         ? "no game detected - set the folder manually"
         : (std::to_string(Installs.size()) + " game(s) detected");
@@ -99,9 +111,31 @@ void LoadGamePanel::ApplyInstall(const GameInstalls::Install& I)
     DiskChosenFor.clear();
 }
 
+bool LoadGamePanel::Held() const { return Busy.load() && BusyLabel != CountsLabel; }
+
+const char* LoadGamePanel::Stopped() const
+{
+    if (!Busy.load()) return "";
+    return BusyLabel == ExportLabel ? "An export is running" : BusyLabel == IndexLabel ? "An index is being made" : "";
+}
+
+std::string LoadGamePanel::ExportLog()
+{
+    if (Disk == nullptr) return {};
+    DiskGame::Context Out;
+    Out.OutRoot = (std::filesystem::path(OutputRoot()) / Disk->Id()).string();
+    const std::string Log = DiskGame::RunLogPath(Out);
+    const bool There = LogState.Get(Log, 2.0, [Log] { std::error_code Ec; return std::filesystem::exists(Log, Ec); });
+    return There ? Log : std::string();
+}
+
 void LoadGamePanel::StartWork(const char* Label, void (LoadGamePanel::*Fn)())
 {
-    if (Busy.load()) return;
+    if (Busy.load())
+    {
+        if (!Held() && Next.second == nullptr) Next = { Label, Fn };   // after the counts
+        return;
+    }
     if (Worker.joinable()) Worker.join();
 
     BusyLabel = Label;
@@ -137,7 +171,7 @@ bool LoadGamePanel::ConsumePreview(std::string& Dir, std::string& Name)
 void LoadGamePanel::DrawSetup(ID3D11Device* Dev)
 {
     ImGui::TextUnformatted("Detected installs");
-    ImGui::SetNextItemWidth(-90);
+    ImGui::SetNextItemWidth(-ButtonRoom(ScanAgain));
     {
         std::lock_guard<std::mutex> Lock(Mutex);
         // where a game was installed from: its launcher's own icon (LauncherIcons), then the label
@@ -183,14 +217,14 @@ void LoadGamePanel::DrawSetup(ID3D11Device* Dev)
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Rescan")) StartWork("scan", &LoadGamePanel::DoScan);
+    if (ImGui::Button(ScanAgain)) StartWork("scan", &LoadGamePanel::DoScan);
     DrawFolderField();
 }
 
 void LoadGamePanel::DrawFolderField()
 {
     ImGui::TextUnformatted("Game folder");
-    ImGui::SetNextItemWidth(-90);
+    ImGui::SetNextItemWidth(-ButtonRoom(BrowseLabel));
     ImGui::InputText("##game", GameBuf, sizeof(GameBuf));
     // saved, and the folder's game looked for, once the field is left: not on every key
     GameEditing = ImGui::IsItemActive();
@@ -211,7 +245,7 @@ void LoadGamePanel::DrawInstallTiles(ID3D11Device* Dev)
     }
     ImGui::TextUnformatted("Installed games");
     ImGui::SameLine();
-    if (ImGui::SmallButton("Rescan")) StartWork("scan", &LoadGamePanel::DoScan);
+    if (ImGui::SmallButton(ScanAgain)) StartWork("scan", &LoadGamePanel::DoScan);
     if (Installs.empty())
     {
         ImGui::TextDisabled("None found on this machine: choose the game's folder below.");
@@ -222,16 +256,11 @@ void LoadGamePanel::DrawInstallTiles(ID3D11Device* Dev)
     const ImVec2 Tile(Line * 14.0f, Line * 3.4f);
     const float Side = Line * 2.2f;
     const float Pad = (Tile.y - Side) * 0.5f;
-    const float Right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
     ImDrawList* DL = ImGui::GetWindowDrawList();
     for (int i = 0; i < (int)Installs.size(); i++)
     {
         const auto& I = Installs[i];
-        if (i > 0)
-        {
-            ImGui::SameLine();
-            if (ImGui::GetCursorScreenPos().x + Tile.x > Right) ImGui::NewLine();
-        }
+        if (i > 0) SameLineIfRoom(Tile.x);
         ImGui::PushID(i);
         const ImVec2 Min = ImGui::GetCursorScreenPos();
         // a game no reader reads yet is shown, not offered
@@ -277,10 +306,14 @@ void LoadGamePanel::DrawGameCard(ID3D11Device* Dev)
         ImGui::Spacing();
         ImGui::SeparatorText("Or a folder");
         DrawFolderField();
-        if (Detecting)
+        if (Detecting || !ScannedOnce)
             ImGui::TextDisabled("Looking for the game's files\xE2\x80\xA6");
         else if (GameBuf[0] != 0)
-            ImGui::TextWrapped("This folder is not recognised: pick its game under \"Read with\".");
+        {
+            ImGui::TextWrapped("No game found there. If there is one, pick it under \"Read with\".");
+            if (std::exchange(NoGameIn, GameBuf) != GameBuf) NoGameShown = 3;
+            if (NoGameShown > 0) { NoGameShown--; ImGui::SetScrollHereY(1.0f); }   // under every tile: brought to the eye, once
+        }
         return;
     }
 
@@ -339,7 +372,7 @@ void LoadGamePanel::DrawGameCard(ID3D11Device* Dev)
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("GrayWolf was built and tested on part of this game only: its other modes are read,\n"
                               "but were never checked. If an export looks wrong, a report with its export log\n"
-                              "(\"Open export log\") is welcome on GrayWolf's GitHub issues.");
+                              "(\"Export log\") is welcome on GrayWolf's GitHub issues.");
     }
     ImGui::EndGroup();
 
@@ -373,15 +406,20 @@ void LoadGamePanel::DrawGameCard(ID3D11Device* Dev)
 void LoadGamePanel::Draw(ID3D11Device* Dev)
 {
     JoinIfDone();
+    if (Next.second != nullptr && !Busy.load())
+    {
+        const auto [Label, Fn] = std::exchange(Next, {});
+        StartWork(Label, Fn);
+    }
     // the side file caught up behind (StartCatchUp): its counts and rows read again once no worker runs
     if (CaughtUp.load() && !Busy.load())
     {
         CaughtUp.store(false);
-        StartWork("counts", &LoadGamePanel::DoRecount);
+        StartWork(CountsLabel, &LoadGamePanel::DoRecount);
     }
     std::string Picked;
     if (UiAsync::Picked("loadgame.folder", Picked)) { SetBuf(GameBuf, sizeof(GameBuf), Picked); Persist(); }
-    if (UiAsync::Picked("loadgame.output", Picked)) { SetBuf(DiskOutBuf, sizeof(DiskOutBuf), Picked); Persist(); }
+    if (UiAsync::Picked("loadgame.output", Picked)) ChooseOutput(Picked);
 
     // One automatic scan on the first frame, on the worker so the window still paints: the sweep
     // takes about two seconds.
@@ -397,8 +435,13 @@ void LoadGamePanel::Draw(ID3D11Device* Dev)
     First.TabItemFlagsOverrideSet = ImGuiTabItemFlags_Leading;
     ImGui::SetNextWindowClass(&First);
     Shown = ImGui::Begin(Theme::ExtractWindow);
-    if (DiskChosenFor != GameBuf) ChooseDiskGame();
-    const bool Busyish = Busy.load();
+    bool Again = false;
+    {
+        std::lock_guard<std::mutex> Lock(Mutex);
+        Again = Disk == nullptr && ChosenAtScan != Scans;
+    }
+    if (DiskChosenFor != GameBuf || Again) ChooseDiskGame();
+    const bool Busyish = Held();
 
     ImGui::BeginDisabled(Busyish);
     DrawGameCard(Dev);

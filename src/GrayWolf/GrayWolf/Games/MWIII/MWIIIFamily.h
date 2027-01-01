@@ -13,6 +13,7 @@
 #include "Games/IW/IWZone.h"
 #include "Games/IW/IwctxReaders.h"
 #include "Games/IW/IwHeadList.h"
+#include "Games/IW/IwLevelNames.h"
 #include "Games/IW/IwBesideZones.h"
 #include "Games/IW/IwSplines.h"
 #include "Games/MWIII/MWIIICamo.h"
@@ -219,6 +220,7 @@ namespace MWIIIFamily
         const char* Id() const override { return S.Id; }
         const char* Title() const override { return S.Title; }
         const char* Engine() const override { return S.Engine; }
+        const LevelNaming* LevelNames() const override { return IwLevelNames::Presence<HashMask>(); }   // PRESENCE/<ZONE>
         std::vector<std::string> Aliases() const override { return S.Aliases; }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return MakeZone(std::string(), S); }
         bool ImagesFromCdn() const override { return true; }

@@ -6,6 +6,7 @@
 // collide as the collision triangles lying on them say, and those collision triangles are not
 // written a second time. Measured on zm_factory against the mod tools' own zm_giant.map.
 
+#include "MapPatchOrder.h"
 #include "MapRadiantJoin.h"
 #include "MapRadiantTextures.h"
 #include "MapScene.h"
@@ -39,6 +40,8 @@ namespace Maps
         size_t DecalsHeaped = 0, DecalsLaid = 0;   // decal triangles over other decals (left to the models), and on the surface itself
         size_t DecalsKnotted = 0, DecalsThinned = 0;   // those left to the models for the points inside them; those laid, once thinned
         size_t CollidesNot = 0;   // drawn triangles whose surface says they collide, on no collision triangle: written nonColliding
+        OrderStats Order;
+        size_t Curves = 0;   // the patches written as the curves they were divided from   // the patches read back from the clip map's order
         JoinStats Join;
         BridgeStats Bridges;
         size_t ConesLeft = 0;   // brushes nothing collides with left as patches: cod2map refuses their shape

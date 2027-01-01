@@ -7,6 +7,7 @@
 
 #include "DiskGame.h"
 #include "ZonekitZone.h"
+#include "Games/IW/IwLevelNames.h"
 #include "Games/IW/IwCamoBook.h"
 #include "Games/IW/IwCamoLayers.h"
 #include "Games/IW/IwctxReaders.h"
@@ -158,6 +159,7 @@ namespace BO7Family
         const char* Id() const override { return S.Id; }
         const char* Title() const override { return S.Title; }
         const char* Engine() const override { return S.Engine; }
+        const LevelNaming* LevelNames() const override { return IwLevelNames::Presence<>(); }   // PRESENCE/<ZONE>
         const char* PartlyTested() const override { return S.PartlyTested; }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override;
         // the large mips on the CDN (its *_cdn.xpak, *_cdn_stub.xpak: XSUBCache)

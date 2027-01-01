@@ -35,6 +35,22 @@ namespace IWSoundAliases
         int LoopingBit = 0;     // the flags' looping bit
         int LoopingBits = 1;    // ... and how many (Infinite Warfare: 3, any set loops)
         int Is3DBit = -1;       // the flags' 3D bit (spatialize), -1: none
+        int Is2DBit = -1;       // ... or the bit set on a 2D alias (Advanced Warfare, WWII)
+        int PausableBit = -1;   // the flags' bit of a sound the game's pause stops
+        // Sledgehammer's (Advanced Warfare, WWII), under the names their exes give them
+        int64_t Priority = -1;      // u8: a voice's rank when one must give way, the higher stays, 255 always
+        // i16: the voices of this alias on one entity, the oldest stopped for one more (never under
+        // 1); from PolyUnlimited up no limit, nor for a looping alias when PolyOneShots
+        int64_t Poly = -1;
+        int PolyUnlimited = 0x7fff;
+        bool PolyOneShots = false;
+        // the chance to play at all, in percent (a float, or a byte); the Probability of these
+        // games is the variant's weight against the others, which has no column
+        int64_t PlaybackPercentage = -1;
+        int PlaybackPercentageBytes = 4;
+        // a gain on the room's reverb level, when the flags' bit says the alias has one
+        int64_t ReverbWetMix = -1;
+        int ReverbWetMixBit = 4;
         // Infinite Warfare: no SoundFile, the storage in the flags (FlagsType: its shift; 0 loaded,
         // 1 hybrid PCM, 2 streamed, 3 primed), 2D/3D by the channel's name (ChannelPan: '2', '3' or
         // '-' per channel, the channel at ChannelShift, 8 bits)

@@ -76,6 +76,12 @@ public:
         return !Out.empty();
     }
     const char* GameId() const { return Disk != nullptr ? Disk->Id() : ""; }
+    // The export folder, each game's own in it (setting disk_out); chosen in Settings > Folders too, "" for the default
+    std::string OutputRoot() const;
+    bool DefaultOutput() const;
+    void ChooseOutput(const std::string& Dir);
+    // Settings > Export formats: the format rows of Formats & options, all of them, a game read or not. Once a frame.
+    void DrawFormatsWindow();
     // "Show in Assets": true once after the button, the caller brings its Assets window forward
     bool ConsumeShowAssets() { return ShowAssets.exchange(false); }
     // ui-record's "loadgame" step (JSON): film (a film's name: its By asset row focused and previewed; a file's name with or without its extension), tab ("asset"/"zone"), query, zonefilter, focus (an asset's name), pick
@@ -87,12 +93,26 @@ public:
     bool Working();
     // its worker still on a job (reading an install, indexing, exporting)
     bool JobRunning() const { return Busy.load(); }
+    // What closing GrayWolf now would stop, "An export is running" or "An index is being made"; empty: nothing that has to be done again
+    const char* Stopped() const;
+    // The log of the last export of this game to the export folder, empty for none
+    std::string ExportLog();
+    // The Library's file at Path is the last preview's: exported as By asset's row is, with the formats chosen
+    bool PreviewedAt(const std::string& Path) const;
+    void ExportPreviewed();
+    // the rows By asset has to search in
+    size_t AssetsListed() const { std::lock_guard<std::mutex> Lock(Mutex); return DiskAssets ? DiskAssets->Rows.size() : 0; }
+    // the index's side files being caught up behind, or their rows still to be read again
+    bool CatchUpRunning() const { return CatchingUp.load() || CaughtUp.load(); }
     // A spinner or a progress bar was drawn this frame: ui-record times the waits without one
     bool ShowedProgress() const { return DrewIndicator; }
 
 private:
     // Long operations run on a worker so the UI keeps drawing; Busy gates every control.
     void StartWork(const char* Label, void (LoadGamePanel::*Fn)());
+    // A worker runs whose end the controls wait for; the counts read again behind are not (StartWork waits its turn)
+    bool Held() const;
+    std::pair<const char*, void (LoadGamePanel::*)()> Next{};
     void JoinIfDone();
 
     // Writes the current choices to the shared settings file so the next session starts where this
@@ -120,11 +140,16 @@ private:
     void DrawFolderField();
     // The two ways to pick: by asset (the install index searched) and by zone or map
     void DrawAssetTab();
+    void DrawResultsLine(const DiskGame::ZoneIndex* Ix);
     void DrawZoneTab();
     // The bar at the bottom: what is picked, where it goes, "Formats & options", Export (and why
     // not); the last export's result above it
     void DrawExportBar();
     void DrawOptions();
+    // The kinds the tab shown would export: those ticked, or those of the assets picked
+    std::set<DiskGame::Kind> KindsWanted() const;
+    // By asset with nothing picked: the row highlighted, which Export takes; -1 none
+    int HighlightedRow() const;
     // The languages exported (Languages::SettingKey), beside the install's as its launcher says
     void DrawLanguages();
     void DrawLastRun();
@@ -132,8 +157,11 @@ private:
     // (with what the zones only the game's CDN hold define, ZoneIndex::OnCdn)
     // and the film files of the game's folder (FolderFilmsOf, waited for), listed with or without an index
     void KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vector<DiskGame::CdnAsset> Cdn, const std::string& Install);
-    // The search's rows for the query and kinds now, rebuilt when either changes
-    void Search();
+    struct AssetRows;
+    // The search's rows for the query and kinds now, rebuilt when either changes. In the rows and index the
+    // caller draws from, never read again here: a worker may publish others in between (KeepIndex), whose
+    // hits would be past the end of the caller's.
+    void Search(const std::shared_ptr<const AssetRows>& Rows, const DiskGame::ZoneIndex* Ix);
     // Worker: one asset exported alone to the preview folder (PreviewWanted)
     void DoPreview();
     // Worker: the camos the previewed model can wear, its zone read for it and kept for the next one
@@ -164,6 +192,8 @@ private:
     std::atomic<bool> CatchUpCancel{false};
     std::set<std::string> CatchUpTried;     // "<game>|<install>", under Mutex
     std::string CatchUpStep;                // what it is doing, under Mutex
+    // A zone ticked or not by the user (Mutex held): not one kept from last time any more
+    void TickZone(size_t Z, bool On);
     // The zone list's table: a zone's tick, its level name, its asset count; sortable, filtered
     void DrawZoneTable(std::vector<uint32_t>& Visible);
     // Worker: a sample of each kind exported and measured (DiskGame::Sizes)
@@ -182,7 +212,7 @@ private:
     void DrawEstimate(const std::string& Target);
 
     // Guards Log, Status, Installs and the export's progress against the worker thread.
-    std::mutex Mutex;
+    mutable std::mutex Mutex;
     std::vector<std::string> Log;
     std::string Status;
 
@@ -207,15 +237,19 @@ private:
     bool GameEditing = false;      // the game folder's field has the keyboard
     // the output folder exists, its export log too: looked up on a worker, never by the frame
     UiAsync::Cached<std::pair<bool, bool>> OutputState;
+    UiAsync::Cached<bool> LogState;   // the Help menu's, likewise
     // the install's languages as its launcher's files say (Languages::OfInstall), read on a worker
     UiAsync::Cached<Languages::Detected> InstallLanguage;
     // the Black Ops III Mod Tools tree the mod_tools setting writes into (ModToolsTree::Resolve), or
     // "!" and why there is none, looked for on a worker
     UiAsync::Cached<std::string> ModToolsFound;
     std::string InstallDiskId;     // the disk reader the detected install names (GameInstalls)
+    int Scans = 0, ChosenAtScan = 0;   // looked for games so many times (under Mutex): a folder no game was found in is looked at again
     std::string InstallPath;       // that install's folder: its reader holds while the folder is unchanged
 
     char GameBuf[512]{};           // ImGui needs writable char buffers
+    std::string NoGameIn;          // the folder already said to hold no game,
+    int NoGameShown = 0;           // the frames left to scroll to it (the panel's height is known a frame later)
     char DiskOutBuf[512]{};
     std::vector<uint8_t> DiskKindFlags;          // parallel to DiskGame::Kinds
     // The zone list, a flag per zone, and the "<game>|<folder>|<settings>" it was read for: another
@@ -225,12 +259,17 @@ private:
     // parallel to DiskZoneNames: its level name (DiskGame::LevelNames, "" for none) and what the
     // install index lists in it per kind (DiskZoneCounted: an index was found or built)
     std::vector<std::string> DiskZoneLevels;
+    // parallel to DiskZoneNames: ticked as the settings had it, not by the user since GrayWolf started
+    // (ZonesTicked: those that were, "<game>|<zone>", for a list read again)
+    std::vector<uint8_t> DiskZoneKept;
+    std::set<std::string> ZonesTicked;
     // parallel to DiskZoneNames: its group in the list, 1 a level's own zone (the shortest name of
     // the zones that level names), 2 shared content, 3 a language or a variant of a level's zone
     std::vector<int> DiskZoneGroups;
     std::vector<std::map<DiskGame::Kind, size_t>> DiskZoneCounts;
     bool DiskZoneCounted = false;
     std::vector<uint64_t> DiskZoneFootprints;    // parallel to DiskZoneNames, from the install index
+    std::vector<uint64_t> DiskZoneSizes;         // the same, an archive's the file's own (the list's last column)
     // parallel to DiskZoneNames: a zone only the game's CDN holds (PackedZones::ListedOnCdn),
     // downloaded when exported, never indexed
     std::vector<uint8_t> DiskZoneOnCdn;
@@ -271,7 +310,7 @@ private:
         // (zone, its index in ZoneIndex::Defined(zone)), or (OnCdn, its index in Cdn)
         std::vector<std::pair<uint32_t, uint32_t>> Rows;
         std::vector<std::string> Lower;
-        std::vector<int16_t> Weapons;   // beside Lower: the weapon each names (ZoneIndex::Weapons), or none
+        std::vector<InGameNames::Found> Named;   // beside Lower: the weapon, operator, camo and level each names (ZoneIndex::Names)
         // the assets of the zones only the game's CDN holds (ZoneIndex::OnCdn), after the index's
         static constexpr uint32_t OnCdn = 0xFFFFFFFFu;
         std::vector<DiskGame::CdnAsset> Cdn;
@@ -322,7 +361,7 @@ private:
     uint64_t AssetMatchesPickedAt = ~0ull;       // this AssetPicks.Version
     size_t AssetHitZones = 0;                    // the zones the hits are in
     std::string AssetSearchedFor;                // the query and chips AssetHits answer
-    const AssetRows* AssetSearchedIn = nullptr;
+    std::shared_ptr<const AssetRows> AssetSearchedIn;   // held: other rows cannot come at its address
     // what the asset tab exports: a flag per row of the rows they were made in (300k picked at once
     // is a pass over bytes, not 300k set inserts), the kinds counted as they change
     struct RowPicks
@@ -339,11 +378,17 @@ private:
         const DiskGame::AssetId& Asset(uint32_t R) const { return Rows->Id(Ix.get(), R); }
         void Set(uint32_t R, bool Pick);
         void Clear();
+        void Add(const DiskGame::Selection& Assets);
         // onto other rows (an index rebuilt): the same assets picked in them
         void Rebind(std::shared_ptr<const AssetRows> NewRows, std::shared_ptr<const DiskGame::ZoneIndex> NewIx);
         DiskGame::Selection Assets() const;
     };
     RowPicks AssetPicks;
+    std::map<std::string, DiskGame::Selection> PicksOf;   // "<game>|<folder>" -> its picks, while another game is looked at
+    // the first row shown, for the list to stay where it is when other rows come in
+    DiskGame::AssetId TopAsset;
+    int TopRow = -1;
+    float RowHeight = 0.0f;
     int AssetFocus = -1;                         // the row shown in the side pane (index into Rows)
     bool ExportByAsset = true;                   // the tab shown: what the bar exports
     int WantTab = -1;                            // a tab to select on the next frame (0 asset, 1 zone)
@@ -354,6 +399,7 @@ private:
     std::string FilmWanted;
     void OpenWantedFilm(const AssetRows* Rows, const DiskGame::ZoneIndex* Ix);
     int ZoneGroup = 0;                           // 0 all, 1 maps, 2 shared, 3 languages
+    bool ResultOpen = false;                     // a short panel: the last result shown whole
     float BarHeight = 120.0f;                    // the export bar's height, last frame's
     bool OpenOptions = false;
     bool OpenLanguages = false;   // the Languages list dropped down at its next draw (ui-record)
@@ -383,6 +429,7 @@ private:
         std::string Headline, Detail, OutDir, RunLog;
         std::vector<std::string> ZoneErrors;
         size_t Failures = 0, Written = 0;
+        bool NoTextures = false;   // models written, their textures turned off
         // by cause (DiskGame::Causes): what did not go, and what the install does not hold (not a failure)
         size_t Absent = 0;
         std::vector<std::pair<size_t, std::string>> Causes, AbsentCauses;
@@ -401,3 +448,6 @@ private:
     DiskGame::Eta DiskEta;                       // this run's ETA, fed under Mutex too
     std::string DiskEtaText = "estimating...";
 };
+
+// Shows Settings > Export formats from the next frame (the Settings menu's entry)
+void OpenFormatsWindow();

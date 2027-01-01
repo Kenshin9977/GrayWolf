@@ -120,7 +120,7 @@ namespace
 
     std::string ProblemText(const std::filesystem::path& Dir, const std::string& Why)
     {
-        return std::format("the downloads folder {} cannot be written ({}): choose another one (Load Game's \"Downloads folder\", the setting "
+        return std::format("the downloads folder {} cannot be written ({}): choose another one (Settings > Folders, the setting "
                            "cdn_dir, or --cdn-dir)", Utf8(Dir), Why);
     }
 

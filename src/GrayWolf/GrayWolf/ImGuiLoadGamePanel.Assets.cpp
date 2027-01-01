@@ -45,6 +45,8 @@ namespace
         return S;
     }
 
+    bool Same(const DiskGame::AssetId& A, const DiskGame::AssetId& B) { return A.K == B.K && A.Name == B.Name; }
+
     // "Oct 26": the day a file was last written
     std::string FileDay(const std::string& Path)
     {
@@ -102,8 +104,8 @@ namespace
 
 // Worker (the zone list's, an index build's, an export's): the index kept, one row per asset at
 // the first zone defining it, each name in lower case for the search, its display name after it
-// when the index has one ("sat_camo_prestige_183 (rosette)": a camo found by either), and the weapon
-// it names (WeaponNames: "sat_vm_ar_kite_idle" found by AK-27); and first the film files of the game's
+// when the index has one ("sat_camo_prestige_183 (rosette)": a camo found by either), and the weapon,
+// operator, camo and level it names (InGameNames: "sat_vm_ar_kite_idle" found by AK-27); and first the film files of the game's
 // folder, which need no index (their listing waited for: a second, started with the zone list)
 void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vector<DiskGame::CdnAsset> Cdn, const std::string& Install)
 {
@@ -123,15 +125,15 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vect
             Rows->FilmIds.push_back({ DiskGame::Kind::Video, Name });
             Rows->Rows.emplace_back(AssetRows::InFolder, F);
             Rows->Lower.push_back(Lower(Name));
-            Rows->Weapons.push_back((int16_t)WeaponNames::None);
+            Rows->Named.emplace_back();
         }
     }
     if (Shared)
     {
         Rows->Rows.reserve(Shared->Entries + FileCount);
         Rows->Lower.reserve(Shared->Entries + FileCount);
-        Rows->Weapons.reserve(Shared->Entries + FileCount);
-        const WeaponNames::Table& Weapons = Shared->Weapons();
+        Rows->Named.reserve(Shared->Entries + FileCount);
+        const InGameNames::Table& InGame = Shared->Names();
         const bool Labelled = Shared->Labelled();
         for (size_t Z = 0; Z < Shared->Zones().size(); Z++)
         {
@@ -144,7 +146,7 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vect
                 Rows->Rows.emplace_back((uint32_t)Z, (uint32_t)I);
                 const std::string Label = Labelled ? Shared->Label(Defined[I]) : std::string();
                 Rows->Lower.push_back(Lower(Label.empty() ? Defined[I].Name : Defined[I].Name + " (" + Label + ")"));
-                Rows->Weapons.push_back((int16_t)Weapons.Find(Defined[I].Name));
+                Rows->Named.push_back(InGame.Find(Defined[I].Name));
             }
         }
         // then the models of the zones only the game's CDN holds, as their names tell
@@ -153,7 +155,7 @@ void LoadGamePanel::KeepIndex(std::unique_ptr<DiskGame::ZoneIndex> Ix, std::vect
         {
             Rows->Rows.emplace_back(AssetRows::OnCdn, C);
             Rows->Lower.push_back(Lower(Rows->Cdn[C].Id.Name));
-            Rows->Weapons.push_back((int16_t)Weapons.Find(Rows->Cdn[C].Id.Name));
+            Rows->Named.push_back(InGame.Find(Rows->Cdn[C].Id.Name));
         }
         Day = FileDay(Shared->File);
     }
@@ -196,9 +198,14 @@ void LoadGamePanel::RowPicks::Rebind(std::shared_ptr<const AssetRows> NewRows, s
     Count = 0;
     Kinds.clear();
     Version++;
-    if (Kept.empty() || !Rows) return;
+    Add(Kept);
+}
+
+void LoadGamePanel::RowPicks::Add(const DiskGame::Selection& Assets)
+{
+    if (Assets.empty() || !Rows) return;
     for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size(); R++)
-        if (Kept.count(Asset(R))) Set(R, true);
+        if (Assets.count(Asset(R))) Set(R, true);
 }
 
 DiskGame::Selection LoadGamePanel::RowPicks::Assets() const
@@ -211,19 +218,12 @@ DiskGame::Selection LoadGamePanel::RowPicks::Assets() const
 
 // The rows matching the query, the kinds on and "picked only"; the counts per kind before the
 // kinds are applied (the chips show them). Nothing is done while none of these changed.
-void LoadGamePanel::Search()
+void LoadGamePanel::Search(const std::shared_ptr<const AssetRows>& Rows, const DiskGame::ZoneIndex* Ix)
 {
-    std::shared_ptr<const AssetRows> Rows;
-    std::shared_ptr<const DiskGame::ZoneIndex> Ix;
-    {
-        std::lock_guard<std::mutex> Lock(Mutex);
-        Rows = DiskAssets;
-        Ix = DiskIndex;
-    }
     std::string Key = std::string(AssetQueryBuf) + "|" + (AssetPickedOnly ? "picked " + std::to_string(AssetPicks.size()) : std::string()) + "|";
     for (const DiskGame::Kind K : AssetKindsOff) Key += std::to_string((int)K) + ",";
-    if (Rows.get() == AssetSearchedIn && Key == AssetSearchedFor) return;
-    AssetSearchedIn = Rows.get();
+    if (Rows == AssetSearchedIn && Key == AssetSearchedFor) return;
+    AssetSearchedIn = Rows;
     AssetSearchedFor = Key;
     AssetHits.clear();
     AssetMatches.clear();
@@ -233,14 +233,14 @@ void LoadGamePanel::Search()
     AssetHitZones = 0;
     if (!Rows) return;
 
-    static const WeaponNames::Table NoWeapons;   // film files alone: no index, no weapon
-    const WeaponNames::Query Query(Ix ? Ix->Weapons() : NoWeapons, AssetQueryBuf);
+    static const InGameNames::Table NoNames;   // film files alone: no index, no name
+    const InGameNames::Query Query(Ix ? Ix->Names() : NoNames, AssetQueryBuf);
     std::vector<uint8_t> ZoneSeen(Ix ? Ix->Zones().size() : 0, 0);
     for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size(); R++)
     {
-        if (!Query.Empty() && !Query.Matches(Rows->Lower[R], Rows->Weapons[R])) continue;
+        if (!Query.Empty() && !Query.Matches(Rows->Lower[R], Rows->Named[R])) continue;
         const uint32_t Z = Rows->Rows[R].first;
-        const DiskGame::AssetId& A = Rows->Id(Ix.get(), R);
+        const DiskGame::AssetId& A = Rows->Id(Ix, R);
         if (AssetPickedOnly && !AssetPicks.Has(R)) continue;
         AssetHitKinds[A.K]++;
         if (AssetKindsOff.count(A.K)) continue;
@@ -252,11 +252,48 @@ void LoadGamePanel::Search()
     }
     // by kind (models first, as DiskGame::Kinds orders them), then by name
     std::sort(AssetHits.begin(), AssetHits.end(), [&](uint32_t A, uint32_t B) {
-        const DiskGame::Kind Ka = Rows->Id(Ix.get(), A).K;
-        const DiskGame::Kind Kb = Rows->Id(Ix.get(), B).K;
+        const DiskGame::Kind Ka = Rows->Id(Ix, A).K;
+        const DiskGame::Kind Kb = Rows->Id(Ix, B).K;
         if (Ka != Kb) return Ka < Kb;
         return Rows->Lower[A] < Rows->Lower[B];
     });
+}
+
+// How many results there are and, on the same line for the list to stay where it is, what the index still
+// lacks: its side files catching up behind (StartCatchUp; what they list comes when each ends), or to be asked for
+void LoadGamePanel::DrawResultsLine(const DiskGame::ZoneIndex* Ix)
+{
+    std::string Text = Thousands(AssetHitsTotal) + " results";
+    if (AssetHitZones) Text += " in " + Thousands(AssetHitZones) + " zones";
+    if (AssetHitsTotal > AssetHits.size()) Text += ": showing the first " + Thousands(AssetHits.size()) + ", type more of the name to narrow it";
+    const bool Updating = CatchingUp.load();
+    const bool Lacks = !Updating && Ix && (!Ix->EffectsKept() || !Ix->SoundsKept()) && !Held() && !CaughtUp.load();
+    if (!Updating && !Lacks) return CutText(Text, ImGui::GetContentRegionAvail().x);
+
+    const std::string Missing = !Ix || Updating ? std::string() : Ix->EffectsKept() ? "sounds" : Ix->SoundsKept() ? "effects" : "sounds and effects";
+    std::string Note, Button = Updating ? "Stop##catchup" : "List the " + Missing;
+    if (Updating)
+    {
+        std::lock_guard<std::mutex> Lock(Mutex);
+        Note = "\xC2\xB7  Updating the index: " + CatchUpStep;
+    }
+    else Note = "\xC2\xB7  The " + Missing + " are not listed yet.";
+    const float Room = ImGui::GetContentRegionAvail().x - ButtonRoom(Button.c_str()) - ImGui::GetStyle().ItemSpacing.x;
+    const float NoteRoom = std::min(ImGui::CalcTextSize(Note.c_str()).x, std::max(ImGui::GetFontSize() * 14.0f, Room - ImGui::CalcTextSize(Text.c_str()).x));
+    CutText(Text, Room - NoteRoom);
+    ImGui::SameLine();
+    CutText(Note, NoteRoom);
+    ImGui::SameLine();
+    const bool Hit = ImGui::SmallButton(Button.c_str());
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(Updating ? "What was read is kept: it goes on from there next time" : "Reads the zones once, in the background");
+    if (!Hit) return;
+    if (Updating) return CatchUpCancel.store(true);
+    const std::string Install = GameBuf;
+    {
+        std::lock_guard<std::mutex> Lock(Mutex);
+        CatchUpTried.erase(std::string(Disk->Id()) + "|" + Install);
+    }
+    StartCatchUp(*Disk, DiskOptions(*Disk, Install), Install);
 }
 
 void LoadGamePanel::DrawAssetTab()
@@ -271,21 +308,43 @@ void LoadGamePanel::DrawAssetTab()
     std::shared_ptr<const AssetRows> Rows;
     std::shared_ptr<const DiskGame::ZoneIndex> Ix;
     size_t ZoneCount = 0;
+    DiskGame::Selection Back;
     {
         std::lock_guard<std::mutex> Lock(Mutex);
         Rows = DiskAssets;
         Ix = DiskIndex;
         ZoneCount = DiskZoneNames.size();
-        // the picks belong to the zone list they were made in: another game or folder starts over
+        // the picks belong to the game they were made in: kept while another one is looked at
         if (AssetPicksFor != DiskZonesFor)
         {
+            const auto GameOf = [](const std::string& For) { return For.substr(0, For.find('|', For.find('|') + 1)); };
+            PicksOf[GameOf(AssetPicksFor)] = AssetPicks.Assets();
+            Back = std::move(PicksOf[GameOf(DiskZonesFor)]);
             AssetPicks.Clear();
             AssetFocus = -1;
+            TopRow = -1;
             AssetPicksFor = DiskZonesFor;
             AssetSearchedFor.clear();
         }
     }
-    if (AssetPicks.Rows != Rows) AssetPicks.Rebind(Rows, Ix);   // an index rebuilt: the same assets picked in it
+    // the rows read again behind: not while a click is under way, which goes to the row it began on
+    if (AssetPicks.Rows && Rows && AssetPicks.Rows != Rows && Back.empty() && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+    {
+        Rows = AssetPicks.Rows;
+        Ix = AssetPicks.Ix;
+    }
+    if (AssetPicks.Rows != Rows)   // an index rebuilt: the same assets picked in it, the same one highlighted
+    {
+        if (AssetFocus >= 0 && AssetPicks.Rows && Rows && AssetFocus < (int)AssetPicks.Rows->Rows.size())
+        {
+            const DiskGame::AssetId Focused = AssetPicks.Asset((uint32_t)AssetFocus);
+            AssetFocus = -1;
+            for (uint32_t R = 0; R < (uint32_t)Rows->Rows.size() && AssetFocus < 0; R++)
+                if (Same(Rows->Id(Ix.get(), R), Focused)) AssetFocus = (int)R;
+        }
+        AssetPicks.Rebind(Rows, Ix);
+    }
+    AssetPicks.Add(Back);
     if (!FilmWanted.empty()) OpenWantedFilm(Rows.get(), Ix.get());
     // the film files of the game's folder are listed without an index
     const bool Listed = Rows && !Rows->Rows.empty();
@@ -345,7 +404,7 @@ void LoadGamePanel::DrawAssetTab()
         ImGui::Spacing();
         ImGui::TextDisabled("Just want a whole map?");
         ImGui::SameLine();
-        if (ImGui::SmallButton("Browse by zone / map")) WantTab = 1;
+        if (ImGui::SmallButton("Pick by zone / map")) WantTab = 1;
         ImGui::SameLine();
         ImGui::TextDisabled("(no index needed)");
         return;
@@ -360,64 +419,33 @@ void LoadGamePanel::DrawAssetTab()
         ImGui::PopTextWrapPos();
     }
 
-    Search();
-    // the side files catching up behind (StartCatchUp): what they list comes when each ends
-    if (CatchingUp.load())
-    {
-        std::string Step;
-        {
-            std::lock_guard<std::mutex> Lock(Mutex);
-            Step = CatchUpStep;
-        }
-        ImGui::TextDisabled("Updating the index in the background: %s", Step.c_str());
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Stop##catchup")) CatchUpCancel.store(true);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("What was read is kept: it goes on from there next time");
-    }
-    else if (Ix && (!Ix->EffectsKept() || !Ix->SoundsKept()) && !Busy.load())
-    {
-        const std::string Missing = Ix->EffectsKept() ? "sounds" : Ix->SoundsKept() ? "effects" : "sounds and effects";
-        ImGui::TextDisabled("The %s are not listed yet.", Missing.c_str());
-        ImGui::SameLine();
-        if (ImGui::SmallButton(("List the " + Missing).c_str()))
-        {
-            const std::string Install = GameBuf;
-            {
-                std::lock_guard<std::mutex> Lock(Mutex);
-                CatchUpTried.erase(std::string(Disk->Id()) + "|" + Install);
-            }
-            StartCatchUp(*Disk, DiskOptions(*Disk, Install), Install);
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reads the zones once, in the background");
-    }
+    const bool Swapped = AssetSearchedIn && AssetSearchedIn != Rows;
+    Search(Rows, Ix.get());
     // the side pane beside the list in a wide window, under it in a narrow one
     const ImVec2 Room = ImGui::GetContentRegionAvail();
     const bool Wide = Room.x > ImGui::GetFontSize() * 50.0f;
     const float Pane = std::min(ImGui::GetFontSize() * 22.0f, Room.x * 0.38f);
     // nothing clicked or picked yet: the list takes the room, a line under it says what to do
+    static const char* const Hint = "Tick to pick for export (Shift+click: every row between), click a name to see where it is, double-click to preview.";
+    const float HintRoom = ImGui::CalcTextSize(Hint, nullptr, false, Room.x).y + ImGui::GetStyle().ItemSpacing.y;
     const bool ShowPane = (AssetFocus >= 0 && AssetFocus < (int)Rows->Rows.size()) || !AssetPicks.empty();
-    ImGui::BeginChild("##assetlist", !ShowPane ? ImVec2(0, -ImGui::GetTextLineHeightWithSpacing())
+    ImGui::BeginChild("##assetlist", !ShowPane ? ImVec2(0, -HintRoom)
                                      : Wide    ? ImVec2(-Pane - ImGui::GetStyle().ItemSpacing.x, 0)
                                                : ImVec2(0, Room.y * 0.62f));
     {
         // the search, "picked only", the kinds as chips with their counts
         const std::string PickedLabel = "Picked only (" + Thousands(AssetPicks.size()) + ")";
-        ImGui::SetNextItemWidth(-(ImGui::CalcTextSize(PickedLabel.c_str()).x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x * 2));
-        ImGui::InputTextWithHint("##assetquery", "Search by name or weapon: AK-47, zombie, nuketown\xE2\x80\xA6", AssetQueryBuf, sizeof(AssetQueryBuf));
+        ImGui::SetNextItemWidth(-(ImGui::CalcTextSize(PickedLabel.c_str()).x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::GetStyle().ItemSpacing.x));
+        ImGui::InputTextWithHint("##assetquery", "Search by name, weapon, operator, map or camo: AK-47, zombie, nuketown\xE2\x80\xA6", AssetQueryBuf, sizeof(AssetQueryBuf));
         ImGui::SameLine();
         ImGui::Checkbox(PickedLabel.c_str(), &AssetPickedOnly);
-        const float Right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
         bool First = true;
         for (const auto& [K, N] : AssetHitKinds)
         {
             const bool On = !AssetKindsOff.count(K);
             const std::string Label = DiskGame::KindFolder(K) + "  " + Thousands(N) + "##chip" + std::to_string((int)K);
             const float Width = ImGui::CalcTextSize(Label.c_str(), nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2;
-            if (!First)
-            {
-                ImGui::SameLine();
-                if (ImGui::GetCursorScreenPos().x + Width > Right) ImGui::NewLine();
-            }
+            if (!First) SameLineIfRoom(Width);
             First = false;
             if (!On)
             {
@@ -431,13 +459,7 @@ void LoadGamePanel::DrawAssetTab()
             }
             if (!On) ImGui::PopStyleColor(2);
         }
-        if (AssetHitsTotal > AssetHits.size())
-            ImGui::TextDisabled("%s results in %s zones: showing the first %s, type more of the name to narrow it",
-                                Thousands(AssetHitsTotal).c_str(), Thousands(AssetHitZones).c_str(), Thousands(AssetHits.size()).c_str());
-        else if (AssetHitZones)
-            ImGui::TextDisabled("%s results in %s zones", Thousands(AssetHitsTotal).c_str(), Thousands(AssetHitZones).c_str());
-        else
-            ImGui::TextDisabled("%s results", Thousands(AssetHitsTotal).c_str());
+        DrawResultsLine(Ix.get());
         // how many results are picked, the ones past the list's cap too (the header's box)
         if (AssetMatchesPickedAt != AssetPicks.Version)
         {
@@ -471,6 +493,14 @@ void LoadGamePanel::DrawAssetTab()
                 for (const uint32_t R : AssetMatches) AssetPicks.Set(R, On);
             }, "Every result of this search and these kinds");
             const PickList::List Picks{ PickList::Checks, (int)AssetHits.size(), [&](int Row, bool On) { AssetPicks.Set(AssetHits[Row], On); } };
+            // other rows came in (the index read again): the one at the top stays there
+            if (Swapped && TopRow > 0 && RowHeight > 0)
+                for (int Row = 0; Row < (int)AssetHits.size(); Row++)
+                    if (Same(Rows->Id(Ix.get(), AssetHits[Row]), TopAsset))
+                    {
+                        ImGui::SetScrollY(ImGui::GetScrollY() + (float)(Row - TopRow) * RowHeight);
+                        break;
+                    }
             PickList::Rows(Picks, [&](ImGuiListClipper& Clipper) {
                 while (Clipper.Step())
                     for (int Row = Clipper.DisplayStart; Row < Clipper.DisplayEnd; Row++)
@@ -515,7 +545,10 @@ void LoadGamePanel::DrawAssetTab()
                             if (const std::string Tip = Cdn ? CdnZoneTip() : FilmTip(W); !Tip.empty()) ImGui::SetTooltip("%s", Tip.c_str());
                         ImGui::PopID();
                     }
+                RowHeight = Clipper.ItemsHeight;
             });
+            TopRow = RowHeight > 0 && !AssetHits.empty() ? std::clamp((int)(ImGui::GetScrollY() / RowHeight), 0, (int)AssetHits.size() - 1) : -1;
+            if (TopRow >= 0) TopAsset = Rows->Id(Ix.get(), AssetHits[TopRow]);
             ImGui::PopStyleVar();
             ImGui::EndTable();
         }
@@ -523,7 +556,9 @@ void LoadGamePanel::DrawAssetTab()
     ImGui::EndChild();
     if (!ShowPane)
     {
-        ImGui::TextDisabled("Tick to pick for export (Shift+click: every row between), click a name to see where it is, double-click to preview.");
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", Hint);
+        ImGui::PopTextWrapPos();
         return;
     }
     if (Wide) ImGui::SameLine();
@@ -645,7 +680,7 @@ void LoadGamePanel::DrawAssetTab()
 
 void LoadGamePanel::StartPreview(const DiskGame::AssetId& A, const std::string& Zone)
 {
-    if (Busy.load()) return;
+    if (Held()) return;
     PreviewWanted = A;
     PreviewZone = Zone;
     CamoWanted.clear();

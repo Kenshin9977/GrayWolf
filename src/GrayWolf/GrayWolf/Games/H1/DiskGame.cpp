@@ -138,16 +138,19 @@ namespace
     }
 
     // snd_alias_t (0xf8, zonetool's H1 Structs.hpp): subtitle 8, secondary 0x10, SoundFile 0x20,
-    // volumes 0x44/0x48, pitches 0x50/0x54, distances 0x58/0x5c, flags 0x64 (looping 0, spatializedIs3D 7),
-    // probability 0x78, center 0x90, start delay 0x94, envelope 0xa0/0xa4, allowDoppler 0xe4; the list's
+    // volumes 0x44/0x48, pitches 0x50/0x54, distances 0x58/0x5c, flags 0x64 (looping 0, 2D 7),
+    // center 0x90, start delay 0x94, envelope 0xa0/0xa4, allowDoppler 0xe4; the list's
     // count a byte at 0x18; a primed SoundFile's LoadedSound at 8
+    // By the exe's setter, a field by its column's name: 0x441b71 sets flags bit 7 for "2d";
+    // priority u8 0x37, poly i16 0x30 (174, every voice: no limit), playbackPercentage u8 0x74 (h1_mp64_ship, 0x441888..0x441c0d); probability 0x78 is the variant's weight
     IWSoundAliases::Layout AliasLayout()
     {
         IWSoundAliases::Layout L;
         L.ListCount = 0x18, L.ListCountBytes = 1, L.Size = 0xf8;
         L.Subtitle = 8, L.Secondary = 0x10, L.SoundFile = 0x20, L.VolMin = 0x44, L.VolMax = 0x48, L.PitchMin = 0x50, L.PitchMax = 0x54;
-        L.DistMin = 0x58, L.DistMax = 0x5c, L.Flags = 0x64, L.Is3DBit = 7, L.Probability = 0x78, L.CenterPercentage = 0x90;
+        L.DistMin = 0x58, L.DistMax = 0x5c, L.Flags = 0x64, L.Is2DBit = 7, L.CenterPercentage = 0x90;
         L.StartDelay = 0x94, L.EnvelopMin = 0xa0, L.EnvelopMax = 0xa4, L.AllowDoppler = 0xe4;
+        L.Priority = 0x37, L.Poly = 0x30, L.PolyUnlimited = 174, L.PlaybackPercentage = 0x74, L.PlaybackPercentageBytes = 1;
         L.PrimedLoaded = 8;
         return L;
     }

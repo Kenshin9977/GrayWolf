@@ -9,6 +9,9 @@
 #include "UiAsync.h"
 
 #include "imgui.h"
+#ifdef GW_UI_TESTS
+#include "imgui_internal.h"
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -36,8 +39,56 @@ bool ContainsNoCase(const std::string& Haystack, const char* Needle)
     return It != Haystack.end();
 }
 
-// a sentence that says what does not work, in orange, wrapped
-static void DrawWarning(std::string Text)
+void ShowFolder(const std::string& Dir)
+{
+    UiAsync::Run("create " + Dir, [Dir] {
+        std::error_code Ec;
+        std::filesystem::create_directories(Strings::ToUnicodeString(Dir), Ec);
+        UiAsync::OpenInShell(Dir);
+    });
+}
+
+void SameLineIfRoom(float Width)
+{
+    // (looked at from the line's start: a SameLine taken back would count its space in the window's width)
+    const float Right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + Width <= Right) ImGui::SameLine();
+}
+
+float ValueComboWidth() { return std::min(ImGui::GetFontSize() * 20.0f, ImGui::GetContentRegionAvail().x); }
+
+#ifdef GW_UI_TESTS
+std::vector<CutCombo>& CutCombos()
+{
+    static std::vector<CutCombo> Cut;
+    std::erase_if(Cut, [](const CutCombo& C) { return C.Frame < ImGui::GetFrameCount() - 1; });
+    return Cut;
+}
+#endif
+
+bool BeginValueCombo(const char* Id, const std::string& Value, int Flags)
+{
+    const ImGuiStyle& St = ImGui::GetStyle();
+    const ImVec2 At = ImGui::GetCursorScreenPos();
+    const float Width = ImGui::CalcItemWidth();
+    const float Over = ImGui::CalcTextSize(Value.c_str()).x - (Width - ImGui::GetFrameHeight() - St.FramePadding.x);   // (the arrow's square)
+#ifdef GW_UI_TESTS
+    if (Over > 1.0f) CutCombos().push_back({ ImGui::GetCurrentWindow()->RootWindow->Name, Value, Over, At.x, At.y, At.x + Width, At.y + ImGui::GetFrameHeight(), ImGui::GetFrameCount() });
+#else
+    (void)At;
+#endif
+    const bool Open = ImGui::BeginCombo(Id, Value.c_str(), Flags);
+    if (!Open && Over > 1.0f && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Value.c_str());
+    return Open;
+}
+
+void CentreButtons(int Count, float Width)
+{
+    const float Row = Width * (float)Count + ImGui::GetStyle().ItemSpacing.x * (float)(Count - 1);
+    ImGui::SetCursorPosX((ImGui::GetWindowWidth() - Row) * 0.5f);
+}
+
+void DrawWarning(std::string Text)
 {
     Text[0] = (char)std::toupper((unsigned char)Text[0]);
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.6f, 0.3f, 1.0f));
@@ -62,7 +113,9 @@ bool CdnFolderRow()
         if (ImGui::SmallButton("Use default##cdndir")) CdnObjects::ChooseDir("");
     }
     ImGui::SameLine();
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(Dir.c_str());
+    ImGui::PopTextWrapPos();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", Dir.c_str(), Tip);
     // looked at on a worker: the drive may be asleep
     const std::string Problem = State.Get(Dir, 3.0, [] { return CdnObjects::DirProblem(); });
@@ -74,35 +127,6 @@ bool CdnFolderRow()
 void TakePickedCdnFolder()
 {
     if (std::string Picked; UiAsync::Picked("cdn.dir", Picked)) CdnObjects::ChooseDir(Picked);
-}
-
-void TempFolderRow()
-{
-    static UiAsync::Cached<std::string> State;
-    const std::string Dir = TempFolder::Dir();
-    const char* const Tip = "Where GrayWolf keeps its install indexes, extracted zones, previews and other temporary files, on any drive.\n"
-                            "Used from the next start. Nothing is moved: to keep what is already made, close GrayWolf and move\n"
-                            "the greyhound_* folders from the old folder to the new one; else they are made again.";
-    if (ImGui::SmallButton("Temporary files folder\xE2\x80\xA6##tempdir"))
-        UiAsync::PickFolder("temp.dir", "Select where to keep GrayWolf's temporary files", Dir);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Tip);
-    if (!TempFolder::DefaultDir())
-    {
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Use default##tempdir")) TempFolder::ChooseDir("");
-    }
-    ImGui::SameLine();
-    ImGui::TextUnformatted(Dir.c_str());
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", Dir.c_str(), Tip);
-    // looked at on a worker: the drive may be asleep
-    const std::string Problem = State.Get(Dir, 3.0, [] { return TempFolder::DirProblem(); });
-    if (const std::string Note = TempFolder::Note(Problem); !Note.empty()) DrawWarning(Note);
-
-    bool Cleanup = SettingsManager::GetSetting("temp_cleanup", "on") != "off";
-    if (ImGui::Checkbox("Clean up old temporary files##tempcleanup", &Cleanup)) SettingsManager::SetSetting("temp_cleanup", Cleanup ? "on" : "off");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", "Once a day, remove the temporary files not used for 30 days, and the oldest ones of a folder that grew too large.\n"
-                                "The install indexes always stay. Unticked, nothing old is removed: the folder only grows.");
 }
 
 void TakePickedTempFolder()

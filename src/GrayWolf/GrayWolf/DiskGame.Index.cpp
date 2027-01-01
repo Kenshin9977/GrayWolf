@@ -932,16 +932,20 @@ std::string ZoneIndex::Label(const AssetId& A, const std::string& Role) const
     return R == It->second.end() ? std::string() : R->second;
 }
 
-const WeaponNames::Table& ZoneIndex::Weapons() const
+const InGameNames::Table& ZoneIndex::Names() const
 {
-    static const WeaponNames::Table Nothing;
-    return Owner != nullptr ? WeaponNames::Of(Owner->Id()) : Nothing;
+    // (the levels' as they were last kept beside the index: LevelNames::For makes them)
+    std::call_once(*NamesOnce, [&] {
+        NamesRead = std::make_shared<const InGameNames::Table>(
+            Owner != nullptr ? InGameNames::With(Owner->Id(), LevelNames::Kept(fs::path(File).replace_extension(".names").string())) : InGameNames::Table());
+    });
+    return *NamesRead;
 }
 
 std::string ZoneIndex::DisplayName(const AssetId& A) const
 {
     std::string L = Labelled() ? Label(A) : std::string();
-    return L.empty() ? Weapons().NameOf(A.Name) : L;
+    return L.empty() ? Names().NameOf(A.Name) : L;
 }
 
 std::string ZoneIndex::Shown(const AssetId& A) const

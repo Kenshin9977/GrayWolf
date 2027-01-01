@@ -64,6 +64,7 @@
   </PropertyGroup>
   <PropertyGroup>
     <!-- the prebuilt FFmpeg (tools\fetch-ffmpeg.ps1): headers, import libs; its DLLs are delay-loaded (VideoMedia.cpp) -->
+    <GwImGuiTest Condition="'$(GwImGuiTest)' == ''">$(MSBuildProjectDirectory)\..\..\..\x64\imgui-test\x64-windows-static-md</GwImGuiTest>
     <GwFfmpeg Condition="'$(GwFfmpeg)' == ''">$(MSBuildProjectDirectory)\..\..\..\x64\ffmpeg</GwFfmpeg>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -148,6 +149,17 @@
     <Manifest>
       <AdditionalManifestFiles>GrayWolf.manifest %(AdditionalManifestFiles)</AdditionalManifestFiles>
     </Manifest>
+  </ItemDefinitionGroup>
+  <!-- Dear ImGui Test Engine (tools\fetch-imgui-test.ps1): Dev only, and only where that folder is. Its imgui.lib holds
+       the engine and its hooks, its headers go first; Release and a Dev build without the folder take the usual imgui. -->
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Dev|x64' And Exists('$(GwImGuiTest)\include\imgui_te_engine.h')">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(GwImGuiTest)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>GW_UI_TESTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(GwImGuiTest)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+    </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\Core\Core\Core.vcxproj">
@@ -268,6 +280,8 @@
     <ClCompile Include="MapRadiantWriter.cpp" />
     <ClCompile Include="RadiantTarget.cpp" />
     <ClCompile Include="MapRadiantBound.cpp" />
+    <ClCompile Include="MapPatchCurve.cpp" />
+    <ClCompile Include="MapPatchOrder.cpp" />
     <ClCompile Include="MapRadiantJoin.cpp" />
     <ClCompile Include="MapRadiantRebuild.cpp" />
     <ClCompile Include="MapRadiantLayers.cpp" />
@@ -297,6 +311,7 @@
     <ClCompile Include="ModelImages.cpp" />
     <ClCompile Include="CharacterHeads.cpp" />
     <ClCompile Include="ModToolsTree.cpp" />
+    <ClCompile Include="XAnimGdt.cpp" />
     <ClCompile Include="ModToolsUsermap.cpp" />
     <ClCompile Include="ModToolsUsermapDebug.cpp" />
     <ClCompile Include="ModToolsUsermapCull.cpp" />
@@ -311,6 +326,7 @@
     <ClCompile Include="ZoneSource.cpp" />
     <ClCompile Include="ImGuiLoadGamePanel.cpp" />
     <ClCompile Include="ImGuiDialogs.cpp" />
+    <ClCompile Include="ImGuiFolders.cpp" />
     <ClCompile Include="BlenderLauncher.cpp" />
     <ClCompile Include="ImGuiBlender.cpp" />
     <ClCompile Include="UiAsync.cpp" />
@@ -348,7 +364,7 @@
     <ClCompile Include="SABCache.cpp" />
     <ClCompile Include="SABSupport.cpp" />
     <ClCompile Include="Siren.cpp" />
-    <ClCompile Include="WeaponNames.cpp" />
+    <ClCompile Include="InGameNames.cpp" />
     <ClCompile Include="WolffSetup.cpp" />
     <ClCompile Include="XPAKCache.cpp" />
     <ClCompile Include="XPAKSupport.cpp" />
@@ -438,6 +454,8 @@
     <ClInclude Include="MapCompile\*.h" />
     <ClInclude Include="AlphaRule.h" />
     <ClInclude Include="MapRadiantBound.h" />
+    <ClInclude Include="MapPatchCurve.h" />
+    <ClInclude Include="MapPatchOrder.h" />
     <ClInclude Include="MapRadiantJoin.h" />
     <ClInclude Include="MapRadiantRebuild.h" />
     <ClInclude Include="ParallelFor.h" />
@@ -464,7 +482,7 @@
     <ClInclude Include="CerberusCrypto.h" />
     <ClInclude Include="LuaExport.h" />
     <ClInclude Include="OatBridge.h" />
-    <ClInclude Include="WeaponNames.h" />
+    <ClInclude Include="InGameNames.h" />
     <ClInclude Include="WmaSounds.h" />
     <ClInclude Include="ScriptExport.h" />
     <ClInclude Include="Gdt.h" />
@@ -474,6 +492,7 @@
     <ClInclude Include="ModelImages.h" />
     <ClInclude Include="CharacterHeads.h" />
     <ClInclude Include="ModToolsTree.h" />
+    <ClInclude Include="XAnimGdt.h" />
     <ClInclude Include="ModToolsUsermap.h" />
     <ClInclude Include="GameInstalls.h" />
     <ClInclude Include="Languages.h" />
@@ -489,6 +508,9 @@
     <ClInclude Include="ZoneMemory.h" />
     <ClInclude Include="ByteView.h" />
     <ClInclude Include="ImGuiDialogs.h" />
+    <ClInclude Include="ImGuiFolders.h" />
+    <ClInclude Include="UiTest.h" />
+    <ClInclude Include="UiTest.Internal.h" />
     <ClInclude Include="BlenderLauncher.h" />
     <ClInclude Include="ImGuiBlender.h" />
     <ClInclude Include="UiAsync.h" />
@@ -575,7 +597,7 @@
        them at <exe dir>\zonekit\profiles\<game>, the material adapters its shading.txt, the gdt kind
        its gdt\<type>\ folders (Gdt.h), Cold War its strings.cipher.txt (Games\T9\StringCipher.h), the anim
        preview its reference rigs, preview_rigs.json (AssetGrid\AnimRigs.h, from Resources), the asset
-       search the weapons' in-game names, weapon_names.json (WeaponNames.h, from Resources).
+       search the in-game names, weapon_names.json and display_names.json (InGameNames.h, from Resources).
        The profiles come from the WOLFF (or WOLFF_SOURCE_DIR) checkout when set, else from a wolff
        checkout beside this one (..\wolff: a table changed there is picked up by the next build),
        else from the installed wolff package (share\wolff\profiles). -->
@@ -590,7 +612,7 @@
     <Message Importance="high" Text="zonekit profiles from $(GwWolffProfiles)" />
     <ItemGroup>
       <ZonekitProfile Include="$(GwWolffProfiles)\**\profile.json;$(GwWolffProfiles)\**\types.json;$(GwWolffProfiles)\**\tables.*.txt;$(GwWolffProfiles)\**\blocks.txt;$(GwWolffProfiles)\**\empties.txt;$(GwWolffProfiles)\**\shading.txt;$(GwWolffProfiles)\**\strings.cipher.txt;$(GwWolffProfiles)\**\gdt\**\*.json;$(GwWolffProfiles)\**\gdt\**\*.jsonc" />
-      <ZonekitProfile Include="$(MSBuildProjectDirectory)\..\Resources\preview_rigs.json;$(MSBuildProjectDirectory)\..\Resources\weapon_names.json" />
+      <ZonekitProfile Include="$(MSBuildProjectDirectory)\..\Resources\preview_rigs.json;$(MSBuildProjectDirectory)\..\Resources\weapon_names.json;$(MSBuildProjectDirectory)\..\Resources\display_names.json" />
     </ItemGroup>
     <Copy SourceFiles="@(ZonekitProfile)" DestinationFiles="@(ZonekitProfile->'$(OutDir)zonekit\profiles\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>

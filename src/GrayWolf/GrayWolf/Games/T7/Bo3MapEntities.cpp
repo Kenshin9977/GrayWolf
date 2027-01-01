@@ -5,6 +5,7 @@
 #include "Bo3MapLook.h"
 #include "ExportNaming.h"
 #include "MapLive.h"
+#include "MapSky.h"
 
 #include <algorithm>
 #include <array>
@@ -128,6 +129,7 @@ namespace
             Out->Assets = Bo3MapLook::GdtEntries(Src.Img, Src.Follow, World, Out->Entities);
             Exploders();
             Lights();
+            Cookies();
             Probes();
             Decals();
             Volumes();
@@ -142,6 +144,7 @@ namespace
         int64_t World, Com, Clip;
         std::shared_ptr<Maps::MapSource> Out = std::make_shared<Maps::MapSource>();
         // what each light, and each probe (its sun volume and number), hangs on
+        std::map<uint32_t, std::string> CookieAt;   // the pictures the lights throw: the number in the array, the name
         std::map<uint32_t, std::vector<std::string>> OfLight;
         std::map<std::pair<uint32_t, uint32_t>, std::vector<std::string>> OfProbe;
 
@@ -270,6 +273,7 @@ namespace
                 if (const float S = F(0x16c); S > 0) Unless("volumetricIntensityBoost", Whole2(std::log2(S)), 0);
                 const std::string Def = Maps::InlineName(Img, L + 0x190, 64);
                 E["def"] = Def.empty() ? "white_light" : Def;
+                if (const uint32_t Slice = U(0x230); !Def.empty() && Slice > 0) CookieAt.emplace(Slice - 1, Def);
                 Unless("def_angle", Whole2((float)(F(0x1d0) * Degrees)), 0), Unless("def_rotation", Whole2((float)(F(0x1d4) * Degrees)), 0);
                 E["def_tile"] = Nums(Img, L + 0x1d8, 2);
                 for (const auto& [Key, At] : { std::pair<const char*, int64_t>{ "def_scroll", 0x1e0 }, { "def_offset", 0x1e8 } })
@@ -280,6 +284,31 @@ namespace
                 if (const auto X = OfLight.find(N); X != OfLight.end()) SetExploders(E, X->second);
                 Out->Entities.push_back(std::move(E));
                 Out->Lights++;
+            }
+        }
+        // The pictures the lights throw: one array of images (GfxWorld 0x258 how many, 0x260 the array), 512 x 512 RGBA8,
+        // every picture at its full size first, then the smaller levels; a light holds its picture's number + 1 (0x230)
+        void Cookies()
+        {
+            constexpr uint32_t Side = 512;
+            constexpr uint8_t Rgba8 = 28, Rgba8Srgb = 29;   // DXGI_FORMAT_R8G8B8A8_UNORM, _SRGB
+            const uint32_t Count = Get<uint32_t>(Img, World + 0x258);
+            const int64_t Array = Src.Follow(World + 0x260);
+            if (CookieAt.empty() || Array < 0 || Count == 0 || Count > 1024 || Array + 0x108 > (int64_t)Img.size()) return;
+            const uint64_t Bytes = Get<uint64_t>(Img, Array + 0xe8), Slice = (uint64_t)Side * Side * 4;
+            const uint8_t Format = Get<uint8_t>(Img, Array + 0xf0);
+            if (Get<uint16_t>(Img, Array + 0xc0) != Side || Get<uint16_t>(Img, Array + 0xc2) != Side || (Format != Rgba8 && Format != Rgba8Srgb) || Bytes < Slice * Count) return;
+            const int64_t Texels = Src.Follow(Array + 0xd8);
+            if (Texels < 0 || Texels + (int64_t)Bytes > (int64_t)Img.size()) return;
+            for (const auto& [N, Name] : CookieAt)
+            {
+                if (N >= Count || std::any_of(Out->Assets.begin(), Out->Assets.end(), [&](const auto& A) { return A.Name == Name && A.Gdf == "light.gdf"; })) continue;
+                std::vector<uint8_t> Rgb((size_t)Side * Side * 3);
+                const uint8_t* From = &Img[(size_t)Texels] + Slice * N;
+                for (size_t T = 0; T < (size_t)Side * Side; T++) std::copy(From + T * 4, From + T * 4 + 3, Rgb.begin() + (ptrdiff_t)T * 3);
+                Maps::MapSource::Asset A;
+                A.Name = Name, A.Gdf = "light.gdf", A.PictureField = "cookieImage";
+                if (Maps::RgbPng(Rgb, Side, Side, A.Picture)) Out->Assets.push_back(std::move(A));
             }
         }
         static float Whole2(float V) { return std::round(V * 1e3f) / 1e3f; }

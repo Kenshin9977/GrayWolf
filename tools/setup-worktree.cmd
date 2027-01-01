@@ -25,6 +25,8 @@ call :files "%WT%\src\GrayWolf\x64\Dev\package_index" "%MAINDEV%\package_index"
 for %%D in (oo2core_6_win64.dll oo2core_8_win64.dll) do if exist "%MAINDEV%\%%D" if not exist "%WT%\src\GrayWolf\x64\Dev\%%D" copy /y "%MAINDEV%\%%D" "%WT%\src\GrayWolf\x64\Dev\" >nul
 rem the prebuilt FFmpeg (tools\fetch-ffmpeg.ps1), a plain copy: without it the link fails (LNK1104 avformat.lib)
 if exist "%MAIN%\x64\ffmpeg\pinned.txt" if not exist "%WT%\x64\ffmpeg\*" xcopy /e /i /q /y "%MAIN%\x64\ffmpeg" "%WT%\x64\ffmpeg" >nul
+rem Dear ImGui with its Test Engine, for ui-test (tools\fetch-imgui-test.ps1), a plain copy when the main checkout has it
+if exist "%MAIN%\x64\imgui-test\x64-windows-static-md\include\imgui_te_engine.h" if not exist "%WT%\x64\imgui-test\*" xcopy /e /i /q /y "%MAIN%\x64\imgui-test\x64-windows-static-md" "%WT%\x64\imgui-test\x64-windows-static-md" >nul
 rem the profiles' local, git-ignored files (string cipher tables, local settings): copied, never
 rem overwritten; only for a branch that still holds zonekit\profiles (they are Wolff's now: ..\wolff\profiles)
 if exist "%WT%\zonekit\profiles\*" for /d %%P in ("%MAIN%\zonekit\profiles\*") do for %%F in (strings.cipher.txt profile.local.json) do if exist "%%P\%%F" if not exist "%WT%\zonekit\profiles\%%~nxP\%%F" copy /y "%%P\%%F" "%WT%\zonekit\profiles\%%~nxP\" >nul

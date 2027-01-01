@@ -17,6 +17,7 @@ per asset under its zone. Vanguard has `techsets` alone yet.
 | `mapents` | a map's entities, one key/value pair a line (TSV) | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `mapinfo` | each map's settings asset (JSON) | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | ~ | ~ | ~ | ~ | ✓ | ✓ |
 | `aitypes` | each AI type and the name of its settings bundle (JSON) | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | ~ | ~ | ~ | ~ | ✓ | ✓ |
+| `animclasses` | each AI's anim state machine: the anims that answer each state its scripts ask for, the sounds its anims' notes play (JSON) | – | – | – | – | – | – | – | – | ✓ | ✓ | – | – | – | – | ✓ | – | – | – | – | – | – | – |
 | `scriptables` | scriptable assets as struct dumps (JSON) | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | ✓ | – | – | ✓ | ✓ | ✓ |
 | `weapons` | the weapon assets (tunables, accuracy, attachments...) as struct dumps (JSON) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | – | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `weaponstats` | each weapon's stats in game units, with their units and formulas (CSV, JSON) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ~ | ~ | ~ | ✓ | ~ |
@@ -41,7 +42,8 @@ per asset under its zone. Vanguard has `techsets` alone yet.
 | Black Ops 4 | struct dumps | the weapon layouts the `gdt` kind ports, in Black Ops III's units | `<lang>_core_ui` (guns in `core_ui`) |
 | Cold War | struct dumps | same | `<lang>_core_common` (guns in `core_common`, `zm_common`, `mp_common`) |
 | Modern Warfare III | struct dumps | the exes' proven fields, the multiplayer's and the campaign's (campaign: no muzzle velocity, movement speeds, raise and drop times) | |
-| Modern Warfare 4 | struct dumps | the multiplayer exe's proven fields (none for the campaign) | |
+| Modern Warfare 4 | struct dumps | the multiplayer exe's proven fields (none for the campaign), with the display name's hash | `ens_global_stream_mp`, `ens_global_stream_cfwd_mp` (US English; `eng_` is British) |
+| Vanguard | struct dumps of weapons (`displayName`: its localize key) and attachments; `weapons` is its only data dump | – | `eng_code_post_gfx` |
 
 Notes:
 - **Attachments applied** (`weapon_attachments.csv`, each weapon with each attachment it takes):
@@ -61,5 +63,6 @@ Notes:
 - **Zombies**: Black Ops 6 and Black Ops 7 add the Pack-a-Punch tiers and rarity multipliers. MWIII
   has no such data.
 - **Black Ops 4 and Cold War**: `mapinfo` is their map tables, `aitypes` their AI types (no settings
-  bundle in either). Their `weaponstats` are matched by name against Black Ops III's fields, not
+  bundle in either); Cold War's also has its operators (`characterbodytype`) and their outfits (`playeroutfit`: the skins
+  of each, by the hash of their name's string, and the models they wear). Their `weaponstats` are matched by name against Black Ops III's fields, not
   read from the game's code.

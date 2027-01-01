@@ -35,10 +35,19 @@ last five only when named; the [data dumps](data-dumps.md) too).
 | Black Ops 7 | `bo7` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ | ✓ | – | ~ |
 | Modern Warfare 4 | `mw4`, `mw4sp` | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ~ | ✓ | ~ | – | ~ |
 
-**Weapons by their in-game name**: the asset search (GUI, `disk-where`, MCP) finds a weapon's
+<a id="in-game-names"></a>**Search by in-game name**: the asset search (GUI, `disk-where`, MCP) finds a weapon's
 assets by the name players know, whatever its punctuation (`AK-27`, `ak27`, `.357`), and shows it
-beside them. Names are English; every game with weapons has them except `codol`. They are matched by
-the assets' code names: an asset whose name does not hold one is not found.
+beside them. The same goes for:
+
+- **operators and their skins** (`Mike Harper`, `Wirecutter`): Black Ops 6 and 7, Modern Warfare 4, MWIII, MW2019
+  (with those Warzone took from Black Ops Cold War), Vanguard,
+  Black Ops Cold War (there one model can be of several skins, a colour each: it shows the first one's name and is found by any);
+- **camos** (`Sponge Tac`): Black Ops 6 and 7, MWII, MWIII, Modern Warfare 4; also by the name in the install's own language there;
+- **levels** (`Toshin`, `Nuketown`): every game whose files name them, once they were read (seconds, the first time).
+
+A name several operators share finds all of theirs. Names are English (Call of Duty Online: the weapons its files name in
+Latin letters); a level's are the install's, English first. They are matched by the assets' code names: an asset whose name
+does not hold one is not found.
 
 `_sp` / `sp` ids are the campaigns, other builds of their games. You need not choose: a zone in the
 campaign's own folder (`sp22`, `sp23`, `sp24`, `sp26`) is read as the campaign, with the campaign's
@@ -123,7 +132,7 @@ were never checked: models, images or maps from them may be incomplete (a weapon
 textures, for one). The Load Game panel says so under the game's title, and `disk-export` and
 `game-info` report it as `partly_tested`. If an export of another mode looks wrong, a
 [report](https://github.com/Kenshin9977/GrayWolf/issues) with its export log (`export.log` in the
-output folder, or "Open export log") is welcome.
+output folder, or **Help > Export log**) is welcome.
 
 - **Modern Warfare (2019)**, `mw2019`: tested on the campaign (its 14 levels), co-op (`cp_*`) and
   the multiplayer and Warzone zones of the free part. A few other multiplayer and Warzone zones of the
@@ -179,8 +188,10 @@ output folder, or "Open export log") is welcome.
   shipped with GrayWolf but downloaded once (see
   [Updates and network](updates-and-network.md#string-tables)) when one is published for that exact
   build. Without one, all but Modern Warfare 2019 rebuild a table from the install's own zones the
-  first time (about a minute; a few texts may come out wrong). Modern Warfare 2019's texts are then
-  written empty. Modern Warfare 4 keeps only the texts that pass its hash check (about half).
+  first time (about a minute). A text of such a table is kept only when every letter of it is sure,
+  so some texts, names included, are left empty rather than written with a wrong letter (Modern Warfare II
+  in English about one in eight, in French about a third; Modern Warfare 4 about half). Modern Warfare
+  2019's texts are then written empty.
 - **Maps**: world geometry, static models, entities, lights, sky, collision (`--map-collision`), Black
   Ops III and Black Ops 4's AI navigation mesh (`--map-navmesh`) and,
   for Cold War, MWIII, Black Ops 6/7 and Modern Warfare 4, terrain. MW2019 places each scriptable's

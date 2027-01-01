@@ -141,6 +141,11 @@ namespace ShellUi
             Theme::PopFont();
             // a map export, or a model's with its <model>_import.py: its .blend, or its import
             if (Sel.Kind == 4 || Sel.Kind == 0) DrawOpenInBlender(Sel.Path);
+            if (S.PreviewShown)
+            {
+                if (ImGui::Button("Export")) S.ExportPreview = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("This is a preview, in the temporary files.\nExport writes it to the export folder, in the formats chosen.");
+            }
             ImGui::Spacing();
         }
 
@@ -468,7 +473,7 @@ namespace ShellUi
         {
             if (S.Camos.Model.empty() || S.Selected < 0) return false;
             const Item& I = S.Catalog.Models[S.Selected];
-            return I.Kind == 0 && ContainsNoCase(I.Path, "graywolf_preview") && ContainsNoCase(I.Path, ("\\" + ExportNaming::SafeFileName(S.Camos.Model) + "\\").c_str());
+            return I.Kind == 0 && IsPreview(I.Path) && ContainsNoCase(I.Path, ("\\" + ExportNaming::SafeFileName(S.Camos.Model) + "\\").c_str());
         }
 
         void Draw3DView(ShellState& S, int SelKind)
@@ -504,7 +509,8 @@ namespace ShellUi
                     if (ImGui::BeginChild("##viewtools", ImVec2(0, 0), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
                                           ImGuiWindowFlags_NoScrollbar))
                     {
-                        DrawScreenshotBar(V, SelKind == 3 && !V.AnimRigPaths.empty() ? V.AnimRigLabel.substr(0, V.AnimRigLabel.find(' ')) + "_" + Models[S.Selected].Name : Models[S.Selected].Name);
+                        DrawScreenshotBar(V, SelKind == 3 && !V.AnimRigPaths.empty() ? V.AnimRigLabel.substr(0, V.AnimRigLabel.find(' ')) + "_" + Models[S.Selected].Name : Models[S.Selected].Name,
+                                          ViewMax.x - Pad - 4.0f);
                         if (ShowsPreviewed(S)) DrawCamoBar(S);
                     }
                     ImGui::EndChild();

@@ -20,6 +20,9 @@ const IwWeaponStats::Layout& WeaponStatsLayout()
         using F = IwWeaponStats::Field;
         IwWeaponStats::Layout L;
         L.WeaponName = 8, L.DefIsWeapon = true;
+        // display name 0x28: its localize key's hash, as Black Ops 7's 0x40 (rex_smoke_grenade_mp_red: the
+        // ens_ zones' "Smoke Grenade"; the carried guns' keys name them, weapon/ar_kilo53 of iw9_ar_kilo53_mp)
+        L.WeaponDisplay = 0x28;
         // the tunables sets, Black Ops 7's {tunables **, u32 count, tags {u32 count, u64 *} per set}
         // and the set in use: tunables 0xd38 (every getter below reads it), the sets 0xd20 (count
         // 0xd28, their tags 0xd30: rex_ar_mike4_mp holds #1 to #4, #1 tagged "default", the one 0xd38

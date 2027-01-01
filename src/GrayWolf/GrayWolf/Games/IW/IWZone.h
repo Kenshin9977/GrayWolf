@@ -236,8 +236,12 @@ protected:
     // hash); the engine's fill-ins ($white, $black...) are no zone's to write and left out
     bool HashedImagesElsewhere(const std::string& Hash, IWMaterialBooks::ImageList& Out, const std::function<std::string(uint64_t)>& Named) const;
     // A zone string's text through the profile's string cipher (Games/Common/StringCipher.h,
-    // strings.cipher.txt): false when it is encrypted and no table knows its cipher
-    bool CipherDecrypt(const std::string& Raw, std::string& Text) const;
+    // strings.cipher.txt): false when it is encrypted and no table knows its cipher; Sure as
+    // StringCipher::Decrypt's
+    bool CipherDecrypt(const std::string& Raw, std::string& Text, bool* Sure = nullptr) const;
+    // A localized text (LocalizeEntry's): decrypted, and left empty when a table rebuilt from the
+    // zones may have it wrong (StringCipher::Trusted; counted localize_hash_failed, localize_guessed)
+    bool LocalizedText(const std::string& Raw, std::string& Text) const;
     // Whether the cipher's table is one rebuilt from the install's zones (no strings.cipher.txt in
     // the profile, none published for the build): its texts may be wrong, as its hash check tells
     // (StringCipher::HashChecks)

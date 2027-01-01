@@ -234,22 +234,22 @@ void SavePreviewShadowSettings(const PreviewShadowSettings& S)
     SettingsManager::SetSetting("preview_shadow_softness", std::to_string(S.Softness));
 }
 
-bool DrawPreviewShadowControls(PreviewShadowSettings& S)
+bool DrawPreviewShadowControls(PreviewShadowSettings& S, float Right)
 {
     bool Changed = false;
-    ImGui::SameLine(0, ImGui::GetFontSize() * 0.4f);
+    Theme::Beside(Theme::ButtonWidth("Shadows"), Right, ImGui::GetFontSize() * 0.4f);
     if (Theme::Pill("Shadows", S.Shadows)) { S.Shadows = !S.Shadows; Changed = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The key light's soft shadow, on the model and on the ground");
     if (S.Shadows)
     {
-        ImGui::SameLine();
+        Theme::Beside(ImGui::GetFontSize() * 4.0f, Right);
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4.0f);
         ImGui::SliderFloat("##shadowsoftness", &S.Softness, 0.0f, 1.0f, "soft %.2f");
         Changed |= ImGui::IsItemDeactivatedAfterEdit();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The key light's size: sharp shadows at 0, wide soft ones at 1 (right-click resets)");
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { S.Softness = kDefaultSoftness; Changed = true; }
     }
-    ImGui::SameLine();
+    Theme::Beside(Theme::ButtonWidth("Ground"), Right);
     if (Theme::Pill("Ground", S.Ground)) { S.Ground = !S.Ground; Changed = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("A ground under the model that shows only its shadow and where it touches");
     return Changed;

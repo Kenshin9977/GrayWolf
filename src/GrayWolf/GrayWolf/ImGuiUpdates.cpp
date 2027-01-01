@@ -11,8 +11,10 @@
 
 namespace
 {
+    constexpr const char* PublicRepo = "Kenshin9977/GrayWolf";
     bool BannerDismissed = false;
     std::string ApplyError;
+    bool CloseOthers = false;   // chosen with the restart
 
     bool SettingOn(const char* Key, const char* Default) { return SettingsManager::GetSetting(Key, Default) == "true"; }
 }
@@ -28,12 +30,16 @@ void DrawUpdatesMenu()
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("At startup: newer hash name packages (package_index) are installed,\n"
                               "a newer GrayWolf is only announced (Download / Later).");
-        bool Gh = SettingOn("update_use_gh_token", "false");
-        if (ImGui::MenuItem("Use the GitHub CLI's token (gh auth token)", nullptr, &Gh))
-            SettingsManager::SetSetting("update_use_gh_token", Gh ? "true" : "false");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("For a private repository: the token is read from gh at each check,\n"
-                              "sent to the GitHub API only, never saved. GRAYWOLF_GITHUB_TOKEN is used first.");
+        const std::string Repo = SettingsManager::GetSetting("update_repo", PublicRepo);
+        if (Repo != PublicRepo)   // (the public one needs no token)
+        {
+            bool Gh = SettingOn("update_use_gh_token", "false");
+            if (ImGui::MenuItem("Use the GitHub CLI's token (gh auth token)", nullptr, &Gh))
+                SettingsManager::SetSetting("update_use_gh_token", Gh ? "true" : "false");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("For a private repository: the token is read from gh at each check,\n"
+                                  "sent to the GitHub API only, never saved. GRAYWOLF_GITHUB_TOKEN is used first.");
+        }
         ImGui::Separator();
         const Updater::Background::View V = Updater::Background::Get();
         if (ImGui::MenuItem(V.Busy ? "Checking\xE2\x80\xA6" : "Check for updates now", nullptr, false, !V.Busy))
@@ -41,8 +47,8 @@ void DrawUpdatesMenu()
             BannerDismissed = false;
             Updater::Background::Start(false);
         }
-        ImGui::TextDisabled("Installed version: %s", Updater::AppVersion().c_str());
-        ImGui::TextDisabled("Repository: %s", SettingsManager::GetSetting("update_repo", "Kenshin9977/GrayWolf").c_str());
+        ImGui::TextDisabled("Installed version: %s", Updater::VersionText().c_str());
+        ImGui::TextDisabled("Repository: %s", Repo.c_str());
         if (!V.Line.empty()) ImGui::TextDisabled("%s", V.Line.c_str());
         ImGui::EndMenu();
     }
@@ -71,29 +77,17 @@ bool DrawUpdateBanner()
             else if (!V.Error.empty())
                 ImGui::Text("Download failed: %s", V.Error.c_str());
             else
-                ImGui::Text("GrayWolf %s is available (you have %s).", V.AppVersion.c_str(), Updater::AppVersion().c_str());
+                ImGui::Text("GrayWolf %s is available (you have %s).", V.AppVersion.c_str(), Updater::VersionText().c_str());
 
             // refused while another GrayWolf runs from the app folder (it may have no window: one
             // closed while it was still indexing or exporting)
             if (V.AppStaged && !ApplyError.empty())
             {
-                if (ImGui::SmallButton("Close the other GrayWolf and restart"))
-                {
-                    size_t Ended = 0;
-                    std::string Msg;
-                    if (!Updater::Background::EndOthers(Ended, Msg)) ApplyError = Msg;
-                    else if (Updater::Background::ApplyAndRestart(Msg)) Restart = true;
-                    else ApplyError = Msg;
-                }
+                if (ImGui::SmallButton("Close the other GrayWolf and restart")) Restart = CloseOthers = true;
             }
             else if (V.AppStaged && ApplyError.empty())
             {
-                if (ImGui::SmallButton("Restart now"))
-                {
-                    std::string Msg;
-                    if (Updater::Background::ApplyAndRestart(Msg)) Restart = true;
-                    else ApplyError = Msg;
-                }
+                if (ImGui::SmallButton("Restart now")) { Restart = true; CloseOthers = false; }
             }
             else if (!V.Busy && !V.AppStaged)
             {
@@ -106,4 +100,13 @@ bool DrawUpdateBanner()
     ImGui::End();
     ImGui::PopStyleColor();
     return Restart;
+}
+
+bool RestartToUpdate()
+{
+    size_t Ended = 0;
+    std::string Msg;
+    if ((!CloseOthers || Updater::Background::EndOthers(Ended, Msg)) && Updater::Background::ApplyAndRestart(Msg)) return true;
+    ApplyError = Msg;
+    return false;
 }

@@ -3,6 +3,7 @@
 #include "XAnimBinReader.h"
 #include "Compression.h"
 #include "SeAnimReader.h"
+#include "Bo3Skeleton.h"
 #include "XAnimBinExport.h"
 #include "XMEImport.h"
 #include "MemoryWriter.h"
@@ -613,8 +614,10 @@ bool ReadXAnimBinRig(const std::string& Path, XAnimBinRig& Out, std::string& Err
     struct Axes { double X[3] = { 1, 0, 0 }, Y[3] = { 0, 1, 0 }, Z[3] = { 0, 0, 1 }; };
     std::vector<Axes> Rows;
     int64_t Current = -1;
+    std::vector<Bo3Skeleton::Turn> Turns;
     for (const auto& R : Records)
     {
+        if (Bo3Skeleton::Turn T; R.Keyword == "//" && !R.Strings.empty() && Bo3Skeleton::FromComment(R.Strings[0], T)) Turns.push_back(std::move(T));
         if (R.Keyword == "NUMVERTS" || R.Keyword == "NUMVERTS32") break;
         if (R.Keyword == "NUMBONES") { Out.Bones.resize(RawU16(R)); Rows.resize(Out.Bones.size()); continue; }
         if (R.Keyword == "BONE" && R.Type == XAnimBinValueType::UInt32x2String)
@@ -642,5 +645,8 @@ bool ReadXAnimBinRig(const std::string& Path, XAnimBinRig& Out, std::string& Err
         }
     }
     for (size_t I = 0; I < Out.Bones.size(); I++) XAnimBinAxesToQuat(Rows[I].X, Rows[I].Y, Rows[I].Z, Out.Bones[I].Rotation);
+    for (const auto& T : Turns)
+        for (auto& B : Out.Bones)
+            if (B.Name == T.Bone) std::copy(std::begin(T.Rotation), std::end(T.Rotation), B.Turn);
     return CheckRig(Out, Error);
 }

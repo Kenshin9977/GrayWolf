@@ -113,6 +113,7 @@ struct CliOptions
     std::string ExportTarget;    // --target: blender|radiant|bo3-modtools|bo3-usermap, the settings a destination needs (DiskGame::Targets)
     std::string Decompile;   // --decompile[=on|off]: compiled scripts also decompiled (off)
     std::string WithHeads;   // --with-heads[=first|all|off]: also each character's body with its head joined (off)
+    std::string Bo3Skeleton;     // --bo3-skeleton[=on|off]: the characters' bones on Black Ops III's axes
     std::string ModelHitboxes;   // --model-hitboxes[=on|off]: also each model's hitboxes (_HITBOX files)
     std::string MapTextures; // --map-textures: full|2k|1k|none, map textures above it copied smaller (full); none: geometry only
     std::string MapTexturesEncoder; // --map-textures-encoder: best|fast, how those copies are compressed (best)
@@ -140,6 +141,9 @@ struct CliOptions
     std::string UiRecord;      // ui-record <dir>: the shell hidden, a script played, its frames + audio written (UiRecord.h)
     std::string UiRecordScript; // --script <json>: the steps
     int UiRecordFps = 30;      // --fps: frames a second
+    bool UiTest = false;       // ui-test: the GUI's flows and layout tested, hidden (UiTest.h; Dev builds with the test engine)
+    std::string UiTestFilter;  // --filter: the tests whose name holds it
+    bool UiTestShots = false;  // --captures: every screen checked saved, not only the failing ones
     std::string AnimRigs;      // anim-rigs <dir>: each anim's rig as the browser picks it (AnimRigs.h)
     bool AnimRigsNoFetch = false;   // --no-fetch: no reference model exported
     std::string AudioProbe;    // --audio-probe <file>: decode via AudioPlayer and print duration/rate/peaks

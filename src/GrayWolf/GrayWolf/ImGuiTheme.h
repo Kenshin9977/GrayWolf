@@ -89,6 +89,10 @@ namespace Theme
     bool IconLabelButton(const char* Glyph, const char* Label, const ImVec2& Size = ImVec2(0, 0));
     // One choice of a segmented row (a type, list or grid): the active one in the accent's soft fill
     bool Pill(const char* Label, bool On, const ImVec2& Size = ImVec2(0, 0));
+    // The next item, Width wide, beside the last one, or on a line of its own when it would pass Right (screen x)
+    void Beside(float Width, float Right, float Spacing = -1.0f);
+    // The width a Pill or a Button takes
+    float ButtonWidth(const char* Label);
     // A section header without the full-width bar: a chevron and its label; true while open
     bool Section(const char* Label, bool DefaultOpen = false);
 }

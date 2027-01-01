@@ -1,6 +1,6 @@
 #include "stdafx.h"
 
-// The Viewport's screenshots: the folder (Settings > Screenshots), the Screenshot bar, the render and
+// The Viewport's screenshots: the folder (Settings > Folders), the Screenshot bar, the render and
 // its save, and GH_UI_SHOT's triggers (a headless caller's grab of the window or of the 3D view).
 #include "ImGuiShell.Internal.h"
 #include "AppLog.h"           // spdlog
@@ -42,46 +42,6 @@ namespace ShellUi
         }();
         const std::string Set = SettingsManager::GetSetting("screenshot_dir", "");
         return Set.empty() ? Default : AbsoluteFolder(Set);
-    }
-
-    // The screenshot folder in Explorer, made first when no shot was saved yet.
-    void OpenScreenshotDir()
-    {
-        const std::string Dir = ScreenshotDir();
-        UiAsync::Run("create " + Dir, [Dir] {
-            std::error_code Ec;
-            std::filesystem::create_directories(Strings::ToUnicodeString(Dir), Ec);
-            UiAsync::OpenInShell(Dir);
-        });
-    }
-
-    // Settings > Screenshots: the folder, picked or typed, opened, or back to its default.
-    void DrawScreenshotSettingsMenu()
-    {
-        static char Buf[1024] = {};
-        if (std::string Picked; UiAsync::Picked("screenshots.dir", Picked))
-        {
-            SettingsManager::SetSetting("screenshot_dir", Picked);
-            SetBuf(Buf, sizeof(Buf), Picked);
-        }
-        if (!ImGui::BeginMenu("Settings")) return;   // appended to the Settings menu ImGuiUpdates opens
-        if (ImGui::BeginMenu("Screenshots"))
-        {
-            if (!ImGui::IsAnyItemActive()) SetBuf(Buf, sizeof(Buf), ScreenshotDir());
-            ImGui::TextUnformatted("Screenshots folder (Viewport camera button, Ctrl+Shift+S)");
-            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 30.0f);
-            ImGui::InputText("##screenshotdir", Buf, sizeof(Buf));
-            if (ImGui::IsItemDeactivatedAfterEdit()) SettingsManager::SetSetting("screenshot_dir", Buf);
-            if (ImGui::Button("Browse\xE2\x80\xA6")) UiAsync::PickFolder("screenshots.dir", "Select the screenshots folder", ScreenshotDir());
-            ImGui::SameLine();
-            if (ImGui::Button("Open folder")) OpenScreenshotDir();
-            ImGui::SameLine();
-            ImGui::BeginDisabled(SettingsManager::GetSetting("screenshot_dir", "").empty());
-            if (ImGui::Button("Use default")) SettingsManager::SetSetting("screenshot_dir", "");
-            ImGui::EndDisabled();
-            ImGui::EndMenu();
-        }
-        ImGui::EndMenu();
     }
 
     void RenderMeshToRT(ViewportState& V, ID3D11Device* Dev, ID3D11DeviceContext* Ctx, int W, int H)
@@ -136,7 +96,7 @@ namespace ShellUi
 
     // The row above a 3D view: Screenshot (or Ctrl+Shift+S), its scale, and the last save's path.
     // ModelName names the file.
-    void DrawScreenshotBar(ViewportState& V, std::string ModelName)
+    void DrawScreenshotBar(ViewportState& V, std::string ModelName, float Right)
     {
         PreviewLighting& Lighting = V.Lighting;
         for (char& c : ModelName) if (std::strchr("<>:\"/\\|?*", c) || (unsigned char)c < 32) c = '_';
@@ -144,10 +104,10 @@ namespace ShellUi
         if ((Theme::IconButton("shot", Theme::Icon::Camera, nullptr) || Shortcut) && V.Mesh.Valid) V.PendingShot = { true, "", ModelName };
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Save the view as a PNG with a transparent background (Ctrl+Shift+S), in\n%s\n"
-                              "(right-click: open that folder; Settings > Screenshots to change it)", ScreenshotDir().c_str());
+                              "(right-click: open that folder; Settings > Folders to change it)", ScreenshotDir().c_str());
         if (ImGui::BeginPopupContextItem("shotmenu"))
         {
-            if (ImGui::MenuItem("Open the screenshots folder")) OpenScreenshotDir();
+            if (ImGui::MenuItem("Open the screenshots folder")) ShowFolder(ScreenshotDir());
             ImGui::EndPopup();
         }
         ImGui::SameLine();
@@ -167,21 +127,26 @@ namespace ShellUi
             SettingsManager::SetSetting("preview_lights", std::to_string(Lighting.Lights));
             SettingsManager::SetSetting("preview_specular", Lighting.Specular ? "true" : "false");
         };
-        const auto Glyph = [](const char* G) { ImGui::SameLine(); ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("%s", G); ImGui::SameLine(); };
-        ImGui::SameLine(0, ImGui::GetFontSize() * 0.6f);
-        Glyph(Theme::Icon::Exposure);
+        // (with the slider it is for)
+        const auto Glyph = [&](const char* G, float Spacing) {
+            Theme::Beside(ImGui::CalcTextSize(G).x + ImGui::GetStyle().ItemSpacing.x + ImGui::GetFontSize() * 4.5f, Right, Spacing);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s", G);
+            ImGui::SameLine();
+        };
+        Glyph(Theme::Icon::Exposure, ImGui::GetFontSize() * 0.6f);
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4.5f);
         ImGui::SliderFloat("##exposure", &Lighting.Exposure, -4.0f, 4.0f, "%+.1f");
         if (ImGui::IsItemDeactivatedAfterEdit()) SaveLighting();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Exposure in stops (double-click to type, right-click resets)");
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { Lighting.Exposure = 0.0f; SaveLighting(); }
-        Glyph(Theme::Icon::Lights);
+        Glyph(Theme::Icon::Lights, -1.0f);
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4.5f);
         ImGui::SliderFloat("##lights", &Lighting.Lights, 0.0f, 3.0f, "%.2fx");
         if (ImGui::IsItemDeactivatedAfterEdit()) SaveLighting();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Strength of the three lights; the environment light stays (right-click resets)");
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { Lighting.Lights = PreviewLighting{}.Lights; SaveLighting(); }
-        ImGui::SameLine(0, ImGui::GetFontSize() * 0.4f);
+        Theme::Beside(Theme::ButtonWidth("Specular"), Right, ImGui::GetFontSize() * 0.4f);
         // no icon says "specular" plainly: the word, as a toggle
         if (Theme::Pill("Specular", Lighting.Specular))
         {
@@ -189,11 +154,11 @@ namespace ShellUi
             SaveLighting();
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Specular highlights (off: plain matte surfaces, to judge a material's colour)");
-        ImGui::SameLine(0, ImGui::GetFontSize() * 0.4f);
+        Theme::Beside(ImGui::GetFontSize() * 8.7f + ImGui::GetFrameHeight(), Right, ImGui::GetFontSize() * 0.4f);
         DrawPreviewEnvironmentControls(Lighting);   // the environment, its turn and strength, bloom
-        if (DrawPreviewShadowControls(Lighting.Shadow)) SavePreviewShadowSettings(Lighting.Shadow);
+        if (DrawPreviewShadowControls(Lighting.Shadow, Right)) SavePreviewShadowSettings(Lighting.Shadow);
         // ambient occlusion, anti-aliasing, still frames (PreviewPost.h), in a popup
-        ImGui::SameLine(0, ImGui::GetFontSize() * 0.4f);
+        Theme::Beside(ImGui::GetFrameHeight(), Right, ImGui::GetFontSize() * 0.4f);
         if (Theme::IconButton("quality", Theme::Icon::Sliders, "Quality: ambient occlusion, anti-aliasing, still frames")) ImGui::OpenPopup("##quality");
         if (ImGui::BeginPopup("##quality"))
         {
@@ -207,11 +172,11 @@ namespace ShellUi
         }
         if (!Status.empty())
         {
-            ImGui::SameLine();
+            Theme::Beside(ImGui::CalcTextSize(Status.c_str()).x, Right);
             ImGui::TextDisabled("%s", Status.c_str());
             if (!File.empty())
             {
-                ImGui::SameLine();
+                Theme::Beside(Theme::ButtonWidth("Show in folder"), Right);
                 if (ImGui::SmallButton("Show in folder")) UiAsync::OpenInShell(File, true);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open its folder with the file selected");
             }

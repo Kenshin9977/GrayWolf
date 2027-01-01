@@ -214,6 +214,11 @@ void AddSharedOptions(CLI::App& App, CliOptions& Options)
                  "--type model: also write each model's hitboxes, <model>_HITBOX in the same formats and on the same "
                  "skeleton: a box per bone that has one, named <bone>__<hit location> (Black Ops III, Black Ops 4)")
         ->group("Shared options");
+    App.add_flag("--bo3-skeleton{on}", Options.Bo3Skeleton,
+                 "--type model: write each character's bones on Black Ops III's axes (its right side mirrored, its spine "
+                 "turned), which its stock anims need; the mesh stays as it is. The XANIM_BIN anims written on such an "
+                 "XMODEL_BIN (--xanim-rig) are on the same axes; the other anim formats keep the game's")
+        ->group("Shared options");
     App.add_option("--language", Options.Language,
                    "english|french|german|italian|spanish|russian|polish: CoD1/CoD2, the localized archives that "
                    "replace the base ones' files (english: none, the base wins; auto: as --languages)")

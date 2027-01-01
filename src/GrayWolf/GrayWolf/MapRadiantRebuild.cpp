@@ -3,6 +3,7 @@
 #include "MapRadiantRebuild.h"
 
 #include "MapCompile/MapRadiantDecals.h"
+#include "MapPatchCurve.h"
 
 #include "ExportNaming.h"
 #include "MapRadiantGeometry.h"
@@ -763,8 +764,33 @@ bool WorldRebuild::Patches(DrawnWorld& Drawn, const DrawnWorld::SkipTest& Skip, 
         if (New) Looks.push_back(L);
         Tris[I].Group = It->second;
     }
+    // ---- the source's own patches where the clip map's order tells them, the others joined
+    std::vector<PatchGrid> InOrder;
+    if (!Clip.Triangles.empty())
+    {
+        std::map<std::string, uint32_t> Names;
+        std::vector<uint32_t> MaterialOf;
+        for (const PatchLook& L : Looks) MaterialOf.push_back(Names.emplace(L.Material + "\n" + L.DecalLayer, (uint32_t)Names.size()).first->second);
+        std::vector<uint32_t> Stored = Clip.Triangles;   // (the reader turned them round)
+        for (size_t T = 0; T * 3 < Stored.size(); T++) std::swap(Stored[T * 3 + 1], Stored[T * 3 + 2]);
+        std::vector<char> ByThem;
+        InOrder = GridsInOrder(Clip.Vertices, Stored, Tris, MaterialOf, ByThem, Stats.Order);
+        size_t Kept = 0;
+        for (size_t I = 0; I < Tris.size(); I++)
+            if (!ByThem[I]) Tris[Kept++] = Tris[I];
+        Tris.resize(Kept);
+    }
     if (!JoinPatches(Tris, Out, Stats.Join, Tick)) return false;
+    Out.insert(Out.end(), InOrder.begin(), InOrder.end());
     Stats.Bridges = BridgePatches(Out, Room);
+    std::vector<char> Curved(Out.size(), 0);
+    struct None {};
+    ParallelFor<None>(Out.size(), 64, [&](size_t I, None&) {
+        PatchGrid& G = Out[I];
+        if (!G.Told || (G.Width == 2 && G.Height == 2)) TurnAsSource(G);
+        Curved[I] = Looks[G.Group].DecalLayer.empty() && FindCurve(G);
+    });
+    Stats.Curves = (size_t)std::count(Curved.begin(), Curved.end(), 1);
     if (Out.size() > Most) return true;
     Triangles = std::move(KeptTriangles), Materials = std::move(KeptMaterials);
     for (const auto& [O, S, K] : Written) Drawn.Take(O, S, K);

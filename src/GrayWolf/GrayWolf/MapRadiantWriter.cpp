@@ -677,8 +677,12 @@ namespace
     }
 
     // A patch as patch Number, of Look (its material Name); whether it has vertex colours
-    bool GridText(std::string& Out, const PatchGrid& G, const PatchLook& Look, const std::string& Name, size_t Number)
+    bool GridText(std::string& Out, const PatchGrid& Of, const PatchLook& Look, const std::string& Name, size_t Number)
     {
+        // a curve's control points, or the grid's own
+        PatchGrid Arcs;
+        if (Of.Smooth) Arcs.Width = Of.CurveWidth, Arcs.Height = Of.CurveHeight, Arcs.Ctrl = Of.Curve, Arcs.Turned.assign(Of.Curve.size(), 0);
+        const PatchGrid& G = Of.Smooth ? Arcs : Of;
         V3 N = { 0, 0, 0 };
         const auto At = [&G](size_t X, size_t Y) -> const PatchCorner& { return G.Ctrl[X * G.Height + Y]; };
         for (size_t X = 0; X + 1 < G.Width; X++)
@@ -687,9 +691,9 @@ namespace
         RadiantBaseAxes(Mul(N, 1.0 / (std::max)(Length(N), 1e-9)), Ls, Lt);
         const std::vector<V3> Lift = Look.DecalLayer.empty() ? std::vector<V3>() : Lifted(G, N, DecalLift(0));
         bool Coloured = false;
-        Out += "// brush " + std::to_string(Number) + "\n {\n  mesh\n  {\n";
+        Out += "// brush " + std::to_string(Number) + (Of.Smooth ? "\n {\n  curve\n  {\n" : "\n {\n  mesh\n  {\n");
         if (!Look.Contents.empty()) Out += "  contents " + Look.Contents + ";\n";
-        Out += "   " + Name + "\n   lightmap_gray\n   " + std::to_string(G.Width) + " " + std::to_string(G.Height) + " 16 8\n";
+        Out += "   " + Name + "\n   lightmap_gray\n   " + std::to_string(G.Width) + " " + std::to_string(G.Height) + " 16 " + std::to_string(Of.Smooth ? Of.Smooth : 8) + "\n";
         for (size_t X = 0; X < G.Width; X++)
         {
             Out += "   (\n";
@@ -1513,6 +1517,12 @@ namespace
                          { "triangles_on_patches", Stats.Rebuild.OnPatches },
                          { "collision_on_patches", Stats.Rebuild.CollisionOnPatches },
                          { "collision_left", Stats.Rebuild.CollisionLeft },
+                         { "order_patches", Stats.Rebuild.Order.Patches },
+                         { "order_points_left", Stats.Rebuild.Order.PointsLeft },
+                         { "order_written", Stats.Rebuild.Order.Written },
+                         { "order_drawn_triangles", Stats.Rebuild.Order.Drawn },
+                         { "order_not_whole", Stats.Rebuild.Order.NotWhole },
+                         { "curves", Stats.Rebuild.Curves },
                          { "join_triangles", Stats.Rebuild.Join.Triangles },
                          { "join_components", Stats.Rebuild.Join.Components },
                          { "join_clusters", Stats.Rebuild.Join.Clusters },
@@ -1638,6 +1648,12 @@ namespace
                 Entries.insert(Entries.end(), Mine.begin(), Mine.end());
                 std::error_code Ec;
                 fs::create_directories(Images, Ec);
+                for (const auto& [File, Png] : G.Pictures)
+                {
+                    std::ofstream F(Images / File, std::ios::binary);
+                    F.write((const char*)Png.data(), (std::streamsize)Png.size());
+                    Counters[F ? "material_gdt_light_cookies" : "material_gdt_light_cookies_not_written"]++;
+                }
                 for (const auto& [File, Name] : Named)
                 {
                     const fs::path Target = Images / Name;
@@ -1924,16 +1940,34 @@ namespace
     void NameSourceAssets(const MapSource& Source, const IRadiantTarget& Target, const MapScene& Scene, bool InTree, RadiantGdt* ForGdt, std::vector<Entity>& Ents)
     {
         std::set<std::string> Fogs{ "default" };
+        std::map<std::string, std::string> Cookies;
         for (const MapSource::Asset& A : Source.Assets)
         {
             if (A.Gdf == "fog.gdf") Fogs.insert(A.Name);
-            if (ForGdt && !Target.Stock(A.Name, A.Gdf.c_str())) ForGdt->ModelEntries.push_back(Gdt::Entry(A.Name, A.Gdf, A.Fields, "\n"));
+            if (!ForGdt || Target.Stock(A.Name, A.Gdf.c_str())) continue;
+            if (A.Picture.empty())
+            {
+                ForGdt->ModelEntries.push_back(Gdt::Entry(A.Name, A.Gdf, A.Fields, "\n"));
+                continue;
+            }
+            // (a light's cookie, which other maps name too: this map's own)
+            const std::string Named = MaterialGdt::PrefixedName(ForGdt->Prefix, A.Name), File = "light_" + ExportNaming::SafeFileName(A.Name) + ".png";
+            auto Fields = A.Fields;
+            Fields.emplace_back(A.PictureField, Gdt::Path("model_export/" + ForGdt->Map + "/images/" + File));
+            ForGdt->ModelEntries.push_back(Gdt::Entry(Named, A.Gdf, Fields, "\n"));
+            ForGdt->Pictures.emplace(File, A.Picture);
+            Cookies.emplace(A.Name, Named);
         }
         for (Entity& E : Ents)
         {
             const auto Class = E.find("classname");
             if (Class == E.end()) continue;
-            if (Class->second == "misc_volume_decal" && ForGdt)
+            if (Class->second == "light")
+            {
+                if (const auto Def = E.find("def"); Def != E.end())
+                    if (const auto Own = Cookies.find(Def->second); Own != Cookies.end()) Def->second = Own->second;
+            }
+            else if (Class->second == "misc_volume_decal" && ForGdt)
             {
                 std::string& Name = E["modeloverridematerial"];
                 if (Target.Stock(Name, "material.gdf")) continue;
@@ -2015,7 +2049,7 @@ bool WriteRadiant(const MapScene& Scene, const std::string& MapPath, RadiantStat
     // the entities the target takes, as it rewrites them; the names it gives the map's assets
     if (ForGdt)
     {
-        ForGdt->Prefix = Target->NamePrefix();
+        ForGdt->Prefix = Target->NamePrefix(), ForGdt->Map = Folder;
         if (!StockMaterials->empty()) ForGdt->Stock = StockMaterials;
         auto Same = std::make_shared<const std::map<std::string, std::string>>(SharedFirstLayers(Scene));
         if (!Same->empty()) ForGdt->Same = std::move(Same);

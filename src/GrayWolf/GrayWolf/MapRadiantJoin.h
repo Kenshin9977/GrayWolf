@@ -34,6 +34,11 @@ namespace Maps
         std::vector<PatchCorner> Ctrl;
         std::vector<char> Turned;
         size_t Triangles = 0;   // the triangles it draws
+        bool Told = false;      // the source's own rows and points (MapPatchOrder.h), not joined triangles
+        bool Divided = false;   // known for the points of a curve the compiler divided (MapPatchOrder.h)
+        // that curve's control points where they were found (MapPatchCurve.h), written in the grid's place
+        uint32_t CurveWidth = 0, CurveHeight = 0, Smooth = 0;
+        std::vector<PatchCorner> Curve;
     };
     struct JoinStats
     {
@@ -45,6 +50,10 @@ namespace Maps
     // to the next. Tick is told the triangles done; false from it stops the work (JoinPatches false).
     bool JoinPatches(const std::vector<PatchTriangle>& Tris, std::vector<PatchGrid>& Out, JoinStats& Stats,
                      const std::function<bool(size_t Done)>& Tick = {});
+
+    // G turned so that its rows lie as a source's usually do: its texture to the right from row to row and up from
+    // point to point, a single cell first with the plain split. The same triangles
+    void TurnAsSource(PatchGrid& G);
 
     // The patches there is room for: Most wanted; Last where more reach than MapRadiantJoin.cpp's Local
     // would be needed, which only that is worth

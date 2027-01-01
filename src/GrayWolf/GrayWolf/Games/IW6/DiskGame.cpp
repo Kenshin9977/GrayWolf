@@ -12,6 +12,7 @@
 #include "GameGhosts.h"
 #include "GameReaders.h"
 #include "GameWorldWar2.h"
+#include "Games/IW/IwAnimClass.h"
 #include "Games/IW/IWSoundAliases.h"
 #include "Games/IW/IWZone.h"
 #include "Games/IW/IwEffects.h"
@@ -125,6 +126,7 @@ namespace
             Exports(Kind::Sound, [this](const Context& C, Totals& T) { ExportSounds(C, T); });
             // the level's materials and its placed models' as a model's are read
             Exports(Kind::Map, [this](const Context& C, Totals& T) { WithMaterialsElsewhere([&] { ExportMap(C, T); }); });
+            Exports(Kind::AnimClasses, [this](const Context& C, Totals& T) { IwAnimClass::Export({}, OwnerView(), Name(), C, T); });
             ExportsScriptFiles(Scripts::GscToolBin("iw6"));
             ExportsIwRawfiles();
             ExportsIwStringTables();

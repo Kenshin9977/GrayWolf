@@ -36,11 +36,11 @@ in the background:
   GrayWolf runs from the same folder (another window, an export, an `mcp` server): the update
   says which process to close.
 
-To turn the check off, untick **Settings > Updates > Check at startup**, set
+To turn the check off, untick **Settings > Updates > Check for updates at startup**, set
 `"auto_update": "false"` in `graywolf.json`, or set the environment variable
 `GRAYWOLF_NO_UPDATE=1`. `update_repo` in `graywolf.json` picks another repository; a private one
-needs a GitHub token: set `GRAYWOLF_GITHUB_TOKEN`, or tick **Use the GitHub CLI's token** (it runs
-`gh auth token`). The token is sent only to the GitHub API and is never saved.
+needs a GitHub token: set `GRAYWOLF_GITHUB_TOKEN`, or tick **Settings > Updates > Use the GitHub CLI's token**, shown for
+another repository than the public one (it runs `gh auth token`). The token is sent only to the GitHub API and is never saved.
 
 ## String tables
 
@@ -53,8 +53,9 @@ keeps it in `%LOCALAPPDATA%\wolff\string_tables`. A downloaded table is used onl
 install's texts decrypts right with it.
 
 When none is published for your build (a game just updated), GrayWolf rebuilds one from the
-install's own zones (about a minute, once; a few texts may come out wrong), except Modern Warfare
-2019, whose texts are then written empty. `GRAYWOLF_NO_STRING_CIPHER=1` turns the download off.
+install's own zones (about a minute, once), except Modern Warfare 2019, whose texts are then written
+empty. A rebuilt table leaves out the texts it is not sure of, rather than write them with a wrong
+letter. `GRAYWOLF_NO_STRING_CIPHER=1` turns the download off.
 
 ## Full-size images from the game's CDN
 
@@ -73,7 +74,7 @@ then the game's CDN.
 - `GRAYWOLF_OFFLINE_IMAGES=1` turns off both the game's cache and the CDN.
 
 **Where they are kept**: `%LOCALAPPDATA%\GrayWolf\cdn`, or the folder you choose, on any drive:
-**Downloads folder…** in the GUI's question and under the *Full-size images* box of the export formats,
+**Settings > Folders…**, **Downloads folder…** in the GUI's question and under the *Full-size images* box of the export formats,
 `"cdn_dir"` in `graywolf.json`, or `--cdn-dir <folder>` for one run. The folder is made when missing.
 What was already downloaded stays where it is and is still read from there (the default folder, and
 each folder chosen before in the GUI), so nothing is downloaded twice and nothing is moved or deleted;
@@ -98,12 +99,14 @@ report counts it (`films_not_downloaded`).
 
 ## Temporary files
 
-GrayWolf keeps what it worked out from the games (install indexes, extracted zones, names...) in `greyhound_*` and
+GrayWolf keeps what it worked out from the games (game indexes, extracted zones, names...) in `greyhound_*` and
 `graywolf_*` folders, so that the next start and the next export are faster. They are in Windows' temporary folder
 (`%TEMP%`), or in the folder you choose, on any drive:
 
-- **GUI**: **Temporary files folder…** in **Settings > Temporary files**, and under **Downloads folder…** in the export
-  formats. It is used from the next start of GrayWolf.
+- **GUI**: **Settings > Folders…**, which lists every folder you can choose (exports, downloads, temporary files,
+  screenshots, Blender) with its path, **Browse…**, **Open** and **Use default**, and what the downloads and GrayWolf's own temporary
+  files weigh. GrayWolf offers to restart when the temporary
+  files' folder changes: the new one is used from the next start of GrayWolf.
 - `"temp_dir"` in `graywolf.json` (empty: `%TEMP%`; a relative path starts from GrayWolf's folder), or
   `--temp-dir <folder>` for one run (a relative path starts from the current folder).
 
@@ -114,7 +117,20 @@ cannot be used (its drive is absent, no rights, a path over 120 characters, a na
 write), GrayWolf says so, uses `%TEMP%` for that run and keeps your setting; a command's report says it on a
 `temp_dir_problem=` line. `--cache <folder>` still takes the indexes and extracted zones of a run that gives it.
 
-Once a day, in the background, GrayWolf removes from its own folders what was not used for 30 days, and the oldest files
-of a folder that grew too large; the install indexes always stay. Untick **Clean up old temporary files** (same places, or
-`"temp_cleanup": "off"`) to keep everything: the folder then only grows. The working files a run makes for itself alone
+Once a day, in the background, GrayWolf removes the temporary files unused for 30 days. **Remove temporary files unused
+for [30] days**, in the same window, turns this off or changes the number, from 1 to 3650 (`"temp_cleanup": "off"` and
+`"temp_cleanup_days": "30"` in `graywolf.json`). The age is the only rule: no folder has a size limit.
+
+**Free up space…**, beside it, deletes at once what you tick, each with its size:
+
+| Box | What it is | What deleting it costs |
+|---|---|---|
+| **Files unused for 30 days** (ticked) | extracted zones and sound banks, names, resume points and material lists not read for that many days | made again when needed |
+| **All other temporary files** | the same files used since, and those GrayWolf keeps no date for: material books, thumbnails, previews, reference rigs, logs of Blender | the next exports are slower once |
+| **Game indexes** | what each zone of your games holds (`greyhound_index`, `greyhound_packages`) | each game has to be read again, which takes minutes |
+
+Only files GrayWolf makes, in its own folders, are deleted: never the temporary folder itself, another program's file, a
+file you put there, what is behind a link, your exports or your downloads. A file in use stays, and the window says how
+much stayed: the index of a game open in this GrayWolf or in another one (a window, a command, an `mcp` server), or being
+made. While another GrayWolf runs, what was used in the last day stays too. The working files a run makes for itself alone
 still go at its end. You can delete these folders yourself while GrayWolf is closed: they are made again.

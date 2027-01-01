@@ -119,7 +119,7 @@ namespace ExportNaming
     }
 
     // "a,b" (or "a, b") keeps names containing a or b, case-insensitively; "=a" keeps the name a
-    // only; an empty filter keeps everything. A part after WholeWords (WeaponNames::Table::Expanded's)
+    // only; an empty filter keeps everything. A part after WholeWords (InGameNames::Table::Expanded's)
     // is one or more of the name's words in a row: "ar_kite" in "sat_vm_ar_kite_idle", not in "car_kite".
     class NameFilter
     {

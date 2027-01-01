@@ -21,6 +21,7 @@
 #include "ModelImages.h"
 #include "MemoryBudget.h"
 #include "ModToolsTree.h"
+#include "XAnimGdt.h"
 #include "ModToolsUsermap.h"
 #include "PackedZones.h"
 #include "SettingsManager.h"
@@ -195,8 +196,8 @@ bool SplitsMapMaps(const Context& C)
 }
 
 const Setting ModelImagesFolder{ "model_images", "Model textures",
-                                 { { "off", "In images/ (shared)" }, { "on", "+ each model's images/ (hard links)" },
-                                   { "material", "+ each model's images/<material>/ (hard links)" } },
+                                 { { "off", "In images/ (shared)" }, { "on", "+ each model's images/" },
+                                   { "material", "+ each model's images/<material>/" } },
                                  "on", { Kind::Model } };
 const Setting CharacterHeads{ "char_heads", "Character heads",
                               { { "off", "Body and head apart" }, { "first", "+ body with its head" }, { "all", "+ body with each head" } },
@@ -205,9 +206,13 @@ const Setting ModelHitboxes{ "model_hitboxes", "Hitboxes",
                              { { "off", "No" }, { "on", "+ each model's hitboxes (_HITBOX files)" } },
                              "off", { Kind::Model } };
 
+const Setting Bo3Axes{ "bo3_skeleton", "Skeleton",
+                       { { "off", "The game's" }, { "on", "Black Ops III's bone axes" } },
+                       "off", { Kind::Model } };
+
 const std::vector<Setting>& CommonSettings()
 {
-    static const std::vector<Setting> All = { MapPng, MapTextures, MapTexturesEncoder, MapCast, MapRadiant, MapSurfaces, MapProps, MapFit, GdtMaterials, SoundAliases, ModToolsOutput, Bo3Usermap, Bo3UsermapDebug, MapCollision, MapNavmesh, MapContent, ScriptDecompile, SplitMaps, ModelImagesFolder, VideoMp4 };
+    static const std::vector<Setting> All = { MapPng, MapTextures, MapTexturesEncoder, MapCast, MapRadiant, MapSurfaces, MapProps, MapFit, GdtMaterials, SoundAliases, ModToolsOutput, Bo3Usermap, Bo3UsermapDebug, MapCollision, MapNavmesh, MapContent, ScriptDecompile, SplitMaps, ModelImagesFolder, Bo3Axes, VideoMp4 };
     return All;
 }
 
@@ -1558,8 +1563,10 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
     };
     // every asset timed; the progress callback within a kind at most every 100 ms, and its last asset
     Context Run = C;
-    // a weapon's in-game name in the filter keeps the assets of its code names too
-    Run.NameFilter = WeaponNames::Of(Game.Id()).Expanded(C.NameFilter);
+    // an in-game name in the filter (a weapon's, an operator's, a level's as the install's kept names say) keeps the
+    // assets of its code names too
+    if (!C.NameFilter.empty())
+        Run.NameFilter = InGameNames::With(Game.Id(), LevelNames::Kept(KeptFile(Game, Options, Options.Install, ".names"))).Expanded(C.NameFilter);
     if (Run.Limit > 0) Run.LimitSeen = std::make_shared<Context::Limited>();
     if (Cancel != nullptr) Run.Cancel = Cancel;
     // the install index made in the middle of a zone's export (a reader asking for it, its caller
@@ -1650,7 +1657,13 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
         SettingsManager::SetRunSetting("exporthitbox", "true");
         Forcing.Keys.push_back("exporthitbox");
     }
+    if (Bo3Axes.Of(Options.Settings) == "on")   // read by LiveExport::WriteModelFiles
+    {
+        SettingsManager::SetRunSetting("bo3_skeleton", "true");
+        Forcing.Keys.push_back("bo3_skeleton");
+    }
     ModToolsTree::Begin(ModToolsTree::RootOf(Run));
+    XAnimGdt::Clear();
     const ModelGdt Gdt = ModelGdtOf(Run.Settings);
     const bool AutoGdt = GdtMaterials.Of(Run.Settings) == "auto";
     const bool MaterialGdts = Gdt == ModelGdt::Written && (!AutoGdt || C.Kinds.count(Kind::Model));
@@ -1977,6 +1990,8 @@ Totals Export(const IDiskGame& AskedGame, const ExportOptions& Asked, const std:
         MaterialGdt::WriteForModels(Run, T);
         Mon.AddTime("material_gdt", Seconds(Start));
     }
+    // the XANIM_BIN anims' entries, beside the models' (material_gdt off: none)
+    if (GdtMaterials.Of(Run.Settings) != "off" && C.Kinds.count(Kind::Anim) && !T.Cancelled) XAnimGdt::WriteForAnims(Run, T);
     // the packed maps split into standard files, once the sidecars and textures are all written
     if ((SplitsModelMaps(Run) || SplitsMapMaps(Run)) && !T.Cancelled)
     {

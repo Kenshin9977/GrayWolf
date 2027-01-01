@@ -66,3 +66,14 @@ exe, WWII's downloaded once from Scobalula's s2_ff_killer) and caches them in
 
 At run time, fast files need Oodle beside the exe: `oo2core_8_win64.dll` (Cold War) or
 `oo2core_6_win64.dll`, both shipped with the games.
+
+## The GUI's tests
+
+`GrayWolf.exe ui-test --out <dir> --report <file>` clicks through the GUI hidden and checks every
+window's layout at several sizes (`--filter`, `--size`, `--captures`; exit code 5 on a failure, with a
+capture of the screen). It has its own settings file and folders, and no network. It is in a Dev build
+only, once `pwsh tools/fetch-imgui-test.ps1` has put Dear ImGui with its
+[Test Engine](https://github.com/ocornut/imgui_test_engine) in `x64\imgui-test`: a vcpkg root of its
+own, since the engine changes imgui itself. Without that folder, and in Release and in CI, the build is
+the usual one and has no `ui-test`. The engine has its own licence (free for individuals and open source
+projects, see its `copyright` file): do not distribute a build that contains it.

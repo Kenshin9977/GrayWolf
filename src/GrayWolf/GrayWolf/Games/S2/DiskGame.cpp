@@ -15,6 +15,7 @@
 #include "Games/IW/IWSoundAliases.h"
 #include "FileSystems.h"
 #include "Games/IW/IWZone.h"
+#include "Games/IW/IwAnimClass.h"
 #include "Games/IW/IwEffects.h"
 #include "Games/IW/IwWeaponDefs.h"
 #include "Games/IW/IwZoneAnimOwners.h"
@@ -412,6 +413,8 @@ namespace
                 const CoDAssets::Scoped Using(CoDAssets::GamePackageCache, Packages().Meshes);
                 ExportMap(C, T);
             });
+            // its states (f4a8d50) are 0x30 long: a second float, the count of anims at 0x11, their list at 0x20
+            Exports(Kind::AnimClasses, [this](const Context& C, Totals& T) { IwAnimClass::Export({ 0x30, 0x11, 0x20, 2 }, OwnerView(), Name(), C, T); });
             ExportsScriptFiles(Scripts::GscToolBin("s2"));
             ExportsIwRawfiles();
             ExportsIwStringTables();
@@ -1026,16 +1029,25 @@ namespace
     }
 
     // snd_alias_t (0x150): strings at 0, 8, 0x10, 0x18, 0x20, 0x30 and the SoundFile at 0x28 (the s2
-    // tables); the list's count a byte at 0x18. No public layout: the rest is measured on mp_airship's
-    // 6617 variants (their values and ranges, in the order IW keeps them): volumes 0x48/0x4c (linear,
-    // 0..2), pitches 0x54/0x58 (ratios 0.8..1.1), distances 0x5c/0x60 (10..1000, 350..3000), flags
-    // 0x68 (bit 0 set on the 22 ambient beds only: looping)
+    // tables); the list's count a byte at 0x18. The rest under the names the exe gives the fields: it keeps
+    // its alias sheet's columns (s2_mp64_ship: table 0xba2cb0, the setter 0x760ac0 by its jump table
+    // 0x7612c0) and the getters by name (floats 0x7613d0, integers 0x761740, text 0x761830):
+    // poly i16 0x3c (counted by 0x71afc0), dsp_bus u8 0x3e, priority u8 0x3f, vol_min/max 0x48/0x4c,
+    // vol_mod u16 0x50, pitch 0x54/0x58, dist 0x5c/0x60, velocity_min 0x64, flags 0x68 (0 looping, 2
+    // lfe given, 3 fulldrylevel, 4 reverbwetmixoverride given, 5 random looping, 7 2D, 6+7 atten2d,
+    // 8 pausable, 12 dmono), masterPriority u8 0x6c, masterPercent 0x70, slavePercent 0x74,
+    // playbackPercentage 0x78 (0x762450), probability 0x7c and how it picks a variant u8 0x80 (sticky,
+    // picky, ordered, shuffle, weighted), context 0x88, sequence u8 0x90, lfe 0x94, center 0x98,
+    // startdelay 0x9c (ms), the falloff, lpf and reverb curves 0xa0/0xa8/0xb0, reverbwetmixoverride 0xc0,
+    // focusPercentage 0xc4, smartpan 0xc8/0xcc/0xd0, stereo3D i16 0xd8, 0xdc/0xe0, length u32 0x140 (ms)
     IWSoundAliases::Layout AliasLayout()
     {
         IWSoundAliases::Layout L;
         L.ListCount = 0x18, L.ListCountBytes = 1, L.Size = 0x150;
         L.Subtitle = 8, L.Secondary = 0x10, L.SoundFile = 0x28, L.VolMin = 0x48, L.VolMax = 0x4c, L.PitchMin = 0x54, L.PitchMax = 0x58;
-        L.DistMin = 0x5c, L.DistMax = 0x60, L.Flags = 0x68;
+        L.DistMin = 0x5c, L.DistMax = 0x60, L.Flags = 0x68, L.Is2DBit = 7, L.PausableBit = 8;
+        L.Priority = 0x3f, L.Poly = 0x3c, L.PolyOneShots = true, L.PlaybackPercentage = 0x78;
+        L.CenterPercentage = 0x98, L.StartDelay = 0x9c, L.ReverbWetMix = 0xc0;
         return L;
     }
 

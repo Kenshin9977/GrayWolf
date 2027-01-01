@@ -653,18 +653,13 @@ namespace
         // cipher ([id 0x80-0xBF][b1][n], strings.cipher.txt from DecryptString 0x8c8ebd0); a text
         // the table cannot decrypt is left empty, and so is one a table rebuilt from the zones got
         // wrong, as its hash check proves (Modern Warfare 4's cipher chains some bytes on the one
-        // before, which a rebuilt table cannot hold: half its texts; counted localize_hash_failed).
+        // before, which a rebuilt table cannot hold: half its texts; counted localize_hash_failed),
+        // or that goes through a cell no checked string proves (localize_guessed: IWZone::LocalizedText).
         // Not with the exe-made table: the game hashes accented texts its own way
         void LocalizeEntry(int64_t Pos, std::string& Key, std::string& Text) const override
         {
             Key = GameBlackOps7::HashName("localize", At<uint64_t>(Image(), Pos));
-            const std::string Raw = StringAt(PointerAt(Pos + 8));
-            if (!CipherDecrypt(Raw, Text)) Text.clear();
-            else if (CipherRebuilt() && !StringCipher::HashChecks(Raw, Text))
-            {
-                Text.clear();
-                const_cast<BO7Zone*>(this)->Counter("localize_hash_failed")++;
-            }
+            LocalizedText(StringAt(PointerAt(Pos + 8)), Text);
         }
         // every asset of a zone's list is inline here: references are by hash, never a header
         bool IsReference(DiskGame::Kind, const std::string&, int64_t) const override { return false; }

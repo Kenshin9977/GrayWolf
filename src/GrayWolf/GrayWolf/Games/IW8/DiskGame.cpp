@@ -22,6 +22,7 @@
 #include "Games/Common/BakedPages.h"
 #include "Games/IW8/EntityKeys.h"
 #include "Games/IW8/VfxLayout.h"
+#include "Games/IW/IwLevelNames.h"
 #include "Games/IW/IWMaterialBooks.h"
 #include "Games/IW/IwSky.h"
 #include "Games/IW/IwAnimOwners.h"
@@ -1303,6 +1304,7 @@ namespace
         const char* Id() const override { return "mw2019"; }
         const char* Title() const override { return "Call of Duty: Modern Warfare (2019)"; }
         const char* Engine() const override { return "IW8"; }
+        const LevelNaming* LevelNames() const override { return IwLevelNames::Presence<>(); }   // PRESENCE/<ZONE>
         std::vector<std::string> Aliases() const override { return { "mw2019-disk-export" }; }
         // the campaign, co-op and the free part's multiplayer and Warzone zones read exactly (their
         // block-5 layout checked against recordings); a few full-game multiplayer zones never recorded

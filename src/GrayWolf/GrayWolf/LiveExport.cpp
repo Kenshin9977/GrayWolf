@@ -27,11 +27,13 @@
 #include "XMBExport.h"
 #include "XAnimBinExport.h"
 #include "XAnimBinReader.h"
+#include "XAnimGdt.h"
 #include "AppLog.h"
 #include "GLTFExport.h"
 #include "CastExport.h"
 #include "CamoDescription.h"
 #include "MaterialDescription.h"
+#include "Bo3Skeleton.h"
 #include "MaterialGdt.h"
 #include "CastMaterials.h"
 #include "ModelImportScript.h"
@@ -503,6 +505,9 @@ namespace
     {
         // every file below is named after this base: claimed before any exists (ShouldExportModel)
         ExportWriters::Claim(std::filesystem::path(ExportPath) / Model->AssetName);
+        // a character on Black Ops III's bone axes (DiskGame::Bo3Axes), every format alike
+        if (SettingsManager::GetSetting("bo3_skeleton") == "true")
+            for (const auto& Turn : Bo3Skeleton::Apply(*Model)) Model->Comments.push_back(Bo3Skeleton::Comment(Turn));
         if (Described != nullptr)
             for (auto& Material : Model->Materials)
                 for (const auto& D : *Described)
@@ -813,9 +818,13 @@ ExportGameResult LiveExport::ExportWraithAnim(WraithAnim& Anim, const std::strin
             if (!XAnimBin::ExportXAnimBin(Anim, *Rig, (std::filesystem::path(ExportPath) / (Anim.AssetName + ".XANIM_BIN")).string(), &Stats))
                 AppLog::Log().warn("XANIM_BIN: {} could not be written (none of its bones is in the skeleton {}, or the "
                                    "file could not be made)", Anim.AssetName, Rig->Source);
-            else if (!Stats.Unmatched.empty())
-                AppLog::Log().warn("XANIM_BIN: {}: {} of its bones are not in the skeleton {} (left out), {} first",
-                                   Anim.AssetName, Stats.Unmatched.size(), Rig->Source, Stats.Unmatched.front());
+            else
+            {
+                XAnimGdt::Wrote(Anim, std::filesystem::path(ExportPath) / (Anim.AssetName + ".XANIM_BIN"), SettingsManager::GetSetting("xanim_bin_rig", ""));
+                if (!Stats.Unmatched.empty())
+                    AppLog::Log().warn("XANIM_BIN: {}: {} of its bones are not in the skeleton {} (left out), {} first",
+                                       Anim.AssetName, Stats.Unmatched.size(), Rig->Source, Stats.Unmatched.front());
+            }
         }
     }
 

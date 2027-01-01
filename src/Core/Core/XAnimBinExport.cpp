@@ -98,10 +98,13 @@ bool XAnimBin::ExportXAnimBin(const WraithAnim& Animation, const XAnimBinRig& Ri
     // the rig's bind pose, local to each parent
     std::vector<Quat> BindWorldRot(Count), BindRot(Count);
     std::vector<Vec> BindWorldPos(Count), BindPos(Count);
+    std::vector<Quat> Turn(Count);
     for (size_t I = 0; I < Count; I++)
     {
         const auto& B = Rig.Bones[I];
-        BindWorldRot[I] = Normalized({ B.Rotation[0], B.Rotation[1], B.Rotation[2], B.Rotation[3] });
+        // on the axes the anim's keys are on: before the model's bones were turned (Bo3Skeleton.h)
+        Turn[I] = Normalized({ B.Turn[0], B.Turn[1], B.Turn[2], B.Turn[3] });
+        BindWorldRot[I] = Normalized(Mul({ B.Rotation[0], B.Rotation[1], B.Rotation[2], B.Rotation[3] }, Conj(Turn[I])));
         BindWorldPos[I] = { B.Position[0], B.Position[1], B.Position[2] };
     }
     for (size_t I = 0; I < Count; I++)
@@ -222,9 +225,10 @@ bool XAnimBin::ExportXAnimBin(const WraithAnim& Animation, const XAnimBinRig& Ri
             Writer.Write((float)WorldPos[I].Y);
             Writer.Write((float)WorldPos[I].Z);
             // the rotation's axes in model space: the matrix's columns, X/Y/Z as XANIM_EXPORT names them
-            WriteAxes(Writer, "X", Rotate(WorldRot[I], { 1, 0, 0 }));
-            WriteAxes(Writer, "Y", Rotate(WorldRot[I], { 0, 1, 0 }));
-            WriteAxes(Writer, "Z", Rotate(WorldRot[I], { 0, 0, 1 }));
+            const Quat Axes = Mul(WorldRot[I], Turn[I]);
+            WriteAxes(Writer, "X", Rotate(Axes, { 1, 0, 0 }));
+            WriteAxes(Writer, "Y", Rotate(Axes, { 0, 1, 0 }));
+            WriteAxes(Writer, "Z", Rotate(Axes, { 0, 0, 1 }));
         }
     }
 

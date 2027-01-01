@@ -23,6 +23,8 @@ namespace TempFolder
     bool DefaultDir();
     // The user's choice, saved (empty: the system's)
     void ChooseDir(const std::string& Utf8Dir);
+    // Another folder was chosen since the start: used once GrayWolf is started again
+    bool NeedsRestart();
     // why the folder chosen could not be used, a sentence; empty: it could. Looks at the disk: not
     // for the GUI's thread
     std::string DirProblem();

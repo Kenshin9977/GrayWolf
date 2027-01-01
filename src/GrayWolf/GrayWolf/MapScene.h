@@ -664,6 +664,9 @@ namespace Maps
         {
             std::string Name, Gdf;                     // "fog.gdf"
             std::vector<std::pair<std::string, std::string>> Fields;
+            // a picture of its own (PNG bytes), and the field that names its file
+            std::string PictureField;
+            std::vector<uint8_t> Picture;
         };
         std::vector<Asset> Assets;                     // the GDT entries its entities name
         size_t Lights = 0, Decals = 0, ShapeLost = 0;   // of them, lights, decals; volumes left out, their shape not kept

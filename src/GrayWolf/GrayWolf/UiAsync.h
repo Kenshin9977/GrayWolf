@@ -35,6 +35,15 @@ namespace UiAsync
     bool PickSaveFile(const std::string& Id, const std::string& Title, const std::vector<FileType>& Types, const std::wstring& DefaultExt,
                       const std::string& DefaultName, const std::string& Start = {});
 
+    // What stands in for Windows when nothing may be shown (ui-test). Dialog answers a file dialog from its Id: the
+    // path picked, "" cancelled. Open is given what would be opened (a path, a link). Empty: Windows as usual.
+    struct StandIn
+    {
+        std::function<std::string(const std::string& Id)> Dialog;
+        std::function<void(const std::string& Target)> Open;
+    };
+    void SetStandIn(StandIn S);
+
     // True once, on the frame the dialog asked under Id was closed with a path picked (Path set);
     // a cancelled one is dropped without a word. Poll it every frame, outside any popup or menu
     // the dialog may close.

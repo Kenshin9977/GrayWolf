@@ -11,6 +11,7 @@
 #include "CoDRawImageTranslator.h"
 #include "DiskGame.h"
 #include "ExportWriters.h"
+#include "Games/IW/IwLevelNames.h"
 #include "Games/IW/IWMaterialBooks.h"
 #include "Games/IW/IwSky.h"
 #include "Games/IW/IWZone.h"
@@ -143,6 +144,9 @@ namespace
             Exports(Kind::Image, [this](const Context& C, Totals& T) { ExportImages(C, T); });
             Exports(Kind::Sound, [this](const Context& C, Totals& T) { ExportSounds(C, T); });
             Exports(Kind::Map, [this](const Context& C, Totals& T) { ExportMap(C, T); });
+            // the weapon assets as struct dumps: Modern Warfare 2019's family, each named by the
+            // string at its 0; a weapon's display name key at 0x10 (WEAPON/AR_STANGO44), one of the localize keys
+            ExportsStructDumps(Kind::Weapons, { { "weapon", 0, { { "0x0010", { "displayName", "" } } }, -1 }, { "attachment", 0, {}, -1 } });
             // vfx (ParticleSystemDef) as the vfx core's JSON (Games/IW/Vfx.h, S4::VfxLayout); a
             // material's images, atlas and techset from the techsets_ zones' books when the zone
             // names it only
@@ -1146,6 +1150,7 @@ namespace
         const char* Id() const override { return "vanguard"; }
         const char* Title() const override { return "Call of Duty: Vanguard"; }
         const char* Engine() const override { return "S4"; }
+        const LevelNaming* LevelNames() const override { return IwLevelNames::Presence<>(); }   // PRESENCE/<ZONE>
         std::vector<std::string> Aliases() const override { return { "s4", "vg" }; }
         std::unique_ptr<DiskGame::IDiskZone> Unopened() const override { return std::make_unique<GameZone>(std::string(), std::string()); }
 

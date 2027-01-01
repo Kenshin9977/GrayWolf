@@ -126,13 +126,16 @@ namespace
     }
 
     // snd_alias_t (0x100, h2-mod): MWR's with an hpfCurve at 0xb0, allowDoppler at 0xec
+    // By the exe's setter, a field by its column's name: 0x4f4d01 sets flags bit 7 for "2d",
+    // the other fields where MWR has them (0x4f4a18..0x4f4d9d); probability 0x78 is the variant's weight
     IWSoundAliases::Layout AliasLayout()
     {
         IWSoundAliases::Layout L;
         L.ListCount = 0x18, L.ListCountBytes = 1, L.Size = 0x100;
         L.Subtitle = 8, L.Secondary = 0x10, L.SoundFile = 0x20, L.VolMin = 0x44, L.VolMax = 0x48, L.PitchMin = 0x50, L.PitchMax = 0x54;
-        L.DistMin = 0x58, L.DistMax = 0x5c, L.Flags = 0x64, L.Is3DBit = 7, L.Probability = 0x78, L.CenterPercentage = 0x90;
+        L.DistMin = 0x58, L.DistMax = 0x5c, L.Flags = 0x64, L.Is2DBit = 7, L.CenterPercentage = 0x90;
         L.StartDelay = 0x94, L.EnvelopMin = 0xa0, L.EnvelopMax = 0xa4, L.AllowDoppler = 0xec;
+        L.Priority = 0x37, L.Poly = 0x30, L.PolyUnlimited = 174, L.PlaybackPercentage = 0x74, L.PlaybackPercentageBytes = 1;
         L.PrimedLoaded = 8;
         return L;
     }

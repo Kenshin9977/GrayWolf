@@ -118,6 +118,9 @@ void Read(const SoundAliasCsv::ZoneView& Z, int64_t List, const std::string& Nam
             const uint32_t Flags = Z.At<uint32_t>(E + L.Flags);
             R[Col::Looping] = ((Flags >> L.LoopingBit) & ((1u << L.LoopingBits) - 1)) ? "looping" : "nonlooping";
             if (L.Is3DBit >= 0) R[Col::PanType] = ((Flags >> L.Is3DBit) & 1) ? "3d" : "2d";
+            if (L.Is2DBit >= 0) R[Col::PanType] = ((Flags >> L.Is2DBit) & 1) ? "2d" : "3d";
+            if (L.PausableBit >= 0) R[Col::Pauseable] = SoundAliasCsv::YesNo((Flags >> L.PausableBit) & 1);
+            if (L.ReverbWetMix >= 0 && ((Flags >> L.ReverbWetMixBit) & 1)) R[Col::ReverbSend] = SoundAliasCsv::Volume(F(E, L.ReverbWetMix));
             if (L.FlagsType >= 0)
             {
                 constexpr const char* Types[] = { "loaded", "loaded", "streamed", "primed" };
@@ -132,6 +135,12 @@ void Read(const SoundAliasCsv::ZoneView& Z, int64_t List, const std::string& Nam
             }
         }
         if (L.Probability >= 0) R[Col::Probability] = SoundAliasCsv::Number(std::clamp(F(E, L.Probability), 0.0f, 1.0f));
+        if (L.PlaybackPercentage >= 0)
+        {
+            const float Percent = L.PlaybackPercentageBytes == 1 ? Z.At<uint8_t>(E + L.PlaybackPercentage) : F(E, L.PlaybackPercentage);
+            // the game rolls 0..99 against its whole part
+            R[Col::Probability] = SoundAliasCsv::Number(std::clamp(std::trunc(Percent), 0.0f, 100.0f) / 100.0);
+        }
         if (L.CenterPercentage >= 0) R[Col::CenterSend] = SoundAliasCsv::Volume(F(E, L.CenterPercentage));
         if (L.StartDelay >= 0) R[Col::StartDelay] = std::to_string(Z.At<int32_t>(E + L.StartDelay));
         if (L.EnvelopMin >= 0) R[Col::EnvelopMin] = Inches(F(E, L.EnvelopMin));
@@ -139,6 +148,14 @@ void Read(const SoundAliasCsv::ZoneView& Z, int64_t List, const std::string& Nam
         if (L.EnvelopPercentage >= 0) R[Col::EnvelopPercent] = SoundAliasCsv::Volume(F(E, L.EnvelopPercentage));
         if (L.AllowDoppler >= 0) R[Col::Doppler] = SoundAliasCsv::YesNo(Z.At<uint8_t>(E + L.AllowDoppler) != 0);
 
+        if (L.Priority >= 0) R[Col::PriorityMin] = R[Col::PriorityMax] = std::to_string(Z.At<uint8_t>(E + L.Priority));
+        if (L.Poly >= 0)
+        {
+            const int Poly = Z.At<int16_t>(E + L.Poly);
+            const bool Limited = Poly < L.PolyUnlimited && !(L.PolyOneShots && R[Col::Looping] == "looping");
+            R[Col::EntityLimitType] = Limited ? "oldest" : "none";
+            if (Limited) R[Col::EntityLimitCount] = std::to_string(std::clamp(Poly, 1, 255));
+        }
         if (L.MinPriority >= 0) R[Col::PriorityMin] = Rounded(std::clamp(F(E, L.MinPriority), 0.0f, 255.0f));
         if (L.MaxPriority >= 0) R[Col::PriorityMax] = Rounded(std::clamp(F(E, L.MaxPriority), 0.0f, 255.0f));
         if (L.MinPriorityThreshold >= 0) R[Col::PriorityThresholdMin] = SoundAliasCsv::Number(std::clamp(F(E, L.MinPriorityThreshold), 0.0f, 1.0f));

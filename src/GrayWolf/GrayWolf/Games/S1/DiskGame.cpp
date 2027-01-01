@@ -12,6 +12,7 @@
 #include "GameAdvancedWarfare.h"
 #include "GameReaders.h"
 #include "GameWorldWar2.h"
+#include "Games/IW/IwAnimClass.h"
 #include "Games/IW/IWMaterialBooks.h"
 #include "Games/IW/IWSoundAliases.h"
 #include "Games/IW/IWZone.h"
@@ -182,6 +183,7 @@ namespace
             Exports(Kind::Image, [this](const Context& C, Totals& T) { ExportImages(C, T); });
             Exports(Kind::Sound, [this](const Context& C, Totals& T) { ExportSounds(C, T); });
             Exports(Kind::Map, [this](const Context& C, Totals& T) { ExportMap(C, T); });
+            Exports(Kind::AnimClasses, [this](const Context& C, Totals& T) { IwAnimClass::Export({}, OwnerView(), Name(), C, T); });
             ExportsScriptFiles(Scripts::GscToolBin("s1"));
             ExportsIwRawfiles();
             ExportsIwStringTables();
@@ -356,16 +358,21 @@ namespace
     }
 
     // snd_alias_t (0xf0, zonetool's S1 Structs.hpp): subtitle 8, secondary 0x10, SoundFile 0x20,
-    // volumes 0x3c/0x40, pitches 0x48/0x4c, distances 0x50/0x54, flags 0x5c (looping 0, spatializedIs3D 7),
-    // probability 0x70, center 0x88, start delay 0x8c, envelope 0x98/0x9c, allowDoppler 0xdc; the list's
-    // count a byte at 0x18; a primed SoundFile's LoadedSound at 8
+    // volumes 0x3c/0x40, pitches 0x48/0x4c, distances 0x50/0x54, flags 0x5c, center 0x88,
+    // start delay 0x8c, envelope 0x98/0x9c, allowDoppler 0xdc; the list's count a byte at 0x18; a primed SoundFile's LoadedSound at 8. By the exe's getter (s1_mp64_ship
+    // 0x311120, a field by its column's name): poly i16 0x30 (counted by 0x62e610, 142 voices in all),
+    // priority u8 0x33 (voices given up by 0x62b040), flags bit 7 set for "2d" (not 3D, as the public
+    // header names it), 4 reverbwetmixoverride 0xb8 given (0x632497), 8 pausable (0x62d00c),
+    // playbackPercentage u8 0x6c (0x4b84c0), probability 0x70 the variant's weight
     IWSoundAliases::Layout AliasLayout()
     {
         IWSoundAliases::Layout L;
         L.ListCount = 0x18, L.ListCountBytes = 1, L.Size = 0xf0;
         L.Subtitle = 8, L.Secondary = 0x10, L.SoundFile = 0x20, L.VolMin = 0x3c, L.VolMax = 0x40, L.PitchMin = 0x48, L.PitchMax = 0x4c;
-        L.DistMin = 0x50, L.DistMax = 0x54, L.Flags = 0x5c, L.Is3DBit = 7, L.Probability = 0x70, L.CenterPercentage = 0x88;
+        L.DistMin = 0x50, L.DistMax = 0x54, L.Flags = 0x5c, L.Is2DBit = 7, L.PausableBit = 8, L.CenterPercentage = 0x88;
         L.StartDelay = 0x8c, L.EnvelopMin = 0x98, L.EnvelopMax = 0x9c, L.AllowDoppler = 0xdc;
+        L.Priority = 0x33, L.Poly = 0x30, L.PolyUnlimited = 142, L.PlaybackPercentage = 0x6c, L.PlaybackPercentageBytes = 1;
+        L.ReverbWetMix = 0xb8;
         L.PrimedLoaded = 8;
         return L;
     }

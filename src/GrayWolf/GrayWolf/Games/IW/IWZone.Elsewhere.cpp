@@ -197,12 +197,26 @@ bool IWZone::HashedImagesElsewhere(const std::string& Hash, IWMaterialBooks::Ima
     return true;
 }
 
-bool IWZone::CipherDecrypt(const std::string& Raw, std::string& Text) const
+bool IWZone::CipherDecrypt(const std::string& Raw, std::string& Text, bool* Sure) const
 {
     std::string Error;
     const auto* Tables = ExportWriters::ZoneProfile(Profile(), Error);
     const auto* Cipher = Tables != nullptr ? StringCipher::Load(Tables->Profile.Dir, Error) : nullptr;
-    return StringCipher::Decrypt(Cipher, Raw, Text);
+    return StringCipher::Decrypt(Cipher, Raw, Text, Sure);
+}
+
+bool IWZone::LocalizedText(const std::string& Raw, std::string& Text) const
+{
+    bool Sure = true;
+    if (!CipherDecrypt(Raw, Text, &Sure))
+    {
+        Text.clear();
+        return false;
+    }
+    if (!CipherRebuilt() || StringCipher::Trusted(Raw, Text, Sure)) return true;
+    const_cast<IWZone*>(this)->Counter(Sure ? "localize_hash_failed" : "localize_guessed")++;
+    Text.clear();
+    return false;
 }
 
 bool IWZone::CipherRebuilt() const

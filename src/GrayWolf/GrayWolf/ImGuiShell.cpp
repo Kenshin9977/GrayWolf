@@ -1,12 +1,15 @@
 #include "stdafx.h"
 
 #include "ImGuiShell.h"
-#include "ImGuiShell.Internal.h" // the shell's pieces in their own files
+#include "ImGuiShell.Internal.h"
+#include "ImGuiFolders.h" // the shell's pieces in their own files
 #include "AppLog.h"           // session log, timed steps, UI stalls
+#include "ImGuiUpdates.h"     // the restart into an update
 #include "ImGuiLoadGamePanel.h" // the Extract tab: a game exported from its files
 #include "UiAsync.h"           // dialogs, shell opens and disk lookups off the frame
 #include "SettingsManager.h"   // the list or the grid, the anims' rig
 #include "ImGuiTheme.h"        // the fonts and colours
+#include "UiTest.h"            // ui-test's driver
 
 #include "imgui.h"
 #include "imgui_internal.h"   // FindWindowByName
@@ -33,7 +36,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 namespace
 {
     // Window state the WndProc mutates.
-    struct WinState { int W = 1280, H = 800; bool Resized = false; bool Quit = false; bool Offscreen = false; };
+    struct WinState { int W = 1280, H = 800; bool Resized = false; bool Quit = false; bool CloseAsked = false; bool UpdateAsked = false; bool Offscreen = false; };
 
     LRESULT CALLBACK WndProc(HWND Hwnd, UINT Msg, WPARAM W, LPARAM L)
     {
@@ -66,7 +69,14 @@ namespace
             }
             return 0;
         }
-        case WM_CLOSE:   if (S) S->Quit = true; DestroyWindow(Hwnd); return 0;
+        // the cross: asked about in the window when an export runs (AskClose), which is brought back for it
+        case WM_CLOSE:
+            if (!S) break;
+            S->CloseAsked = true;
+            if (IsIconic(Hwnd)) ShowWindow(Hwnd, SW_RESTORE);
+            return 0;
+        // Windows shuts down or signs out (WM_QUERYENDSESSION is let through): nothing is asked
+        case WM_ENDSESSION: if (S && W) S->Quit = true; return 0;
         case WM_DESTROY: PostQuitMessage(0); return 0;
         }
         return DefWindowProc(Hwnd, Msg, W, L);
@@ -108,7 +118,7 @@ ShellUi::ShellState::ShellState(ID3D11Device* Device, ID3D11DeviceContext* Conte
     RefreshPresets(Assets);
 }
 
-bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode, const UiRecordOptions* Record)
+bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode, const UiRecordOptions* Record, ShellDriver* Driver)
 {
     // Crisp under display scaling.
     if (HMODULE User32 = GetModuleHandleW(L"user32.dll"))
@@ -125,9 +135,10 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
     WNDCLASSEX Wc{}; Wc.cbSize=sizeof(Wc); Wc.style=CS_HREDRAW|CS_VREDRAW; Wc.lpfnWndProc=WndProc;
     Wc.hInstance=Inst; Wc.hCursor=LoadCursor(nullptr,IDC_ARROW); Wc.lpszClassName=L"GrayWolfImGuiShell";
     RegisterClassEx(&Wc);
-    const bool Hidden = ShotMode || Record;   // ui-grid-shot, ui-record: offscreen at the size asked
+    const bool Hidden = ShotMode || Record || Driver;   // ui-grid-shot, ui-record, ui-test: offscreen at the size asked
     if (ShotMode) { State.W = ShotMode->Width; State.H = ShotMode->Height; }
     if (Record) { State.W = Record->Width; State.H = Record->Height; }
+    if (Driver) Driver->Size(State.W, State.H);
     HWND Hwnd = CreateWindowEx(0, Wc.lpszClassName, L"GrayWolf - Asset Browser (ImGui + D3D11)",
                                WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, State.W, State.H,
                                nullptr, nullptr, Inst, nullptr);
@@ -148,16 +159,16 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
     auto CreateBackRTV = [&]{ BackRTV.Reset(); ComPtr<ID3D11Texture2D> B; if (SUCCEEDED(Swap->GetBuffer(0,__uuidof(ID3D11Texture2D),&B))) Dev->CreateRenderTargetView(B.Get(),nullptr,&BackRTV); };
     CreateBackRTV();
 
-    if (!Hidden) ShowWindow(Hwnd, SW_SHOWMAXIMIZED);   // ui-grid-shot and ui-record stay hidden
-    else
-    {
-        // the client area the size asked (the screen's work area does not cap a hidden window)
+    // the client area the size asked (the screen's work area does not cap a hidden window)
+    const auto SizeHidden = [&](int W, int H) {
         State.Offscreen = true;
-        RECT Want{ 0, 0, State.W, State.H };
+        RECT Want{ 0, 0, W, H };
         AdjustWindowRect(&Want, WS_OVERLAPPEDWINDOW, FALSE);
         SetWindowPos(Hwnd, nullptr, 0, 0, Want.right - Want.left, Want.bottom - Want.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         RECT Rc{}; GetClientRect(Hwnd, &Rc); State.W = Rc.right; State.H = Rc.bottom; State.Resized = true;
-    }
+    };
+    if (!Hidden) ShowWindow(Hwnd, SW_SHOWMAXIMIZED);   // the others stay hidden
+    else SizeHidden(State.W, State.H);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -173,6 +184,9 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
     ShellState S(Dev.Get(), Ctx.Get(), ModelsDir, ShotMode);
     if (Record) S.Recorder = std::make_unique<UiRecorder>(*Record, Dev.Get(), Ctx.Get());
 
+    if (Driver) Driver->Start(S, LoadGame);
+
+    bool Relaunch = false;   // once closed (Settings > Folders)
     while (!State.Quit)
     {
         MSG Msg;
@@ -188,6 +202,8 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
         PollListing(S);
         { GpuMesh Ready; double LoadMs = 0; if (S.Viewport.Loader.Poll(Ready, LoadMs)) { S.Viewport.Mesh = std::move(Ready); ShowMesh(S.Viewport); } }
 
+        if (int W = State.W, H = State.H; Driver && Driver->Size(W, H)) SizeHidden(W, H);
+        if (float Scale = 1.0f; Driver && Driver->FontScale(Scale)) Theme::Load(Scale);
         if (State.Resized) { BackRTV.Reset(); Swap->ResizeBuffers(0, State.W, State.H, DXGI_FORMAT_UNKNOWN, 0); CreateBackRTV(); State.Resized = false; }
 
         ImGui_ImplDX11_NewFrame();
@@ -196,13 +212,20 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
         ImGui::NewFrame();
 
         bool OpenHelp = false;
-        if (DrawMainMenuBar(S.Dev.Get(), OpenHelp)) State.Quit = true;
+        DrawMainMenuBar(S.Dev.Get(), LoadGame, OpenHelp, State.CloseAsked, State.UpdateAsked);
+        if (State.CloseAsked) State.UpdateAsked = false;   // (one question at a time)
+        S.PreviewShown = S.Selected >= 0 && S.Selected < (int)S.Catalog.Models.size() && LoadGame.PreviewedAt(S.Catalog.Models[S.Selected].Path);
         DrawStatusBar(S);
         BuildDockLayout(ImGui::DockSpaceOverViewport());
         DrawAssetsPanel(S, OpenHelp);
         DrawViewportPanel(S);
         DrawFilterHelp(OpenHelp);
-        DrawCdnConsent();
+        if (!State.CloseAsked && !State.UpdateAsked) DrawCdnConsent();
+        if (std::exchange(S.ExportPreview, false))
+        {
+            LoadGame.ExportPreviewed();
+            ImGui::SetWindowFocus(Theme::ExtractWindow);   // where its progress and result are
+        }
 
         // (kept until the window exists: the first frame has drawn none yet)
         if (const std::string Id = "###" + S.FocusWindow; !S.FocusWindow.empty() && ImGui::FindWindowByName(Id.c_str()) != nullptr)
@@ -212,6 +235,23 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
         }
         if (!S.LoadGameScript.empty()) { LoadGame.Script(S.LoadGameScript); S.LoadGameScript.clear(); }
         LoadGame.Draw(Dev.Get());
+        if (DrawFoldersWindow(LoadGame))
+        {
+            if (Driver) Driver->RestartAsked();   // stands in for it
+            else State.Quit = Relaunch = true;
+        }
+        if (TakePreviewsGone()) DropPreviews(S);
+        LoadGame.DrawFormatsWindow();
+        if (AskClose(LoadGame, State.CloseAsked))
+        {
+            if (Driver) Driver->CloseAsked();
+            else State.Quit = true;
+        }
+        if (AskUpdate(LoadGame, State.UpdateAsked))
+        {
+            if (Driver) Driver->RestartAsked();
+            else if (RestartToUpdate()) State.Quit = true;
+        }
         LoadGame.SyncCamos(S.Camos);
         S.LoadGameWorking = S.Recorder && LoadGame.Working();
         S.LoadGameIndicator = LoadGame.ShowedProgress();
@@ -234,6 +274,7 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
         if (LoadGame.ConsumeShowAssets()) ImGui::SetWindowFocus(Theme::LibraryWindow);
 
         UiAsync::DrawOverlay();   // a dialog's dimmed layer, the notices
+        if (Driver) Driver->BeforeRender();
         ImGui::Render();
         const float Clear[4] = { 0.10f, 0.10f, 0.11f, 1.0f };
         ID3D11RenderTargetView* Bb[] = { BackRTV.Get() };
@@ -249,7 +290,9 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
                                        !S.Assets.GridView || (S.Assets.Grid && S.Assets.Grid->Settled()), S.Assets.Grid ? S.Assets.Grid->Stats() + "\n" + S.Rigs->Stats() : std::string()))
             State.Quit = true;
         if (S.Recorder && S.Recorder->FrameEnd(S, Swap.Get())) State.Quit = true;
+        if (Driver && Driver->Drawn(Swap.Get())) State.Quit = true;
         Swap->Present(Hidden ? 0 : 1, 0);
+        if (Driver) Driver->Presented();
         AppLog::FrameEnd();
     }
 
@@ -261,15 +304,18 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
     const bool ShotSaved = (!S.Shot || S.Shot->Ok()) && (!S.Recorder || S.Recorder->Ok());
     if (S.Shot) spdlog::info("ui-grid-shot\n{}", S.Shot->Summary());
     if (S.Recorder) spdlog::info("ui-record\n{}", S.Recorder->Summary());
+    if (Driver) Driver->Stop();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
+    if (Driver) Driver->Destroyed();
     DestroyWindow(Hwnd);
+    if (Relaunch) RelaunchApp();
     // The window is gone: a Load Game job still running (an install read, an index, an export) is
     // not waited for. The process would stay on without a window for its whole length, holding the
     // app folder (an update refused, "GrayWolf is still running"). Settings are saved as they
     // change and index files are written whole (a temporary file renamed).
-    if (LoadGame.JobRunning() && !ShotMode && !Record)
+    if (LoadGame.JobRunning() && !Hidden)
     {
         S.Rigs.reset();   // its reference export process stopped first
         spdlog::info("closed during a Load Game job: not waited for");

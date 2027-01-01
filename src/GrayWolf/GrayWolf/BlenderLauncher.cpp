@@ -219,7 +219,7 @@ namespace Blender
         const Exe B = O.Use.Path.empty() ? Find() : O.Use;
         if (B.Path.empty())
         {
-            Error = "Blender not found: install it, or set its path in Settings > Blender (or the BLENDER variable)";
+            Error = "Blender not found: install it, or set its path in Settings > Folders (or the BLENDER variable)";
             return false;
         }
         const bool Import = O.Reimport || !M.HasBlend();

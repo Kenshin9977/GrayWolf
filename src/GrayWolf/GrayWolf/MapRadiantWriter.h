@@ -179,6 +179,7 @@ namespace Maps
         // are and left out of Materials: no entry of the GDT
         std::shared_ptr<const std::unordered_set<std::string>> Stock;
         std::set<std::string> StockNamed;     // those the files name
+        std::map<std::string, std::vector<uint8_t>> Pictures;   // the entries' own images: file name (in the images' folder) -> PNG bytes
         // layered materials named as the material whose entry theirs is (SharedFirstLayers), the
         // files then naming it, the GDT defining it once
         std::shared_ptr<const std::map<std::string, std::string>> Same;

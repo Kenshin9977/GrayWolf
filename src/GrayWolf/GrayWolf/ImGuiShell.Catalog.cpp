@@ -423,6 +423,16 @@ namespace ShellUi
         }
     }
 
+    bool IsPreview(const std::string& Path) { return ContainsNoCase(Path, "\\graywolf_preview\\"); }
+
+    void DropPreviews(ShellState& S)
+    {
+        std::vector<std::string> Folders = S.Catalog.ShownFolders;
+        if (std::erase_if(Folders, [](const std::string& F) { return IsPreview(F + "\\"); }) == 0) return;
+        OpenFolder(S, {}, true);
+        for (const std::string& F : Folders) OpenFolder(S, F, false);
+    }
+
     void OpenFolder(ShellState& S, const std::string& Dir, bool Replace)
     {
         if (Replace)
@@ -434,7 +444,7 @@ namespace ShellUi
             V.Loader.Forget(); V.Mesh = GpuMesh{}; V.ImageSRV.Reset(); V.ImageW = V.ImageH = 0;
             V.Audio.Unload(); V.FxPanel.Unload();
         }
-        S.Catalog.AddFolder(Dir);
+        if (!Dir.empty()) S.Catalog.AddFolder(Dir);
     }
 
     // Once per frame: the listed entries handed back so far join Models (a path already listed is
@@ -475,7 +485,7 @@ namespace ShellUi
             for (int k = 0; k < (int)S.Catalog.Models.size() && BestRank > 0; k++)
             {
                 const Item& I = S.Catalog.Models[k];
-                if (!ContainsNoCase(I.Path, "graywolf_preview")) continue;
+                if (!IsPreview(I.Path)) continue;
                 if (!File.empty())
                 {
                     std::string Path = ExportNaming::Lower(I.Path);

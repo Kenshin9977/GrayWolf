@@ -44,8 +44,10 @@ namespace DiskGame
 {
 namespace
 {
-    // bumped when the fit or what is read of the zones changes: every kept table is made again
-    constexpr int Format = 1;
+    // bumped when the fit or what is read of the zones changes: every kept table is made again.
+    // FormatChecked, the hash-checked games' (2: the cells not proven are marked, StringCipher's Sure;
+    // the quadratic k runs; a text past ASCII checks nothing): Cold War's fit is the same
+    constexpr int Format = 1, FormatChecked = 2;
 
     using ExportNaming::Fnv1a;
     using ExportNaming::Hex16;
@@ -340,7 +342,7 @@ namespace
             P.Of.emplace(P.Zones[Z].first, Z);
         }
         P.File = KeptFile(Game, Options, P.Install, ".cipher");
-        std::string KeyText = "cipher format " + std::to_string(Format) + "\n" + Game.Id() + "\n" + Lower(fs::absolute(P.Install).string()) +
+        std::string KeyText = "cipher format " + std::to_string(P.Src->HashChecked ? FormatChecked : Format) + "\n" + Game.Id() + "\n" + Lower(fs::absolute(P.Install).string()) +
                               "\nfiles " + ZoneFilesStamp(P.Install, Listed) + "\n";
         for (const auto& N : Listed) KeyText += N + "\n";
         P.Key = Hex16(Fnv1a(KeyText));

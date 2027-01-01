@@ -190,13 +190,13 @@ namespace MWIIIFamily
 
     // localize (0x10): the key's hash at 0 (named when fnv1a_localize.wni knows it), the text at 8
     // encrypted with the string cipher (strings.cipher.txt, DecryptString: Modern Warfare II 0x3c60a30,
-    // III 0x46a9c70)
+    // III 0x46a9c70); a text a table rebuilt from the zones may have wrong left empty (LocalizedText)
     void FamilyZone::LocalizeEntry(int64_t Pos, std::string& Key, std::string& Text) const
     {
         const uint64_t Hash = At<uint64_t>(Image(), Pos) & HashMask;
         const auto Found = CoDAssets::AssetNameCache.NameDatabase.find(Hash);
         Key = Found != CoDAssets::AssetNameCache.NameDatabase.end() ? Found->second : std::format("localize_{:x}", Hash);
-        if (!CipherDecrypt(StringAt(PointerAt(Pos + 8)), Text)) Text.clear();
+        LocalizedText(StringAt(PointerAt(Pos + 8)), Text);
     }
 
     // the live readers read the campaign build's layouts while one of its zones is served

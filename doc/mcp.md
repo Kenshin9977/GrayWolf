@@ -5,8 +5,8 @@
 
 `GrayWolf.exe mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over
 stdio: an agent (Claude Code, Claude Desktop, any MCP client) lists the installs, their zones,
-finds which zone defines an asset (camos by display name and weapons by in-game name too:
-`AK-27`), reads text assets and asset
+finds which zone defines an asset (camos by display name, weapons, operators, skins and levels by in-game name too:
+`AK-27`, `Mike Harper`, `Toshin`), reads text assets and asset
 details, estimates and runs exports (Black Ops III mod tools files included), follows or cancels
 a background export, and gets a rendered preview of a model.
 

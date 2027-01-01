@@ -1,5 +1,7 @@
 #include "stdafx.h"
 
+#include <future>
+
 #include "DiskGameCli.h"
 #include "DiskGameSizes.h"
 #include "ExportFormats.h"
@@ -69,6 +71,7 @@ namespace
         { "decompile", "--decompile", &CliOptions::Decompile },
         { "char_heads", "--with-heads", &CliOptions::WithHeads },
         { "model_hitboxes", "--model-hitboxes", &CliOptions::ModelHitboxes },
+        { "bo3_skeleton", "--bo3-skeleton", &CliOptions::Bo3Skeleton },
     };
 
     bool ReadOptions(const IDiskGame& Game, const CliOptions& Cli, ExportOptions& O, std::string& Error)
@@ -538,7 +541,8 @@ namespace
     // disk-where <install> --game <id> --names a,b [--type kinds]: the zones the install index
     // (ZoneIndex, the kept file, else built) says define each asset, the smallest zone first; with
     // --name-filter instead, every indexed asset whose name or display name (ZoneIndex::Label: a
-    // camo's "Rosette") holds one of its substrings, or whose weapon one names ("AK-27": WeaponNames::Query)
+    // camo's "Rosette") holds one of its substrings, or whose weapon, operator,
+    // camo or level one names ("AK-27", "Harper", "Toshin": InGameNames::Query)
     int RunDiskWhere(const CliOptions& Options, const std::string& Install)
     {
         const auto Fail = [&](const std::string& Why) {
@@ -559,19 +563,31 @@ namespace
         // them listed only when asked for (--type fx: most zones are read again, once)
         O.EffectsIndexed = Kinds.count(Kind::Fx) != 0;
         O.SoundsIndexed = Kinds.count(Kind::Sound) != 0;   // (its sounds alike)
+        // the levels' names, made once from the game's strings and again when its zones change: beside the index's
+        // reading, after it when it is still to be built (its build finds the string cipher they are read with)
+        const auto ReadLevels = [&] {
+            std::string Why;
+            if (!Parts.empty() && Game->LevelNames() != nullptr) LevelNames::For(*Game, O, Install, nullptr, Why);
+        };
+        std::future<void> LevelsRead;
+        if (fs::exists(KeptFile(*Game, O, Install, ".gwi"))) LevelsRead = std::async(std::launch::async, ReadLevels);
         auto Ix = ZoneIndex::Kept(*Game, O, Install, true);
         if (!Ix) Ix = ZoneIndex::Build(*Game, O, Install, nullptr, nullptr, Error);
         if (!Ix) return Fail(Error);
-        const WeaponNames::Table& Weapons = Ix->Weapons();
-        std::vector<WeaponNames::Query> Queries;
-        for (const auto& P : Parts) Queries.emplace_back(Weapons, P);
+        // (ZoneIndex::Names takes the levels' names where they are kept)
+        if (LevelsRead.valid()) LevelsRead.wait();
+        else ReadLevels();
+        const InGameNames::Table& InGame = Ix->Names();
+        std::vector<InGameNames::Query> Queries;
+        for (const auto& P : Parts) Queries.emplace_back(InGame, P);
         const auto Searched = [&](const std::string& Lower, const std::string& Name) {
-            const auto Any = [&](int Weapon) { return std::any_of(Queries.begin(), Queries.end(), [&](const auto& Q) { return Q.Matches(Lower, Weapon); }); };
-            if (Any(WeaponNames::None)) return true;
-            // its weapon only when the text names one
-            if (std::none_of(Queries.begin(), Queries.end(), [](const auto& Q) { return Q.NamesWeapon(); })) return false;
-            const int Weapon = Weapons.Find(Name);
-            return Weapon != WeaponNames::None && Any(Weapon);
+            const auto Any = [&](const InGameNames::Found& F) { return std::any_of(Queries.begin(), Queries.end(), [&](const auto& Q) { return Q.Matches(Lower, F); }); };
+            if (Any({})) return true;
+            // what its name names only when the text names something
+            const std::string Own = ExportNaming::Lower(Name);
+            if (std::none_of(Queries.begin(), Queries.end(), [&](const auto& Q) { return Q.MayName(Own); })) return false;
+            const InGameNames::Found F = InGame.Find(Name);
+            return F.Any() && Any(F);
         };
         // each asset asked for: its zones (an asset defined in several zones: each); a film's size and place
         std::map<AssetId, std::vector<size_t>> Found;
@@ -634,7 +650,7 @@ namespace
                 }
             if (!Wanted && !Searched(N, C.Id.Name)) continue;
             Lines += std::string("asset=") + KindName(C.Id.K) + "\t" + C.Id.Name + "\t" + C.Zone + "\t" + std::to_string(C.Bytes) + "\t" +
-                     Weapons.NameOf(C.Id.Name) + "\t" +
+                     InGame.NameOf(C.Id.Name) + "\t" +
                      (C.Cut ? "cdn_cut" : "cdn") + "\n";
             Rows++;
             OnCdn++;

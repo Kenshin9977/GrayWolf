@@ -28,6 +28,7 @@
 #include "CliCommands.h"
 #include "CliSupport.h"
 #include "TempFolder.h"
+#include "UiTest.h"
 
 #include <dbghelp.h>
 #include <filesystem>
@@ -217,6 +218,10 @@ static int RunCli(const CliOptions& Options)
 
     if (!Options.UiRecord.empty()) return RunUiRecord(Options);
 
+#ifdef GW_UI_TESTS
+    if (Options.UiTest) return UiTests::Run(Options);
+#endif
+
     if (!Options.AnimRigs.empty()) return RunAnimRigs(Options);
 
     if (!Options.PreviewWindow.empty()) return RunPreviewWindow(Options);
@@ -268,7 +273,11 @@ static const char* const kHelpOrder[] = {
     "make-test-seanim", "render-anim", "coverage", "oat-extract",
     "xanimbin-dump", "xanimbin-selftest", "xanimbin-to-seanim", "xanimbin-rewrite", "xanimbin-compare", "xanimbin-export-dir",
     "oat-fx", "oat-fx-export", "oat-xmodel-materials", "oat-weapon", "oat-rawfiles", "gen-disc", "acts-extract",
-    "dump-model", "dump-glb", "render-glb-png", "ui", "ui-grid-shot", "ui-record", "anim-rigs", "preview-window", "render-model", "render-fx",
+    "dump-model", "dump-glb", "render-glb-png", "ui", "ui-grid-shot", "ui-record",
+#ifdef GW_UI_TESTS
+    "ui-test",
+#endif
+    "anim-rigs", "preview-window", "render-model", "render-fx",
     "sab-probe", "update-name-db", "update", "apply-update", "import-hash-csv", "import-hash-slinger", "bo4-decrypt", "file",
 };
 
@@ -365,6 +374,11 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     // One exception, the user's own answer to the server's question: cdn_images (SetChosenSetting).
     if (IsMcpRun(__argc, __argv)) SetEnvironmentVariableW(L"GRAYWOLF_SETTINGS_READONLY", L"1");
 
+#ifdef GW_UI_TESTS
+    // ui-test: settings, temporary files and folders of its own, no network
+    if (UiTests::IsRun(__argc, __argv)) UiTests::Isolate();
+#endif
+
     {
         SettingsManager::LoadSettings("graywolf", "greyhound",
         {
@@ -420,6 +434,7 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
             { "cdn_images", "ask" },   // ask (the GUI asks once), on, off
             { "cdn_dir", "" },   // the folder they are kept in; empty: %LOCALAPPDATA%\GrayWolf\cdn (CdnObjects)
             { "temp_dir", "" },   // the temporary files' folder; empty: the system's (TempFolder)
+            { "temp_cleanup_days", "30" },   // unused for that long
             { "temp_cleanup", "on" },   // on, off: the old ones removed once a day (KeptFiles)
             { "patchnormals", "true" },
             { "patchcolor", "true" },

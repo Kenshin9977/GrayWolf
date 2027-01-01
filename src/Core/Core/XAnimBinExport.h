@@ -17,6 +17,8 @@ struct XAnimBinRig
         int32_t Parent = -1;
         double Position[3] = {};
         double Rotation[4] = { 0, 0, 0, 1 };   // quaternion x, y, z, w
+        // the turn the model's writer gave its axes (Bo3Skeleton.h), the anim's keys on the axes before it
+        double Turn[4] = { 0, 0, 0, 1 };
     };
     std::vector<Bone> Bones;
     std::string Source;   // the model file, named in the bin's comments

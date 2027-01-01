@@ -3,6 +3,10 @@
 [README](../README.md) · [Games](games.md) · [Data dumps](data-dumps.md) · **Export formats** ·
 [Command line](command-line.md) · [MCP](mcp.md) · [Maps](maps.md) · [Updates and network](updates-and-network.md)
 
+In the GUI, every format is in **Settings > Export formats…**, and beside **Export** in **Formats & options**: the same
+settings. An export by zone or map writes the kinds ticked in **Formats & options**: Models, Images and Maps until you
+change them. The command line has its own options, named below.
+
 - **Models**: [Cast](https://github.com/dtzxporter/cast) by default (Blender and Maya plugins from
   its releases), or SEModel, glTF/GLB, OBJ, Maya `.ma`, XNALara, SMD, xmodel_export/xmodel_bin
   (`--model-format`). Each model gets a `<model>.materials.json` sidecar (textures per slot,
@@ -80,8 +84,9 @@
 
   Switching values and exporting again rewrites the models' files and moves the links; files the
   model no longer names are removed from its `images/`. The Library's "Hide model textures" filter
-  hides the links. `exportmodelimg` in `graywolf.json` (default `true`) is whether a model's
-  textures are written at all; `false` writes the models alone (the material GDT turns it back on).
+  hides the links. `exportmodelimg` in `graywolf.json` (default `true`; GUI **With their
+  textures**, under **Model format**) is whether a model's textures are written at all; `false` writes the models
+  alone (the material GDT turns it back on), and the GUI's result says so.
 - **Image lists**: `exportimgnames` in `graywolf.json` (GUI **Model format > + Image lists**,
   `--image-lists on`; off by default) also writes `<material>_images.txt` beside each model, one
   per material, as Greyhound did: a CSV `semantic,image_name`, the semantic named from the game's
@@ -97,7 +102,7 @@
   7 and Modern Warfare 4 a one-shot sound note is `AudioOneShot@<sound alias>`). An XANIM_BIN
   without its skeleton is written with a warning.
 - **Images**: PNG, TGA or DDS (`--image-format`).
-- **Sounds**: WAV (the default), FLAC or Opus (`--audio-format`, or **Settings > Sounds**). Opus
+- **Sounds**: Opus (the default), WAV or FLAC (`--audio-format`). Opus
   keeps the Opus of Cold War, Vanguard, Modern Warfare II, MWIII, Black Ops 6/7, Modern Warfare 4 and MW2019 as it is
   (repackaged in Ogg, not re-encoded); the other games' sounds are encoded (64 kb/s a channel,
   48 kHz).
@@ -122,10 +127,20 @@ models' GDT (below) fills it in when the file is there. A large prop's bullet me
 
 ## Black Ops III Mod Tools
 
+- **A character's skeleton** (`--bo3-skeleton`, GUI **Skeleton**; off by default): Infinity Ward's and
+  Sledgehammer's characters have Black Ops III's bone names on other axes (right side and spine), so
+  its stock anims break them. With it the bones are on Black Ops III's axes, in every model format; the
+  mesh does not change. Give the XMODEL_BIN written that way to `--xanim-rig`, and the game's own anims come
+  out on the same axes; Cast and SEAnim anims keep the game's. Measured on WWII's zombies; a model on Black Ops III's axes
+  already is left as it is.
 - **The models' GDT** (`--material-gdt auto|on|off`, GUI **Mod tools materials**): the Mod Tools' APE
   lists an asset only when a `.gdt` in `source_data` declares it. GrayWolf writes one,
   `<out>/<game>/source_data/graywolf_<game>.gdt`: the models (naming their XMODEL_BIN or
   XMODEL_EXPORT), their materials and their images.
+  - The anims written as XANIM_BIN get theirs beside it, `graywolf_<game>_anims.gdt`: each file, the
+    skeleton it was made on (`--xanim-rig`), its type (delta, relative...) and whether it loops. Its
+    paths take `anims/` copied to `xanim_export/graywolf/<game>/anims/`, where `--mod-tools` puts it.
+    An anim already in the export folder is not written again and gets no entry: use a new folder.
   - `auto` (the default): when the models are written as XMODEL_BIN or XMODEL_EXPORT. Other formats
     alone get no GDT and no extra file.
   - `on`: always; XMODEL_BIN is added when neither format is on, and the models' images when they

@@ -25,6 +25,8 @@ namespace
     constexpr int Boundary = 256;        // start / end of a text in the models, past the end in a decode
     constexpr int MaxGroup = 16;         // slots one merged cipher may cover
     constexpr int ConfSamples = 12;      // no hash check: a cell with that many strings is trusted
+    constexpr int MinProof = 5;          // checked strings through a cell (not as their last 3 bytes) that prove it, and
+    constexpr int ProofShare = 5;        // one in that many of the strings through it (Prove)
     constexpr uint64_t FnvPrime = 0x100000001B3ull, FnvBasis = 0xCBF29CE484222325ull;
 
     // Hand-written identifier words of the kind the strings are (bones, notetracks, sounds): the
@@ -153,6 +155,7 @@ namespace
         std::vector<uint8_t> Locked;         // [L]
         std::vector<int> Support;            // [L]
         std::vector<uint8_t> Ok;             // [N]
+        std::vector<uint8_t> Proven;         // [L] (Prove, Quadratics)
         const std::vector<uint8_t>* Row = nullptr;   // the candidates the structure allows, nullptr: any
 
         bool Allowed(int I, int Cand) const
@@ -272,6 +275,8 @@ namespace
         void FindGroups();
         void Merge();
         void Structure();
+        static void Prove(Slot& Sl);
+        void Quadratics();
         std::string Table() const;
 
         size_t Checked() const
@@ -464,11 +469,15 @@ namespace
             if (From == 0) Hj[0] = FnvBasis;
             for (int T = From; T < L; T++) Hj[T + 1] = (Hj[T] ^ LowerByte(D[(size_t)J * L + T])) * FnvPrime;
         };
+        // (a text with a byte past ASCII checks nothing: the game hashes those its own way, and a cell
+        // chosen to make a wrong one hash would pass for proven; NonAscii counts them per string)
         std::vector<uint8_t> Ok(Sl.N);
+        std::vector<int> NonAscii(Sl.N, 0);
         for (int J = 0; J < Sl.N; J++)
         {
             Rehash(J, 0);
-            Ok[J] = B1Of(H[(size_t)J * W + Sl.Len[J]]) == Sl.B1[J];
+            for (int T = 0; T < Sl.Len[J]; T++) NonAscii[J] += D[(size_t)J * L + T] >= 0x80;
+            Ok[J] = NonAscii[J] == 0 && B1Of(H[(size_t)J * W + Sl.Len[J]]) == Sl.B1[J];
         }
         size_t Moved = 0;
         std::vector<int> Cs;
@@ -505,6 +514,7 @@ namespace
                         const bool IsStrong = Sl.Len[J] > I + Weak;
                         bool Hit;
                         if (Ok[J] && IsStrong) Hit = V == D[(size_t)J * L + I];
+                        else if (NonAscii[J] - (D[(size_t)J * L + I] >= 0x80) + (V >= 0x80) != 0) Hit = false;
                         else
                         {
                             uint64_t Hv = (H[(size_t)J * W + I] ^ LowerByte(V)) * FnvPrime;
@@ -529,9 +539,11 @@ namespace
                 for (int J = 0; J < Sl.N; J++)
                 {
                     if (Sl.Len[J] <= I) continue;
+                    NonAscii[J] -= D[(size_t)J * L + I] >= 0x80;
                     D[(size_t)J * L + I] = NewCol[(size_t)Best * Sl.N + J];
+                    NonAscii[J] += D[(size_t)J * L + I] >= 0x80;
                     Rehash(J, I);
-                    Ok[J] = B1Of(H[(size_t)J * W + Sl.Len[J]]) == Sl.B1[J];
+                    Ok[J] = NonAscii[J] == 0 && B1Of(H[(size_t)J * W + Sl.Len[J]]) == Sl.B1[J];
                 }
                 Moved++;
             }
@@ -727,8 +739,14 @@ namespace
         for (int J = 0; J < Sl.N; J++)
         {
             uint64_t H = FnvBasis;
-            for (int I = 0; I < Sl.Len[J]; I++) H = (H ^ LowerByte(D[(size_t)J * Sl.L + I])) * FnvPrime;
-            Sl.Ok[J] = B1Of(H) == Sl.B1[J];
+            bool Ascii = true;
+            for (int I = 0; I < Sl.Len[J]; I++)
+            {
+                H = (H ^ LowerByte(D[(size_t)J * Sl.L + I])) * FnvPrime;
+                Ascii = Ascii && D[(size_t)J * Sl.L + I] < 0x80;
+            }
+            // (one past ASCII proves nothing: Refine's NonAscii)
+            Sl.Ok[J] = Ascii && B1Of(H) == Sl.B1[J];
             if (Sl.Ok[J])
                 for (int I = 0; I < Sl.Len[J] - 3; I++) Sl.Support[I]++;
         }
@@ -986,6 +1004,99 @@ namespace
         Log(Line);
     }
 
+    // A cell is proven (its letters sure, StringCipher's Sure) when MinProof checked strings at least go
+    // through it, not as one of their last 3 bytes, and one in ProofShare at least of the strings that go
+    // through it so. One checked string is no proof: the hash check chose the cell for it, among 8, and a
+    // long string has many cells of its own to pass it by (MWII's rebuilt table, cells of one checked
+    // string: 70 % give a wrong letter, of five or more: under 1 %, of five and one in five: none of 150 000).
+    void Fitter::Prove(Slot& Sl)
+    {
+        std::vector<int> Through(Sl.L, 0);
+        for (int J = 0; J < Sl.N; J++)
+            for (int I = 0; I < Sl.Len[J] - 3; I++) Through[I]++;
+        Sl.Proven.assign(Sl.L, 0);
+        for (int I = 0; I < Sl.L; I++) Sl.Proven[I] = Sl.Support[I] >= MinProof && Sl.Support[I] * ProofShare >= Through[I];
+    }
+
+    // The many-k ciphers whose k runs as a quadratic over the position (k_i = k_0 + i d + c i (i - 1) / 2,
+    // mod 256: a quarter of MWII's, MWIII's, BO6's and BO7's exe-made ciphers, the others' k look random):
+    // a slot whose proven cells (MinProof) are, 8 at least and 9 in 10, on one such run, not a constant
+    // one (a one-k cipher, whose r is free), takes it, with the shared k -> r map, for every cell, which
+    // is then proven. A random run fits 8 cells about once in 2^40 tries.
+    void Fitter::Quadratics()
+    {
+        constexpr int MinCells = 8;
+        struct Run
+        {
+            int C = 0, D = 0, K0 = 0;
+            bool On = false;
+            int KAt(int I) const { return (K0 + I * D + C * (I * (I - 1) / 2)) & 255; }
+        };
+        std::vector<Run> Runs(Slots.size());
+        Each(Slots, [&](Slot& Sl) {
+            Prove(Sl);
+            std::vector<int> At;
+            for (int I = 0; I < Sl.L; I++)
+                if (Sl.Proven[I]) At.push_back(I);
+            if ((int)At.size() < MinCells) return;
+            const auto K = [&](int I) { return (int)(Sl.Pick[I] & 255); };
+            const int P0 = At[0];
+            Run Best;
+            int BestHits = 0;
+            for (int C = 0; C < 256; C++)
+                for (int D = 0; D < 256; D++)
+                {
+                    if (C == 0 && D == 0) continue;
+                    Run Try{ C, D, (K(P0) - P0 * D - C * (P0 * (P0 - 1) / 2)) & 255, true };
+                    int Hits = 0, Miss = 0;
+                    for (const int I : At)
+                    {
+                        if (Try.KAt(I) == K(I)) Hits++;
+                        else if (++Miss * 10 > (int)At.size()) break;
+                    }
+                    if (Hits > BestHits) BestHits = Hits, Best = Try;
+                }
+            if (BestHits >= MinCells && BestHits * 10 >= (int)At.size() * 9) Runs[(size_t)(&Sl - Slots.data())] = Best;
+        });
+        // the k -> r map again, from the proven cells of these runs alone (Structure's, from less sure
+        // cells, is wrong for some k): a k takes the r 9 in 10 of 3 votes at least give it
+        std::vector<std::array<int, 8>> Votes(256, std::array<int, 8>{});
+        for (size_t N = 0; N < Slots.size(); N++)
+            if (Runs[N].On)
+                for (int I = 0; I < Slots[N].L; I++)
+                    if (Slots[N].Proven[I] && (Slots[N].Pick[I] & 255) == Runs[N].KAt(I)) Votes[Runs[N].KAt(I)][Slots[N].Pick[I] >> 8]++;
+        std::array<int, 256> Rk;
+        size_t Known = 0;
+        for (int Kv = 0; Kv < 256; Kv++)
+        {
+            const auto& V = Votes[Kv];
+            const int Best = (int)(std::max_element(V.begin(), V.end()) - V.begin());
+            const int Sum = std::accumulate(V.begin(), V.end(), 0);
+            Rk[Kv] = Sum >= 3 && V[Best] * 10 >= Sum * 9 ? Best : -1;
+            Known += Rk[Kv] >= 0;
+        }
+        size_t Taken = 0, Filled = 0;
+        for (size_t N = 0; N < Slots.size(); N++)
+        {
+            if (!Runs[N].On) continue;
+            Slot& Sl = Slots[N];
+            Taken++;
+            for (int I = 0; I < Sl.L; I++)
+            {
+                const int Kv = Runs[N].KAt(I);
+                if (Rk[Kv] < 0) continue;
+                const uint16_t Cand = (uint16_t)((Rk[Kv] << 8) | Kv);
+                if (Sl.Pick[I] != Cand || !Sl.Proven[I]) Filled++;
+                Sl.Pick[I] = Cand;
+                Sl.Proven[I] = 1;
+            }
+        }
+        char Line[160];
+        std::snprintf(Line, sizeof(Line), "string cipher fit: %zu slots on a quadratic k run, k -> r sure for %zu k, %zu cells taken from them", Taken,
+                      Known, Filled);
+        Log(Line);
+    }
+
     std::string Fitter::Table() const
     {
         std::map<int, std::vector<int>> Select;
@@ -1012,7 +1123,9 @@ namespace
             for (int I = 0; I < Slots[N].L; I++)
             {
                 const int P = Slots[N].Pick[I];
-                std::snprintf(Buf, sizeof(Buf), "%x%02x", P >> 8, P & 255);
+                // a cell not proven (hash-checked games: Prove, Quadratics): r's bit 3, a guess (StringCipher's Sure)
+                const int Guess = O.HashChecked && !Slots[N].Proven[I] ? 8 : 0;
+                std::snprintf(Buf, sizeof(Buf), "%x%02x", (P >> 8) | Guess, P & 255);
                 Out += Buf;
             }
             Out += "\n";
@@ -1098,6 +1211,7 @@ namespace
                 AfterStage(6);
             }
         if (!Step(7)) return false;
+        if (O.HashChecked) Quadratics();   // (Prove first)
         Out.Table = Table();
         Out.Strings = S.size();
         Out.Checked = Checked();

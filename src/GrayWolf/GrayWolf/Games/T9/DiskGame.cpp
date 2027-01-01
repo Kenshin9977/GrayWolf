@@ -177,7 +177,20 @@ namespace
             // the map tables (each map's settings: maptable, its maptableentry assets) and the AI types
             // (a flat struct, its settings bundle among its pointers) as struct dumps
             ExportsStructDumps(Kind::MapInfo, { { "maptable" }, { "maptableentry" }, { "maptablelist" } }, Decrypted);
-            ExportsStructDumps(Kind::AiTypes, { { "aitype" } }, Decrypted);
+            // with them the operators (characterbodytype 0xe0: its name's localize hash 0x8, its outfits' count
+            // 0x40 and list 0x48) and their outfits (playeroutfit 0xf0: the skins' count 0xe0 and rows 0xe8, 0x60
+            // each {name's localize hash 0, description's 8, the skin's id 0x18, variant 0x5c}; the models it wears
+            // among its pointers): tools/display-names reads them
+            const auto Outfit = [] {
+                DumpType O{ "playeroutfit" };
+                O.Fields = { { "0x0010", { "displayName", "hash" } }, { "0x00e0", { "skinCount", "i32" } }, { "0x00e8", { "skins", "rows", 0xe0, 0x60 } } };
+                for (int Row = 0; Row < 32; Row++)   // (5 at most in the install)
+                    for (const auto& [At, Name, As] : { std::tuple{ 0, "displayName", "hash" }, { 8, "description", "hash" }, { 0x18, "id", "hash" }, { 0x5c, "variant", "i32" } })
+                        O.Fields[std::format("0x00e8/0x{:04x}", Row * 0x60 + At)] = { std::format("[{}].{}", Row, Name), As };
+                return O;
+            };
+            const DumpType Operator{ "characterbodytype", -1, { { "0x0008", { "displayName", "hash" } }, { "0x0040", { "outfitCount", "i32" } } } };
+            ExportsStructDumps(Kind::AiTypes, { { "aitype" }, Operator, Outfit() }, Decrypted);
             // scriptbundle (0x30, acts' cw unlinker): bundles/<zone>/<settings type>/<name>.json, its
             // script strings the zone's decrypted ones
             Exports(Kind::ScriptBundles, [this](const Context& C, Totals& T) {

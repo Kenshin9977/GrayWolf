@@ -269,6 +269,7 @@ namespace ShellUi
         // ui-record: a window brought forward, a Load Game step (JSON), both applied in the next frame
         std::string FocusWindow, LoadGameScript;
         PreviewCamos Camos;             // the camos of the model Load Game previewed last, offered in the viewport
+        bool PreviewShown = false, ExportPreview = false;   // the selection is Load Game's last preview; its Export pressed
         bool LoadGameWorking = false;   // Load Game's worker runs: ui-record holds its frames
         bool LoadGameIndicator = false; // and shows a spinner or progress bar for it (else a silent wait)
         size_t ShotSelected = 0; int ShotSelectWait = 0;   // ui-grid-shot --select: the names selected so far, frames left before the next
@@ -284,7 +285,12 @@ namespace ShellUi
         uint64_t RigModelsVersion = 0;
     };
 
+    // A file Load Game's preview wrote, in the temporary folder: not an export
+    bool IsPreview(const std::string& Path);
+
     // ImGuiShell.Catalog.cpp
+    // The folders listed, listed again without the previews' (deleted)
+    void DropPreviews(ShellState& S);
     // Sorted by name, the selection, the picks and the anim's model kept on the same files.
     void SortModels(ShellState& S, size_t SortedPrefix = 0);
     // Lists Dir's assets instead of the current ones (Replace) or with them.
@@ -334,16 +340,16 @@ namespace ShellUi
 
     // ImGuiShell.Screenshots.cpp
     std::string ScreenshotDir();
-    void OpenScreenshotDir();
-    void DrawScreenshotSettingsMenu();
     void RenderMeshToRT(ViewportState& V, ID3D11Device* Dev, ID3D11DeviceContext* Ctx, int W, int H);
-    void DrawScreenshotBar(ViewportState& V, std::string ModelName);
+    void DrawScreenshotBar(ViewportState& V, std::string ModelName, float Right);   // Right: the screen x it wraps at
     // GH_UI_SHOT's triggers, after the frame is drawn and before Present.
     void PollUiShotTriggers(ShellState& S, IDXGISwapChain* Swap);
 
     // ImGuiShell.Menus.cpp
-    // The main menu bar and the update banner; true when the app is to quit.
-    bool DrawMainMenuBar(ID3D11Device* Dev, bool& OpenHelp);
+    // The main menu bar and the update banner; true when the app is to quit now, Close set by File > Exit.
+    void DrawMainMenuBar(ID3D11Device* Dev, LoadGamePanel& Panel, bool& OpenHelp, bool& Close, bool& Update);
+    bool AskClose(const LoadGamePanel& Panel, bool& Asked);
+    bool AskUpdate(const LoadGamePanel& Panel, bool& Asked);
     void DrawStatusBar(const ShellState& S);
     void BuildDockLayout(unsigned int DockId);
     void DrawFilterHelp(bool OpenHelp);

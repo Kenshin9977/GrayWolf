@@ -87,6 +87,8 @@ namespace Updater
 
     // This exe's version (its VERSIONINFO), "0" when unreadable.
     std::string AppVersion();
+    // The same for the eye: "0.29.0", or "development build" when no release's tag stamped it.
+    std::string VersionText();
     // The version stamped in PackageDir\hash-packages.json, empty when none.
     std::string LocalPackagesVersion(const std::string& PackageDir);
     // Dotted numeric compare ("v" prefix ignored): <0, 0, >0.
@@ -118,5 +120,9 @@ namespace Updater
         // closed but still finishing a job, an `mcp` server), which refuse ApplyAndRestart; how many
         bool EndOthers(size_t& Ended, std::string& Message);
         View Get();
+#ifdef GW_UI_TESTS
+        // ui-test: the banner drawn from V, nothing downloaded
+        void StandIn(const View& V);
+#endif
     }
 }

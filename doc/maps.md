@@ -67,9 +67,13 @@ its values, the files it writes or another word for it (`.map`, `d3dbsp`, `entit
   surfaces > As brushes and patches**) writes the world as its source held it instead of as models:
   the brushes with their materials and texture alignment (caulk where nothing is drawn, the clip
   brushes with their own tool material), and what no brush draws as mesh patches with their vertex
-  colours, decal layer and collision. The curves come back as meshes, and a brush side the game cut
-  into several pieces is one side again. It takes one to two minutes more on a
-  large map. The other games have their drawn triangles joined into mesh patches the same way
+  colours, decal layer and collision. A brush side the game cut into several pieces is one side again.
+  The patches players collide with come back as the source had them (same rows, points and splits)
+  wherever the order of the map's collision points tells them, and so do its curves, as `curve`
+  patches with their control points and smoothness; elsewhere, and for patches without collision, the
+  drawn triangles are joined into patches that draw the same. It takes one to two minutes more on a
+  large map. The pictures a map's lights throw (cookies) that the Mod Tools do not ship are written
+  with the material GDT, as `light.gdf` entries. The other games have their drawn triangles joined into mesh patches the same way
   (2,600,000 drawn triangles at most). A patch may hold cells without area: where two
   surfaces touch with different UVs, their common edge is written twice in one patch. When the map
   would pass 85 % of the draw surfaces Black Ops III's compiler takes (393,216: one a patch and one a
@@ -1093,6 +1097,6 @@ After a map export, the **Load Game** panel lists the exported maps under **Maps
 first time (its `<map>_import.py`) and saves `<map>.blend` beside the `.glb`; later it opens that
 `.blend` directly. **Re-import** imports it again after a new export and overwrites the `.blend`.
 Blender is found by itself (the `BLENDER` variable, the newest *Blender Foundation* install,
-Steam, the registry, `PATH`); **Settings > Blender** sets another `blender.exe`. From the command
+Steam, the registry, `PATH`); **Settings > Folders…** sets another `blender.exe`. From the command
 line: `GrayWolf.exe open-map <map .glb, .blend or folder> [--reimport] [--background]`
 (`--background` imports and saves without opening Blender's window).

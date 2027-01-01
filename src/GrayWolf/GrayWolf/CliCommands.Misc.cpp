@@ -2,7 +2,9 @@
 #define NOMINMAX
 
 #include "BlockEncoder.h"
+#include "Bo3Skeleton.h"
 #include "CdnObjects.h"
+#include "KeptFiles.h"
 #include <stdio.h>
 #include <cmath>
 #include <map>
@@ -621,6 +623,13 @@ static int SelfTest(std::string& Failures)
         Failed++;
     }
 
+    // the temporary files: what is counted, what goes, what stays
+    if (const std::string Kept = KeptFiles::SelfTest(); !Kept.empty())
+    {
+        Failures += Kept;
+        Failed += (int)std::count(Kept.begin(), Kept.end(), '\n');
+    }
+
     // a file read in place, replaced meanwhile as another GrayWolf does: what was not read yet stays what it was
     {
         const std::filesystem::path File = std::filesystem::temp_directory_path() / ("graywolf_mapped_" + std::to_string(GetCurrentProcessId()) + ".bin");
@@ -649,6 +658,13 @@ static int SelfTest(std::string& Failures)
         Failed += (int)std::count(Blocks.begin(), Blocks.end(), '\n');
     }
 
+    // a character's bones turned to Black Ops III's axes
+    if (const std::string Bones = Bo3Skeleton::SelfTest(); !Bones.empty())
+    {
+        Failures += Bones;
+        Failed += (int)std::count(Bones.begin(), Bones.end(), '\n');
+    }
+
     // a map's files by its settings, the targets' labels, the settings search (the Load Game panel's)
     if (const std::string Discover = DiskGame::DiscoverySelfTest(); !Discover.empty())
     {
@@ -660,8 +676,8 @@ static int SelfTest(std::string& Failures)
     for (const DiskGame::IDiskGame* Game : DiskGame::Games())
         Check(DiskGame::ListsSounds(*Game), "DiskGame::ListsSounds: the game exports sounds and its install index lists none", Game->Id());
 
-    // the weapons' in-game names: the matching, the search, the table shipped
-    if (const std::string Names = WeaponNames::SelfTest(); !Names.empty())
+    // the in-game names: the matching, the search, the tables shipped
+    if (const std::string Names = InGameNames::SelfTest(); !Names.empty())
     {
         Failures += Names;
         Failed += (int)std::count(Names.begin(), Names.end(), '\n');

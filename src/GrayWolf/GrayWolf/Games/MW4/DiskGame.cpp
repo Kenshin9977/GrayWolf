@@ -175,10 +175,15 @@ namespace
         {
             return DiskGame::OfFolder(*this, Zone, { { "sp26", "mw4sp" }, { "cod26", "mw4" } });
         }
-        // video:3, the films' HDR and SDR-twin bits in their weight (read again from an index of video:2)
-        int SideVersion(DiskGame::Kind K) const override { return K == DiskGame::Kind::Video ? 3 : Game::SideVersion(K); }
+        // video:3, the films' HDR and SDR-twin bits in their weight (read again from an index of video:2); camo:3, the
+        // camos' labels without the texts the rebuilt string cipher may have wrong (StringCipher::Trusted)
+        int SideVersion(DiskGame::Kind K) const override
+        {
+            return K == DiskGame::Kind::Video ? 3 : K == DiskGame::Kind::Camo ? 3 : Game::SideVersion(K);
+        }
         // its maps by the presence strings (code_post_gfx's map table names mp_rex_nautical
-        // PRESENCE/MP_REX_NAUTICAL, "Nautical"), in English (eng_code_post_gfx), a key as the zones
+        // PRESENCE/MP_REX_NAUTICAL, "Nautical"), in English when installed (eng_code_post_gfx, the Steam
+        // install's ens_code_post_gfx), else the install's language, a key as the zones
         // name it hashed (localize_<FNV-1a 64 of the key>, Black Ops 7's asset hash); a level the strings
         // do not name (or whose text the rebuilt cipher got wrong) by file name: mp_rex_nautical with
         // its _entities, _subset_ai, ww_, techsets_ and language zones, mp_rew_escape with its
@@ -187,7 +192,8 @@ namespace
         {
             static const LevelNaming Naming = [] {
                 LevelNaming N;
-                N.From = { "eng_code_post_gfx" };
+                N.From = { "???_code_post_gfx" };
+                N.Before = { "eng_code_post_gfx", "ens_code_post_gfx" };
                 N.Keys = { { "mp_*", { "PRESENCE/{NAME}" } } };
                 N.Hashed = [](const std::string& Key) { return std::format("localize_{:x}", IwctxReaders::AssetHash(Key)); };
                 N.ByFileName = { "mp_*", "sp_*", "cp_*", "wz_*" };

@@ -1571,7 +1571,7 @@ namespace
             "Export from an install's zones into <output root>/<out_name>/<game>/, through GrayWolf's own export (what the Load "
             "Game panel runs). zones: as graywolf_list_zones names them (find an asset's zone with graywolf_find_assets). assets: "
             "only these, \"kind:name\" (\"model:wpn_t7_ar_standard\", \"image:i_x\"); else kinds (default model, anim, image, "
-            "sound) and name_filter (substrings, or a weapon's in-game name: AK-27). Formats: model_format (cast, semodel, xmodel_export, glb, ...; several allowed), "
+            "sound) and name_filter (substrings, or an in-game name, a weapon's, an operator's, a level's: AK-27). Formats: model_format (cast, semodel, xmodel_export, glb, ...; several allowed), "
             "anim_format (cast, seanim, xanim_export, xanim_bin), image_format (png, tga, dds), audio_format (opus, wav, flac). "
             "xanim_bin (Black Ops III mod tools) needs xanim_rig: the model (.xmodel_bin, .xmodel_export) the anims' GDT entries "
             "name, on whose skeleton every frame is posed. Black Ops III mod tools: material_gdt (material/image GDT entries), sound_aliases (alias CSV beside the audio), map_radiant (a map's "

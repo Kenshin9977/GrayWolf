@@ -130,6 +130,8 @@ public:
     std::vector<WraithBone> Bones;
     std::vector<WraithSubmesh> Submeshes;
     std::vector<WraithMaterial> Materials;
+    // comment lines of the XMODEL_BIN (Bo3Skeleton::Comment)
+    std::vector<std::string> Comments;
 
     uint32_t BoneCount() const;
     uint32_t VertexCount() const;

@@ -442,7 +442,9 @@ namespace
         // the zones that may hold camos (global_shared_mp 377; as Modern Warfare III's), which an index of before them
         // reads again; and the maps' own zones (mp_*, not their _tr parts): Steam's mp_delta 43, mp_saba2 26,
         // mp_sealion 14 of 547 in a full build (11 such zones, 0.7 GB)
-        int SideVersion(Kind K) const override { return K == Kind::Camo ? 3 : IDiskGame::SideVersion(K); }   // (3: the camos, not read before; 2 another exe's without them)
+        // (4: the camos' labels without the texts the rebuilt string cipher may have wrong, StringCipher::Trusted; 3 with
+        // them; 2 another exe's without the camos)
+        int SideVersion(Kind K) const override { return K == Kind::Camo ? 4 : IDiskGame::SideVersion(K); }
         bool IndexRereads(Kind K, const std::string& Zone) const override
         {
             if (K != Kind::Camo) return MWIIIFamily::Game::IndexRereads(K, Zone);   // (the films: the zones that may hold them)

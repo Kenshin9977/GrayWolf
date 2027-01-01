@@ -107,6 +107,27 @@ namespace
         ImGui::PopStyleColor(2);
     }
 
+    // "+ Blender script" without its "+": what is written beside others, named where nothing is before it
+    std::string Bare(const std::string& Label) { return Label.starts_with("+ ") ? Label.substr(2) : Label; }
+
+    // A setting's value beside its name: "+ MP4 (H.264)" of the list is "Also MP4 (H.264)" where something else is
+    // written without it, "Radiant .map (mod tools)" where nothing is
+    std::string ShownValue(const DiskGame::Setting& S, const std::string& Value)
+    {
+        std::string Text = Value;
+        bool Alone = false;
+        for (const auto& [V, L] : S.Values)
+        {
+            if (V == Value) Text = L;
+            if (V == "off") Alone = L == "None" || L == "No";
+        }
+        if (!Text.starts_with("+ ")) return Text;
+        Text = Bare(Text);
+        if (!Alone) return "Also " + Text;
+        Text[0] = (char)std::toupper((unsigned char)Text[0]);
+        return Text;
+    }
+
     // A format row: its label, then a combo at the settings' column
     bool BeginFormatCombo(const char* Label, const char* Tip, const char* Id, const std::string& Preview)
     {
@@ -114,8 +135,8 @@ namespace
         ImGui::TextUnformatted(Label);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Tip);
         ImGui::SameLine(ImGui::GetFontSize() * 12.0f);
-        ImGui::SetNextItemWidth(200);
-        return ImGui::BeginCombo(Id, Preview.c_str());
+        ImGui::SetNextItemWidth(ValueComboWidth());
+        return BeginValueCombo(Id, Preview);
     }
 
     // Models or anims: each format its own on/off setting, several at once (what --model-format a,b sets).
@@ -136,7 +157,7 @@ namespace
         std::string Preview;
         for (const auto& F : Formats)
             if (SettingsManager::GetSetting(F.Setting) == "true" || (Added && std::string(F.Setting) == "export_xmbin"))
-                Preview += (Preview.empty() ? "" : " + ") + std::string(F.Label);
+                Preview += (Preview.empty() ? "" : " + ") + Bare(F.Label);
         if (Preview.empty()) Preview = "None (not written)";
         if (!BeginFormatCombo(Label, Tip, Id, Preview)) return;
         for (const auto& F : Formats)
@@ -215,16 +236,21 @@ namespace
 
     // a format row found by the settings search: its label, its formats' labels and tips (their extensions)
     template <size_t N>
-    bool FormatFound(const std::string& Query, const char* Row, const char* Label, const ExportFormats::Format (&Formats)[N])
+    bool FormatFound(const std::string& Query, const char* Row, const char* Label, const ExportFormats::Format (&Formats)[N], const char* More = "")
     {
         if (Query.empty()) return true;
-        std::string Extra;
+        std::string Extra = More;
         for (const auto& F : Formats) Extra += std::string(" ") + F.Setting + " " + F.Label + " " + F.Tip;
         return DiskGame::SearchMatches(Query, DiskGame::SearchText(Row, Label, Extra));
     }
 
+    constexpr const char* TexturesSetting = "exportmodelimg";
+    constexpr const char* TexturesLabel = "With their textures";
+    bool ModelsFound(const std::string& Query) { return FormatFound(Query, "model_format", "Model format", ExportFormats::Models, TexturesLabel); }
+
     // The formats the ticked (or picked) kinds are written in: the settings every export reads,
     // the GUI's as the CLI's (--model-format, --anim-format, --image-format, --audio-format).
+    // Drawn in Formats & options and in Settings > Export formats.
     // Query: the settings search's, the rows it finds alone (all when empty)
     template <class Pred>
     size_t DrawFormats(const Pred& Concerned, bool XmodelRequired, const std::vector<DiskGame::Forced>& Forcing, const std::string& Query)
@@ -235,16 +261,29 @@ namespace
             return nullptr;
         };
         using DiskGame::Kind;
-        const bool Models = Concerned(Kind::Model) && FormatFound(Query, "model_format", "Model format", ExportFormats::Models);
+        const bool Models = Concerned(Kind::Model) && ModelsFound(Query);
         const bool Anims = Concerned(Kind::Anim) && FormatFound(Query, "anim_format", "Anim format", ExportFormats::Anims);
         const bool Images = (Concerned(Kind::Model) || Concerned(Kind::Image)) && FormatFound(Query, "image_format", "Image format", ExportFormats::Images);
         const bool Sounds = Concerned(Kind::Sound) && FormatFound(Query, "sound_format", "Sound format", ExportFormats::Sounds);
         if (!Models && !Anims && !Images && !Sounds) return 0;
         ImGui::Separator();
         ImGui::TextUnformatted("Formats");
+        ImGui::SameLine();
+        ImGui::TextDisabled("For every game, from the next export");
         if (Models)
+        {
             FormatsRow("Model format", "The files each model is written as; several may be ticked.\nThe Library shows Cast, SEModel and XMODEL_EXPORT models","##fmtmodel", ExportFormats::Models,
                        XmodelRequired);
+            const DiskGame::Forced* Forced = ForcedOf(TexturesSetting);
+            bool With = Forced || SettingsManager::GetSetting(TexturesSetting, "true") == "true";
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 12.0f - ImGui::GetStyle().WindowPadding.x);   // under the formats
+            ImGui::BeginDisabled(Forced != nullptr);
+            if (ImGui::Checkbox(TexturesLabel, &With)) SettingsManager::SetSetting(TexturesSetting, With ? "true" : "false");
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", Forced ? Forced->Why.c_str() : "Each model's textures are written with it, as the image format below.\n"
+                                                                       "Unticked, the models are written alone.");
+        }
         if (Anims)
         {
             FormatsRow("Anim format", "The files each animation is written as; several may be ticked.\nThe Library shows Cast and SEAnim anims","##fmtanim", ExportFormats::Anims);
@@ -264,10 +303,9 @@ namespace
                                         "same way and keeps them in the folder below. The game's own cache (xpak_cache) is read either way.\n"
                                         "Modern Warfare 4's Warzone cosmetic zones marked CDN in the zone list are downloaded the same way.");
             CdnFolderRow();
-            TempFolderRow();
         }
         if (Sounds)
-            FormatRow("Sound format", "Also in Settings > Sounds", "##fmtsound", ExportFormats::SoundSetting, ExportFormats::SoundDefault,
+            FormatRow("Sound format", "The files each sound is written as", "##fmtsound", ExportFormats::SoundSetting, ExportFormats::SoundDefault,
                       ExportFormats::Sounds, ForcedOf(ExportFormats::SoundSetting));
         return (size_t)Models + Anims + Images + Sounds;
     }
@@ -279,6 +317,13 @@ void LoadGamePanel::ChooseDiskGame()
     Disk = nullptr;
     if (GameEditing) return;
     Detecting = false;
+    {
+        // a detected install's folder, however it came here (typed, last session's): that install
+        std::lock_guard<std::mutex> Lock(Mutex);
+        ChosenAtScan = Scans;
+        for (const auto& I : Installs)
+            if (!I.DiskId.empty() && _stricmp(I.Path.c_str(), GameBuf) == 0) InstallDiskId = I.DiskId, InstallPath = GameBuf;
+    }
     if (GameBuf[0] != 0 && SettingsManager::GetSetting("disk_reader_for", "") == GameBuf
         && (Disk = DiskGame::Find(SettingsManager::GetSetting("disk_reader", ""))) != nullptr)
     {
@@ -301,8 +346,6 @@ void LoadGamePanel::ChooseDiskGame()
         if (Detecting) return;
     }
     DiskChosenFor = GameBuf;
-    // a folder with no fast file to tell (CoD1, CoD2: zips): the detected install names its reader
-    if (Disk == nullptr && GameBuf[0] != 0 && !InstallDiskId.empty()) Disk = DiskGame::Find(InstallDiskId);
 }
 
 void LoadGamePanel::DrawReadWith()
@@ -351,17 +394,21 @@ void LoadGamePanel::DoListDiskZones()
 
     std::vector<std::string> Levels(Names.size());
     size_t Named = 0;
+    bool LevelsToRead = false;
     if (Ok)
     {
-        std::string Why;
-        const auto Step = [&](size_t Done, size_t Count) {
-            std::lock_guard<std::mutex> Lk(Mutex);
-            Status = "reading the map names from the game's text (" + std::to_string(Done) + "/" + std::to_string(Count) + " zones)\xE2\x80\xA6";
-        };
-        if (const auto Found = DiskGame::LevelNames::For(*Game, Options, Install, Step, Why))
-            for (size_t i = 0; i < Names.size(); i++) Named += !(Levels[i] = Found->Of(Names[i])).empty();
-        else if (!Why.empty())
-            AppLog::Log().warn("load game: no level names for {}: {}", Game->Id(), Why);
+        // as they are kept; made or made again behind (StartCatchUp), those of before the game's update meanwhile
+        if (const auto Found = DiskGame::LevelNames::Current(*Game, Options, Install, Names))
+            for (size_t i = 0; i < Names.size(); i++) Levels[i] = Found->Of(Names[i]);
+        else if (Game->LevelNames() != nullptr)
+        {
+            const auto Kept = DiskGame::LevelNames::Kept(DiskGame::KeptFile(*Game, Options, Install, ".names"));
+            const std::map<std::string, std::string> Before(Kept.begin(), Kept.end());
+            for (size_t i = 0; i < Names.size(); i++)
+                if (const auto It = Before.find(Names[i]); It != Before.end()) Levels[i] = It->second;
+            LevelsToRead = true;
+        }
+        for (const auto& L : Levels) Named += !L.empty();
     }
     std::vector<uint8_t> OnCdn(Names.size());
     size_t CdnZones = 0;
@@ -375,14 +422,19 @@ void LoadGamePanel::DoListDiskZones()
         DiskZoneLevels = std::move(Levels);
         DiskZoneOnCdn = std::move(OnCdn);
         DiskZoneFlags.assign(DiskZoneNames.size(), 0);
+        DiskZoneKept.assign(DiskZoneNames.size(), 0);
         for (size_t i = 0; i < DiskZoneNames.size(); i++)
+        {
             DiskZoneFlags[i] = Saved.find("," + DiskZoneNames[i] + ",") != std::string::npos;
+            DiskZoneKept[i] = DiskZoneFlags[i] && !ZonesTicked.count(std::string(Game->Id()) + "|" + DiskZoneNames[i]);
+        }
         DiskZonesFor = ListedFor(*Game, Options);
         Status = Ok ? std::to_string(DiskZoneNames.size()) + " zones" + (Named ? ", " + std::to_string(Named) + " named maps" : "") +
                           (CdnZones ? ", " + std::to_string(CdnZones) + " on the game's CDN" : "")
                     : Error;
     }
     ReadZoneCounts(*Game, Options, Install);
+    if (LevelsToRead) StartCatchUp(*Game, Options, Install);   // (nothing when the index's side files started it: it reads them first)
 }
 
 void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGame::ExportOptions& Options, const std::string& Install)
@@ -417,14 +469,17 @@ void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGa
                                Game.Id(), Install, Ix->Zones().size(), Listed.size());
     }
     std::vector<std::map<DiskGame::Kind, size_t>> Counts(Listed.size());
-    std::vector<uint64_t> Footprints(Listed.size());
+    std::vector<uint64_t> Footprints(Listed.size()), OnDisk(Listed.size());
     if (Counted)
         for (size_t Z = 0; Z < Listed.size(); Z++)
         {
             if (InIndex[Z] == NotIndexed) continue;
             for (const auto& A : Ix->Defined(InIndex[Z]))
                 if (!DiskGame::IsEffectField(A.K, A.Name)) Counts[Z][A.K]++;
-            Footprints[Z] = Ix->Footprint(InIndex[Z]);
+            Footprints[Z] = OnDisk[Z] = Ix->Footprint(InIndex[Z]);
+            // an archive, which the index does not weigh: its file
+            std::error_code Ec;
+            if (const uint64_t Size = Footprints[Z] ? 0 : fs::file_size(fs::path(Install) / Listed[Z], Ec); !Ec && Size) OnDisk[Z] = Size;
         }
     // the size samples measured last time for this install, if any
     DiskGame::Sizes::Calibration Sizes;
@@ -437,6 +492,7 @@ void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGa
         {
             DiskZoneCounts = std::move(Counts);
             DiskZoneFootprints = std::move(Footprints);
+            DiskZoneSizes = std::move(OnDisk);
             DiskZoneInIndex = std::move(InIndex);
             DiskSizes = std::move(Sizes);
         }
@@ -444,6 +500,7 @@ void LoadGamePanel::ReadZoneCounts(const DiskGame::IDiskGame& Game, const DiskGa
         {
             DiskZoneCounts.assign(DiskZoneNames.size(), {});
             DiskZoneFootprints.assign(DiskZoneNames.size(), 0);
+            DiskZoneSizes.assign(DiskZoneNames.size(), 0);
             DiskZoneInIndex.assign(DiskZoneNames.size(), NotIndexed);
             DiskSizes = {};
         }
@@ -474,11 +531,16 @@ void LoadGamePanel::StartCatchUp(const DiskGame::IDiskGame& Game, const DiskGame
         WraithX::InitializeAPI();
         const auto Start = std::chrono::steady_clock::now();
         AppLog::Log().info("load game: the {} install index caught up in the background", Game.Id());
-        const char* What = "camos, films and weapon parts";
+        const char* What = "map names";
         const auto Step = [&](size_t Done, size_t Count) {
             std::lock_guard<std::mutex> Lk(Mutex);
             CatchUpStep = std::string(What) + ", zone " + std::to_string(std::min(Done + 1, Count)) + "/" + std::to_string(Count);
         };
+        // the levels' names first, a few seconds: the zone list and the search have them as soon as they are read
+        std::string Why;
+        if (const auto Found = DiskGame::LevelNames::For(Game, O, Install, Step, Why); Found && Found->Built) CaughtUp.store(true);
+        else if (!Why.empty()) AppLog::Log().warn("load game: no level names for {}: {}", Game.Id(), Why);
+        What = "camos, films and weapon parts";
         auto Ix = DiskGame::ZoneIndex::Kept(Game, O, Install, true, Step, &CatchUpCancel);
         Game.KeepCamos(O, Step, &CatchUpCancel);
         bool Made = Ix && Ix->SideKept();
@@ -500,7 +562,7 @@ void LoadGamePanel::StartCatchUp(const DiskGame::IDiskGame& Game, const DiskGame
             std::lock_guard<std::mutex> Lk(Mutex);
             CatchUpStep.clear();
         }
-        CaughtUp.store(Made);
+        if (Made) CaughtUp.store(true);
         CatchingUp.store(false);
     });
 }
@@ -511,7 +573,29 @@ void LoadGamePanel::DoRecount()
     WraithX::InitializeAPI();
     if (Disk == nullptr) return;
     const std::string Install = GameBuf;
-    ReadZoneCounts(*Disk, DiskOptions(*Disk, Install), Install);
+    const DiskGame::ExportOptions Options = DiskOptions(*Disk, Install);
+    // the levels' names made meanwhile
+    std::vector<std::string> Names;
+    {
+        std::lock_guard<std::mutex> Lk(Mutex);
+        Names = DiskZoneNames;
+    }
+    const auto Found = Names.empty() ? nullptr : DiskGame::LevelNames::Current(*Disk, Options, Install, Names);
+    if (Found)
+    {
+        std::vector<std::string> Levels;
+        for (const auto& N : Names) Levels.push_back(Found->Of(N));
+        std::vector<int> Groups = ZoneGroups(Names, Levels);
+        std::lock_guard<std::mutex> Lk(Mutex);
+        if (DiskZoneNames == Names)
+        {
+            DiskZoneLevels = std::move(Levels);
+            DiskZoneGroups = std::move(Groups);
+        }
+    }
+    ReadZoneCounts(*Disk, Options, Install);
+    // (another game's were being caught up when this one was listed)
+    if (!Found && !Names.empty() && Disk->LevelNames() != nullptr) StartCatchUp(*Disk, Options, Install);
 }
 
 // Worker: the picked zones' kinds sampled (the ticked ones and those exported by default, so that
@@ -687,6 +771,9 @@ void LoadGamePanel::DoDiskExport()
         DiskEta.Observe(P);
         DiskEtaText = DiskEta.Text();
     };
+    // (before the run: it turns on for itself what its other settings need)
+    bool TexturesOff = SettingsManager::GetSetting(TexturesSetting, "true") != "true";
+    for (const DiskGame::Forced& F : DiskGame::ForcedSettings(Options, C.Kinds)) TexturesOff = TexturesOff && F.Key != TexturesSetting;
     DiskGame::Totals T;
     if (ReadsZones)
     {
@@ -731,6 +818,7 @@ void LoadGamePanel::DoDiskExport()
     LastRun.Has = true;
     LastRun.Cancelled = T.Cancelled;
     LastRun.Written = Written;
+    if (const auto M = T.Kinds.find(DiskGame::Kind::Model); M != T.Kinds.end()) LastRun.NoTextures = TexturesOff && M->second.Written > 0;
     LastRun.Failures = T.Failures.size();
     LastRun.Causes = DiskGame::Causes(T.Failures);
     LastRun.Absent = T.Absent.size();
@@ -810,12 +898,12 @@ void LoadGamePanel::DrawZoneTab()
         InGroup[0] = DiskZoneNames.size();
         for (size_t i = 0; i < DiskZoneGroups.size(); i++) InGroup[DiskZoneGroups[i]]++;
     }
-    const float Buttons = ImGui::CalcTextSize("Rescan").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
-    ImGui::SetNextItemWidth(-Buttons);
+    static const char* const Again = "Read the list again###readzones";
+    ImGui::SetNextItemWidth(-ButtonRoom(Again));
     ImGui::InputTextWithHint("##diskzonefilter", "Filter by map or zone name, e.g. nuketown", DiskZoneFilterBuf, sizeof(DiskZoneFilterBuf));
     if (ImGui::IsItemDeactivatedAfterEdit()) Persist();
     ImGui::SameLine();
-    if (ImGui::Button("Rescan##diskzones")) StartWork(ListLabel, &LoadGamePanel::DoListDiskZones);
+    if (ImGui::Button(Again)) StartWork(ListLabel, &LoadGamePanel::DoListDiskZones);
     for (int G = 0; G < 4; G++)
     {
         if (G == 1 && InGroup[1] == 0) continue;   // a game that names no level
@@ -865,6 +953,15 @@ void LoadGamePanel::DrawZoneTab()
     ImGui::TextDisabled("%s / %s zones picked", Thousands(Selected).c_str(), Thousands(DiskZoneNames.size()).c_str());
 }
 
+void LoadGamePanel::TickZone(size_t Z, bool On)
+{
+    DiskZoneFlags[Z] = On;
+    DiskZoneKept[Z] = 0;
+    const std::string Key = std::string(Disk->Id()) + "|" + DiskZoneNames[Z];
+    if (On) ZonesTicked.insert(Key);
+    else ZonesTicked.erase(Key);
+}
+
 void LoadGamePanel::DrawZoneTable(std::vector<uint32_t>& Visible)
 {
     // the counts are rewritten by a worker (an index built, an export's)
@@ -882,7 +979,7 @@ void LoadGamePanel::DrawZoneTable(std::vector<uint32_t>& Visible)
                             ImGui::CalcTextSize("On disk").x + ImGui::GetFontSize() * 2.5f);
     const size_t PickedShown = (size_t)std::count_if(Visible.begin(), Visible.end(), [&](uint32_t Z) { return DiskZoneFlags[Z] != 0; });
     PickList::HeadersRow(PickedShown, Visible.size(), [&](bool On) {
-        for (const auto Z : Visible) DiskZoneFlags[Z] = On;
+        for (const auto Z : Visible) TickZone(Z, On);
         Persist();
     }, "Every zone listed (this group and filter)");
     if (ImGuiTableSortSpecs* Specs = ImGui::TableGetSortSpecs(); Specs != nullptr && Specs->SpecsCount > 0)
@@ -899,8 +996,8 @@ void LoadGamePanel::DrawZoneTable(std::vector<uint32_t>& Visible)
         if (Ga != Gb) return Ga < Gb;
         if (Counted && DiskZoneSortColumn == 2 && Total(DiskZoneCounts[A]) != Total(DiskZoneCounts[B]))
             return (Total(DiskZoneCounts[A]) < Total(DiskZoneCounts[B])) != DiskZoneSortDescending;
-        if (Counted && DiskZoneSortColumn == 3 && DiskZoneFootprints[A] != DiskZoneFootprints[B])
-            return (DiskZoneFootprints[A] < DiskZoneFootprints[B]) != DiskZoneSortDescending;
+        if (Counted && DiskZoneSortColumn == 3 && DiskZoneSizes[A] != DiskZoneSizes[B])
+            return (DiskZoneSizes[A] < DiskZoneSizes[B]) != DiskZoneSortDescending;
         const int Order = DiskZoneSortColumn == 1 ? _stricmp(DiskZoneNames[A].c_str(), DiskZoneNames[B].c_str())
                                                   : _stricmp(Label(A).c_str(), Label(B).c_str());
         return DiskZoneSortDescending && DiskZoneSortColumn < 2 ? Order > 0 : Order < 0;
@@ -920,7 +1017,7 @@ void LoadGamePanel::DrawZoneTable(std::vector<uint32_t>& Visible)
     // a header row is no zone: a range over it skips it
     bool Changed = false;
     const PickList::List Picks{ PickList::Checks, (int)Rows.size(), [&](int Row, bool On) {
-        if (Rows[Row] >= 0) { DiskZoneFlags[(size_t)Rows[Row]] = On; Changed = true; }
+        if (Rows[Row] >= 0) { TickZone((size_t)Rows[Row], On); Changed = true; }
     } };
     PickList::Rows(Picks, [&](ImGuiListClipper& Clipper) {
         while (Clipper.Step())
@@ -958,7 +1055,7 @@ void LoadGamePanel::DrawZoneTable(std::vector<uint32_t>& Visible)
                 }
                 ImGui::TableSetColumnIndex(3);
                 if (Counted && Idx < DiskZoneInIndex.size() && DiskZoneInIndex[Idx] != NotIndexed)
-                    ImGui::TextDisabled("%s", DiskGame::Sizes::Text(DiskZoneFootprints[Idx]).c_str());
+                    ImGui::TextDisabled("%s", DiskZoneSizes[Idx] ? DiskGame::Sizes::Text(DiskZoneSizes[Idx]).c_str() : "\xE2\x80\x93");
                 else if (Idx < DiskZoneOnCdn.size() && DiskZoneOnCdn[Idx])
                 {
                     ImGui::TextDisabled("CDN");
@@ -1014,10 +1111,9 @@ void LoadGamePanel::DrawOptions()
     size_t Shown = 0;   // the rows the search shows
 
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Output");
+    ImGui::TextUnformatted("Export folder");
     ImGui::SameLine();
-    const float BrowseW = ImGui::CalcTextSize("Browse").x + ImGui::GetStyle().FramePadding.x * 2;
-    ImGui::SetNextItemWidth(-(BrowseW + ImGui::GetStyle().ItemSpacing.x));
+    ImGui::SetNextItemWidth(-ButtonRoom(BrowseLabel));
     ImGui::InputText("##diskoutdir", DiskOutBuf, sizeof(DiskOutBuf));
     if (ImGui::IsItemDeactivatedAfterEdit()) Persist();
     if (ImGui::IsItemHovered() && !ImGui::IsItemActive()) ImGui::SetTooltip("Exports go to %s", Target.c_str());
@@ -1045,11 +1141,11 @@ void LoadGamePanel::DrawOptions()
     PathTip(Target);
     ImGui::SameLine();
     ImGui::BeginDisabled(!HasRunLog);
-    if (ImGui::SmallButton("Open export log##diskout")) UiAsync::OpenInShell(RunLog);
+    if (ImGui::SmallButton("Export log##diskout")) UiAsync::OpenInShell(RunLog);
     ImGui::EndDisabled();
     PathTip(RunLog);
     ImGui::SameLine();
-    if (ImGui::SmallButton("Session log##diskout")) UiAsync::OpenInShell(AppLog::SessionPath());
+    if (ImGui::SmallButton("App log##diskout")) UiAsync::OpenInShell(AppLog::SessionPath());
     PathTip(AppLog::SessionPath());
     ImGui::Separator();
 
@@ -1126,9 +1222,8 @@ void LoadGamePanel::DrawOptions()
     }
 
     // a kind ticked (by zone) or picked (by asset)
-    std::set<DiskGame::Kind> Picked;
-    for (const auto& [K, N] : AssetPicks.Kinds) Picked.insert(K);
-    const auto Concerned = [&](DiskGame::Kind K) { return ExportByAsset ? Picked.count(K) != 0 : DiskKindFlags[(size_t)K] != 0; };
+    const std::set<DiskGame::Kind> Wanted = KindsWanted();
+    const auto Concerned = [&](DiskGame::Kind K) { return Wanted.count(K) != 0; };
 
     const DiskGame::ExportOptions Opts = DiskOptions(*Disk, GameBuf);
     const std::map<std::string, std::string>& Values = Opts.Settings;
@@ -1186,7 +1281,7 @@ void LoadGamePanel::DrawOptions()
     if (Searching)
     {
         using DiskGame::Kind;
-        if (!Concerned(Kind::Model) && FormatFound(Query, "model_format", "Model format", ExportFormats::Models)) Untick("Model format", { Kind::Model });
+        if (!Concerned(Kind::Model) && ModelsFound(Query)) Untick("Model format", { Kind::Model });
         if (!Concerned(Kind::Anim) && FormatFound(Query, "anim_format", "Anim format", ExportFormats::Anims)) Untick("Anim format", { Kind::Anim });
         if (!Concerned(Kind::Model) && !Concerned(Kind::Image) && FormatFound(Query, "image_format", "Image format", ExportFormats::Images))
             Untick("Image format", { Kind::Image, Kind::Model });
@@ -1211,13 +1306,10 @@ void LoadGamePanel::DrawOptions()
     const auto Row = [&](const DiskGame::Setting& S) {
         const std::string Key = SettingKey(*Disk, S);
         const std::string Value = SettingsManager::GetSetting(Key, S.Default);
-        std::string Preview = Value;
-        for (const auto& [V, L] : S.Values)
-            if (V == Value) Preview = L;
         RowLabel(S.Label);
         ImGui::SameLine(ImGui::GetFontSize() * 12.0f);
-        ImGui::SetNextItemWidth(200);
-        if (ImGui::BeginCombo(("##disksetting_" + Key).c_str(), Preview.c_str()))
+        ImGui::SetNextItemWidth(ValueComboWidth());
+        if (BeginValueCombo(("##disksetting_" + Key).c_str(), ShownValue(S, Value)))
         {
             for (const auto& [V, L] : S.Values)
                 if (ImGui::Selectable(L.c_str(), V == Value)) SettingsManager::SetSetting(Key, V);
@@ -1233,18 +1325,15 @@ void LoadGamePanel::DrawOptions()
     }
     if (MapFormat)
     {
-        // each target's label names its files; the combo as wide as the longest
+        // each target's label names its files
         const DiskGame::Target* Now = DiskGame::TargetOf(Values);
-        float Wide = 200.0f;
-        for (const DiskGame::Target& T : DiskGame::Targets())
-            Wide = std::max(Wide, ImGui::CalcTextSize(T.Label).x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetFrameHeight());
         RowLabel("Map format");
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("What a map is written as (--target on the command line). Every one writes the .glb, its Blender\n"
                               "script and the map's entities (.map_ents); Radiant and the Mod Tools add the .map source.");
         ImGui::SameLine(ImGui::GetFontSize() * 12.0f);
-        ImGui::SetNextItemWidth(Wide);
-        if (ImGui::BeginCombo("##disktarget", Now ? Now->Label : "Custom"))
+        ImGui::SetNextItemWidth(ValueComboWidth());
+        if (BeginValueCombo("##disktarget", Now ? Now->Label : "Custom"))
         {
             for (const DiskGame::Target& T : DiskGame::Targets())
             {
@@ -1321,6 +1410,56 @@ void LoadGamePanel::DrawOptions()
     ImGui::PopStyleVar(2);
 }
 
+std::set<DiskGame::Kind> LoadGamePanel::KindsWanted() const
+{
+    std::set<DiskGame::Kind> K;
+    if (const int Row = HighlightedRow(); Row >= 0) K.insert(AssetPicks.Asset((uint32_t)Row).K);
+    else if (ExportByAsset)
+        for (const auto& [Each, N] : AssetPicks.Kinds) K.insert(Each);
+    else
+        for (size_t i = 0; i < DiskKindFlags.size(); i++)
+            if (DiskKindFlags[i]) K.insert(DiskGame::Kinds[i].Id);
+    return K;
+}
+
+int LoadGamePanel::HighlightedRow() const
+{
+    const bool Any = ExportByAsset && AssetPicks.empty() && AssetPicks.Rows && AssetFocus >= 0 && AssetFocus < (int)AssetPicks.Rows->Rows.size();
+    return Any ? AssetFocus : -1;
+}
+
+static bool FormatsAsked = false;
+void OpenFormatsWindow() { FormatsAsked = true; }
+
+void LoadGamePanel::DrawFormatsWindow()
+{
+    static const char* const Title = "Export formats";
+    if (std::exchange(FormatsAsked, false)) ImGui::OpenPopup(Title);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    const float Em = ImGui::GetFontSize();
+    ImGui::SetNextWindowSize(ImVec2(std::min(Em * 40.0f, ImGui::GetMainViewport()->WorkSize.x * 0.95f), 0));
+    bool Stay = true;
+    if (!ImGui::BeginPopupModal(Title, &Stay, ImGuiWindowFlags_NoResize)) return;
+    ImGui::TextDisabled("Also in Formats & options, beside Export.");
+    // what the game's own settings impose on the export picked now, as Formats & options shows it
+    bool XmodelRequired = false;
+    std::vector<DiskGame::Forced> Forcing;
+    if (Disk != nullptr)
+    {
+        const DiskGame::ExportOptions Opts = DiskOptions(*Disk, GameBuf);
+        std::set<DiskGame::Kind> Going;
+        for (DiskGame::Kind K : KindsWanted())
+            if (Disk->Kinds().count(K)) Going.insert(K);
+        XmodelRequired = Going.count(DiskGame::Kind::Model) && DiskGame::ModelsNeedXmodel(Opts.Settings);
+        Forcing = DiskGame::ForcedSettings(Opts, Going);
+    }
+    DrawFormats([](DiskGame::Kind) { return true; }, XmodelRequired, Forcing, std::string());
+    ImGui::Spacing();
+    CentreButtons(1, Em * 8.0f);
+    if (ImGui::Button("Close", ImVec2(Em * 8.0f, 0))) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 // The languages exported: the install's (auto), all, or a set; the install's as its launcher says
 void LoadGamePanel::DrawLanguages()
 {
@@ -1366,9 +1505,9 @@ void LoadGamePanel::DrawLanguages()
         ImGui::SetTooltip("The localized sounds and zones exported (voices, subtitles); what belongs to no language is always exported.\n"
                           "A zone you pick is exported whatever its language.");
     ImGui::SameLine(ImGui::GetFontSize() * 12.0f);
-    ImGui::SetNextItemWidth(200);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.5f);
     if (std::exchange(OpenLanguages, false)) ImGui::OpenPopupEx(ImHashStr("##ComboPopup", 0, ImGui::GetID("##disklanguages")));
-    if (ImGui::BeginCombo("##disklanguages", Preview.c_str(), ImGuiComboFlags_HeightLarge))
+    if (BeginValueCombo("##disklanguages", Preview, ImGuiComboFlags_HeightLarge))
     {
         const std::string AutoLabel = Own.empty() ? std::string("The install's (not known: all)") : "The install's: " + Own;
         if (ImGui::Selectable(AutoLabel.c_str(), Auto && Words.size() == 1)) Save({ "auto" });
@@ -1428,13 +1567,57 @@ void LoadGamePanel::DrawLastRun()
         Lines = Log;
     }
     bool Dismiss = false;
+    // a short panel: one line, the rest behind "More", so that the list above keeps its room
+    const bool Short = !R.OutDir.empty() && ImGui::GetWindowHeight() < ImGui::GetFontSize() * 45.0f;
+    // the next button: on the line if it fits there, else on the next
+    const auto Beside = [](const char* Label) {
+        ImGui::SameLine();
+        if (ImGui::GetContentRegionAvail().x + ImGui::GetStyle().ItemSpacing.x < ButtonRoom(Label)) ImGui::NewLine();
+    };
+    if (Short && !ResultOpen)
+    {
+        const bool Ok = R.Written > 0, Bad = !R.ZoneErrors.empty() || R.Failures > 0;
+        BeginBanner("##lastrun_ok", Ok ? ImVec4(0.12f, 0.23f, 0.17f, 1.0f) : ImVec4(0.17f, 0.18f, 0.20f, 1.0f),
+                    Ok ? ImVec4(0.18f, 0.42f, 0.29f, 1.0f) : ImVec4(1, 1, 1, 0.08f));
+        ImGui::AlignTextToFramePadding();
+        if (Bad || R.NoTextures)
+        {
+            ImGui::TextColored(Amber, "%s", Bad ? "Not all written" : "Without textures");
+            ImGui::SameLine();
+        }
+        const float Room = ImGui::GetContentRegionAvail().x - (Ok ? ButtonRoom("Show in Library") : 0.0f) - ButtonRoom("More") - ButtonRoom("Dismiss");
+        CutText(R.Headline, Room, ImGuiCol_Text);
+        ImGui::SameLine();
+        if (Ok)
+        {
+            if (ImGui::Button("Show in Library")) ShowAssets.store(true);
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("More###more")) ResultOpen = true;
+        ImGui::SameLine();
+        if (ImGui::Button("Dismiss"))
+        {
+            std::lock_guard<std::mutex> Lock(Mutex);
+            LastRun = {};
+        }
+        EndBanner();
+        return;
+    }
     if (!R.OutDir.empty())
     {
         const bool Ok = R.Written > 0;
         BeginBanner("##lastrun_ok", Ok ? ImVec4(0.12f, 0.23f, 0.17f, 1.0f) : ImVec4(0.17f, 0.18f, 0.20f, 1.0f),
                     Ok ? ImVec4(0.18f, 0.42f, 0.29f, 1.0f) : ImVec4(1, 1, 1, 0.08f));
         ImGui::TextUnformatted(R.Headline.c_str());
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("%s", R.Detail.c_str());
+        ImGui::PopTextWrapPos();
+        if (R.NoTextures)
+        {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(Amber, "Models written without textures: \"%s\" is off (Settings > Export formats)", TexturesLabel);
+            ImGui::PopTextWrapPos();
+        }
         // maps: each one's files, and what else a map export writes (DiskGame::MapOutputs)
         if (!R.MapFiles.empty())
         {
@@ -1446,17 +1629,22 @@ void LoadGamePanel::DrawLastRun()
         if (Ok)
         {
             if (ImGui::Button("Show in Library")) ShowAssets.store(true);
-            ImGui::SameLine();
+            Beside("Open folder");
         }
         if (ImGui::Button("Open folder")) UiAsync::OpenInShell(R.OutDir);
-        ImGui::SameLine();
         if (!R.MapFiles.empty())
         {
+            Beside("Open maps folder");
             if (ImGui::Button("Open maps folder")) UiAsync::OpenInShell((fs::path(R.OutDir) / DiskGame::KindFolder(DiskGame::Kind::Map)).string());
-            ImGui::SameLine();
         }
-        if (ImGui::Button("Open export log")) UiAsync::OpenInShell(R.RunLog);
-        ImGui::SameLine();
+        Beside("Export log");
+        if (ImGui::Button("Export log")) UiAsync::OpenInShell(R.RunLog);
+        if (Short)
+        {
+            Beside("Less");
+            if (ImGui::Button("Less###more")) ResultOpen = false;
+        }
+        Beside("Dismiss");
         if (ImGui::Button("Dismiss")) Dismiss = true;
         if (!Lines.empty() && ImGui::TreeNode("Details##lastrun"))
         {
@@ -1556,6 +1744,7 @@ void LoadGamePanel::DrawLastRun()
 // The export of what the tab shown picks, on the worker
 void LoadGamePanel::StartExport()
 {
+    ResultOpen = false;
     DiskZonesToExport.clear();
     ExportOnly.reset();
     ExportKinds.clear();
@@ -1563,6 +1752,9 @@ void LoadGamePanel::StartExport()
     ExportFilms.clear();
     if (ExportByAsset)
     {
+        // nothing picked: the row highlighted, picked for the time of this list
+        const int Row = HighlightedRow();
+        if (Row >= 0) AssetPicks.Set((uint32_t)Row, true);
         // the zones defining the picked assets, each once, in the install's order; the run
         // limited to the picks (Context::Only), their dependencies pulled as usual
         std::shared_ptr<const DiskGame::ZoneIndex> Ix;
@@ -1602,6 +1794,7 @@ void LoadGamePanel::StartExport()
         for (const size_t Z : Zones) DiskZonesToExport.push_back(Ix->Zones()[Z]);
         DiskZonesToExport.insert(DiskZonesToExport.end(), OnCdn.begin(), OnCdn.end());
         ExportOnly = std::move(Assets);
+        if (Row >= 0) AssetPicks.Set((uint32_t)Row, false);
     }
     else
         for (size_t i = 0; i < DiskZoneNames.size(); i++)
@@ -1611,12 +1804,32 @@ void LoadGamePanel::StartExport()
     StartWork(ExportLabel, &LoadGamePanel::DoDiskExport);
 }
 
+bool LoadGamePanel::PreviewedAt(const std::string& Path) const
+{
+    if (Held() || Disk == nullptr || PreviewWanted.Name.empty() || !AssetPicks.Rows || DiskOutBuf[0] == 0) return false;
+    return ContainsNoCase(Path, (std::string("\\graywolf_preview\\") + Disk->Id() + "\\").c_str()) &&
+           ContainsNoCase(Path, ExportNaming::SafeFileName(PreviewWanted.Name).c_str());
+}
+
+void LoadGamePanel::ExportPreviewed()
+{
+    // picked alone for the time of this list, as the row highlighted is
+    const DiskGame::Selection Picked = AssetPicks.Assets();
+    const bool ByAsset = std::exchange(ExportByAsset, true);
+    AssetPicks.Clear();
+    AssetPicks.Add({ PreviewWanted });
+    if (!AssetPicks.empty()) StartExport();
+    AssetPicks.Clear();
+    AssetPicks.Add(Picked);
+    ExportByAsset = ByAsset;
+}
+
 void LoadGamePanel::DrawExportBar()
 {
     ImGui::Separator();
     DrawLastRun();
     DrawDiskProgress();
-    const bool Busyish = Busy.load();
+    const bool Busyish = Held();
 
     // what is picked, where it goes, and why Export is not ready when it is not
     const std::string Target = (fs::path(AbsoluteFolder(DiskOutBuf)) / Disk->Id()).string();
@@ -1627,22 +1840,29 @@ void LoadGamePanel::DrawExportBar()
         std::lock_guard<std::mutex> Lock(Mutex);
         HaveIndex = DiskAssets != nullptr;   // the index's assets, or the folder's film files alone
     }
+    const int Highlighted = HaveIndex ? HighlightedRow() : -1;
+    size_t Zones = 0, KeptZones = 0;
+    bool MapWithoutMaps = false;
     if (ExportByAsset)
     {
-        Picked = AssetPicks.empty() ? std::string("Nothing picked yet")
+        Picked = Highlighted >= 0   ? "Highlighted: " + AssetPicks.Rows->Shown(AssetPicks.Ix.get(), (uint32_t)Highlighted)
+                 : AssetPicks.empty() ? std::string("Nothing picked yet")
                                     : Thousands(AssetPicks.size()) + (AssetPicks.size() == 1 ? " asset picked" : " assets picked");
         Note = "Their images, materials and other dependencies are exported too, from whichever zone holds them";
         if (!HaveIndex) Why = "Index the install above to pick assets, or export a whole map by zone";
-        else if (AssetPicks.empty()) Why = "Pick assets in the list to export them";
-        Ready = HaveIndex && !AssetPicks.empty();
+        else if (AssetPicks.empty() && Highlighted < 0) Why = "Pick assets in the list to export them";
+        Ready = HaveIndex && (!AssetPicks.empty() || Highlighted >= 0);
     }
     else
     {
-        const size_t Zones = (size_t)std::count(DiskZoneFlags.begin(), DiskZoneFlags.end(), 1);
+        Zones = (size_t)std::count(DiskZoneFlags.begin(), DiskZoneFlags.end(), 1);
         const std::set<DiskGame::Kind> Exported = Disk->Kinds();
         std::string Kinds;
         for (size_t i = 0; i < DiskKindFlags.size(); i++)
             if (DiskKindFlags[i] && Exported.count(DiskGame::Kinds[i].Id)) Kinds += (Kinds.empty() ? "" : ", ") + DiskGame::KindFolder(DiskGame::Kinds[i].Id);
+        KeptZones = (size_t)std::count(DiskZoneKept.begin(), DiskZoneKept.end(), 1);
+        if (Exported.count(DiskGame::Kind::Map) && !DiskKindFlags[(size_t)DiskGame::Kind::Map])
+            for (size_t Z = 0; Z < DiskZoneFlags.size() && Z < DiskZoneGroups.size(); Z++) MapWithoutMaps = MapWithoutMaps || (DiskZoneFlags[Z] && DiskZoneGroups[Z] == 1);
         Picked = Zones == 0 ? std::string("Nothing picked yet") : Thousands(Zones) + (Zones == 1 ? " zone picked" : " zones picked");
         Note = Kinds.empty() ? std::string("no kind ticked") : Kinds;
         if (Zones == 0) Why = "Pick a map or a zone above to export it";
@@ -1651,7 +1871,7 @@ void LoadGamePanel::DrawExportBar()
     }
     if (Ready && DiskOutBuf[0] == 0)
     {
-        Why = "Set an output folder in Formats & options";
+        Why = "Choose an export folder in Formats & options";
         Ready = false;
     }
 
@@ -1669,6 +1889,35 @@ void LoadGamePanel::DrawExportBar()
     {
         ImGui::SameLine();
         ImGui::TextDisabled("\xC2\xB7 %s", Note.c_str());
+    }
+    // by zone, what an earlier choice changes in this export, each with the button that ends it
+    // (not while an export runs: it reads them)
+    if (!ExportByAsset && !Busyish)
+    {
+        const float Room = ImGui::GetContentRegionAvail().x - (Beside ? Buttons : 0.0f);
+        const auto Notice = [&](const std::string& Text, const char* Button) {
+            ImGui::TextColored(Amber, "%s", Text.c_str());
+            if (ImGui::CalcTextSize(Text.c_str()).x + ButtonRoom(Button) <= Room) ImGui::SameLine();
+            return ImGui::SmallButton(Button);
+        };
+        if (KeptZones > 0 && Notice(KeptZones == Zones ? "Ticked last time" : Thousands(KeptZones) + " of them ticked last time", "Clear##zones"))
+        {
+            std::lock_guard<std::mutex> Lock(Mutex);
+            for (size_t Z = 0; Z < DiskZoneFlags.size(); Z++)
+                if (DiskZoneKept[Z]) TickZone(Z, false);
+            Persist();
+        }
+        if (Zones > 0 && DiskNameFilterBuf[0] != 0 && Disk->FiltersByName() &&
+            Notice(std::string("Name filter: ") + DiskNameFilterBuf + " (nothing else is exported)", "Clear##namefilter"))
+        {
+            DiskNameFilterBuf[0] = 0;
+            Persist();
+        }
+        if (MapWithoutMaps && Notice("Maps is not ticked: the map itself is not exported", "Tick Maps"))
+        {
+            DiskKindFlags[(size_t)DiskGame::Kind::Map] = 1;
+            Persist();
+        }
     }
     if (!Why.empty() && !Busyish) ImGui::TextColored(Amber, "%s", Why.c_str());
     else if (ExportByAsset) ImGui::TextDisabled("to %s", Target.c_str());
@@ -1688,7 +1937,7 @@ void LoadGamePanel::DrawExportBar()
     if (Ready) Theme::PushPrimary();   // not ready: a plain button, the accent kept for what can be done
     const std::string Label = ExportByAsset && !AssetPicks.empty()
         ? "Export " + Thousands(AssetPicks.size()) + (AssetPicks.size() == 1 ? " asset" : " assets")
-        : std::string("Export");
+        : std::string(Highlighted >= 0 ? "Export this asset" : "Export");
     if (ImGui::Button((Label + "###diskexport").c_str(), ImVec2(ExportWidth, Tall))) StartExport();
     if (Ready) Theme::PopPrimary();
     ImGui::EndDisabled();

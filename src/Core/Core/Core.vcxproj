@@ -131,6 +131,7 @@
     <ClInclude Include="XAnimRawExport.h" />
     <ClInclude Include="XMBExport.h" />
     <ClInclude Include="XBin.h" />
+    <ClInclude Include="Bo3Skeleton.h" />
     <ClInclude Include="XAnimBinExport.h" />
     <ClInclude Include="XMEExport.h" />
     <ClInclude Include="XNALaraExport.h" />
@@ -180,6 +181,7 @@
     <ClCompile Include="XAnimRawExport.cpp" />
     <ClCompile Include="XMBExport.cpp" />
     <ClCompile Include="XBin.cpp" />
+    <ClCompile Include="Bo3Skeleton.cpp" />
     <ClCompile Include="XAnimBinExport.cpp" />
     <ClCompile Include="XMEExport.cpp" />
     <ClCompile Include="XNALaraExport.cpp" />

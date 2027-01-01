@@ -1416,6 +1416,37 @@ namespace
     };
 }
 
+void TurnAsSource(PatchGrid& G)
+{
+    const bool Single = G.Width == 2 && G.Height == 2;
+    PatchGrid Best;
+    double Most = 0;
+    PatchGrid T = G;
+    for (int Turn = 0; Turn < 4; Turn++, T = QuarterTurn(T))
+    {
+        double Right = 0, Up = 0, All = 1e-9;
+        for (size_t X = 0; X < T.Width; X++)
+            for (size_t Y = 0; Y < T.Height; Y++)
+            {
+                const PatchCorner& C = T.Ctrl[X * T.Height + Y];
+                if (X + 1 < T.Width)
+                {
+                    const PatchCorner& Next = T.Ctrl[(X + 1) * T.Height + Y];
+                    Right += Next.Uv[0] - C.Uv[0], All += std::fabs(Next.Uv[0] - C.Uv[0]) + std::fabs(Next.Uv[1] - C.Uv[1]);
+                }
+                if (Y + 1 < T.Height)
+                {
+                    const PatchCorner& Next = T.Ctrl[X * T.Height + Y + 1];
+                    Up -= Next.Uv[1] - C.Uv[1], All += std::fabs(Next.Uv[0] - C.Uv[0]) + std::fabs(Next.Uv[1] - C.Uv[1]);
+                }
+            }
+        const double Is = (Right + Up) / All + (Single && !T.Turned[0] ? 4 : 0);
+        if (Turn == 0 || Is > Most + 1e-6) Best = T, Most = Is;
+    }
+    Best.Told = G.Told;
+    G = std::move(Best);
+}
+
 BridgeStats BridgePatches(std::vector<PatchGrid>& Grids, const BridgeRoom& Room)
 {
     BridgeStats Stats;
