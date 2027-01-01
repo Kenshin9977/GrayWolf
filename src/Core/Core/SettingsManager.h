@@ -46,6 +46,8 @@ public:
     static std::string SavedSetting(const std::string& Key, const std::string& Default = "");
     // A number setting: Default when unset, else its value held to [Lo, Hi]
     static float GetSettingFloat(const std::string& Key, float Default, float Lo, float Hi);
+    // Every setting as GetSetting would read it now, run settings over the saved ones, by key
+    static std::map<std::string, std::string> Snapshot();
     // Sets a setting for this run only (a command line flag): read before the saved value, never
     // written to the settings file; a later SetSetting of the key replaces it
     static void SetRunSetting(const std::string& Key, const std::string& Value);

@@ -8,6 +8,7 @@
 #include "Games/Common/CipherFit.h"
 #include "FileSystems.h"
 #include "MapLive.h"
+#include "PreviewCache.h"
 #include "SABSupport.h"
 #include "SettingsManager.h"
 #include "Strings.h"
@@ -18,6 +19,8 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <list>
+#include <mutex>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -481,6 +484,30 @@ namespace
             if (Part != "/" && Part != "." && Part != "..") Out /= ExportNaming::SafeFileName(Part.string());
         return Out;
     }
+
+    // The banks a preview read last, as parsed: the next preview from them skips reading their name
+    // and entry tables again (MW2019: 16 MB, about 0.6 s)
+    struct ParsedBanks
+    {
+        std::string Key;   // the banks, their sizes and times, and the settings the parse reads
+        std::shared_ptr<AssetPool> Pool;
+        size_t FromPatches = 0;
+        decltype(CoDAssets::Game) Owner{};
+    };
+    constexpr size_t BanksKept = 4;
+    std::mutex ParsedLock;
+    std::list<ParsedBanks> Parsed;   // the last used first
+
+    std::string BanksKey(const std::vector<std::string>& Banks, const std::vector<std::string>& Patches)
+    {
+        std::string Out = SettingsManager::GetSetting("skipblankaudio", "false") + SettingsManager::GetSetting("usesabindexbo4", "false");
+        for (const auto* List : { &Banks, &Patches })
+        {
+            Out += List == &Patches ? "\npatches" : "\nbanks";
+            for (const auto& Bank : *List) Out += "\n" + Bank + " " + PreviewCache::FileStamp(Bank);
+        }
+        return Out;
+    }
 }
 
 std::string IWZone::SoundBankFile(const std::string& Name, const std::string& Extension)
@@ -495,18 +522,41 @@ void IWZone::ExportSoundBanks(const std::vector<std::string>& Banks, const DiskG
 {
     auto& Kt = T.Kinds[DiskGame::Kind::Sound];
     if (Banks.empty() && Patches.empty()) return;
-    // the banks' own pool and cache, and the game ParseSAB names (the bank's owner), for this export
-    const CoDAssets::Scoped Pool(CoDAssets::GameAssets, std::make_shared<AssetPool>());
-    const CoDAssets::Scoped Cache(CoDAssets::GamePackageCache, std::make_shared<CoDPackageCache>());
-    const CoDAssets::Scoped Owner(CoDAssets::Game, CoDAssets::Game);
-    size_t FromPatches = 0;   // the loaded assets from here on are the patch banks'
-    for (const auto* List : { &Banks, &Patches })
+    // a preview (C.Held) takes the banks the last one parsed
+    ParsedBanks Had;
+    const std::string Key = C.Held ? BanksKey(Banks, Patches) : std::string();
+    if (!Key.empty())
     {
-        if (List == &Patches) FromPatches = CoDAssets::GameAssets->LoadedAssets.size();
-        // (each entry keeps its bank, which LoadSound reads: the cache's own load is not asked; its
-        // asynchronous one ran on a detached thread that outlived this scope's cache, written to
-        // after it was freed, which broke the install index's parallel builds)
-        for (const auto& Bank : *List) SABSupport::ParseSAB(Bank);
+        std::lock_guard<std::mutex> Lock(ParsedLock);
+        for (auto It = Parsed.begin(); It != Parsed.end(); ++It)
+            if (It->Key == Key)
+            {
+                Parsed.splice(Parsed.begin(), Parsed, It);
+                Had = Parsed.front();
+                break;
+            }
+    }
+    // the banks' own pool and cache, and the game ParseSAB names (the bank's owner), for this export
+    const CoDAssets::Scoped Pool(CoDAssets::GameAssets, Had.Pool ? Had.Pool : std::make_shared<AssetPool>());
+    const CoDAssets::Scoped Cache(CoDAssets::GamePackageCache, std::make_shared<CoDPackageCache>());
+    const CoDAssets::Scoped Owner(CoDAssets::Game, Had.Pool ? Had.Owner : CoDAssets::Game);
+    size_t FromPatches = Had.FromPatches;   // the loaded assets from here on are the patch banks'
+    if (!Had.Pool)
+    {
+        for (const auto* List : { &Banks, &Patches })
+        {
+            if (List == &Patches) FromPatches = CoDAssets::GameAssets->LoadedAssets.size();
+            // (each entry keeps its bank, which LoadSound reads: the cache's own load is not asked; its
+            // asynchronous one ran on a detached thread that outlived this scope's cache, written to
+            // after it was freed, which broke the install index's parallel builds)
+            for (const auto& Bank : *List) SABSupport::ParseSAB(Bank);
+        }
+        if (!Key.empty() && !CoDAssets::GameAssets->LoadedAssets.empty())
+        {
+            std::lock_guard<std::mutex> Lock(ParsedLock);
+            Parsed.push_front({ Key, CoDAssets::GameAssets, FromPatches, CoDAssets::Game });
+            if (Parsed.size() > BanksKept) Parsed.pop_back();
+        }
     }
     const std::string Extension = ExportWriters::SoundExtension(ExportWriters::SoundFormatSetting());
     const std::string Dir = C.KindDir(DiskGame::Kind::Sound);

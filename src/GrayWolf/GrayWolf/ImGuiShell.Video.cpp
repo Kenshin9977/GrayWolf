@@ -264,7 +264,7 @@ namespace ShellUi
 
         // play / pause, the time line, the time
         if (Theme::IconButton("video_play", Vv.Playing ? Theme::Icon::Pause : Theme::Icon::Play, Vv.Playing ? "Pause (Space)" : "Play (Space)")
-            || (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Space, false)))
+            || (!ImGui::GetIO().WantTextInput && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Space, false)))
         {
             if (!Vv.Playing && Duration > 0 && Vv.Clock >= Duration - 0.05) SeekTo(V, Vv, 0);
             Play(V, Vv, !Vv.Playing);

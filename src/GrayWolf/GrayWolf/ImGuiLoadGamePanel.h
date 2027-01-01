@@ -12,6 +12,8 @@
 #include "GameInstalls.h"
 #include "DiskGame.h"
 #include "DiskGameSizes.h"
+#include "PreviewCache.h"
+#include "SessionStore.h"
 #include "UiAsync.h"
 #include "VideoLibrary.h"
 
@@ -52,7 +54,8 @@ struct ShownFilm
 class LoadGamePanel
 {
 public:
-    LoadGamePanel();
+    // KeepSession: what it holds is restored from the last run and saved as it changes (SessionStore.h)
+    explicit LoadGamePanel(bool KeepSession = true);
     ~LoadGamePanel();
 
     // Draws the whole window. Call once per frame between ImGui::NewFrame and Render. Dev draws the
@@ -353,6 +356,7 @@ private:
     char AssetQueryBuf[128]{};
     std::set<DiskGame::Kind> AssetKindsOff;      // kind chips switched off
     bool AssetPickedOnly = false;
+    bool AssetNotedOnly = false;                 // only the assets with a note (Notes.h)
     std::vector<uint32_t> AssetHits;             // indices into DiskAssets->Rows
     std::map<DiskGame::Kind, size_t> AssetHitKinds;
     size_t AssetHitsTotal = 0;                   // before the cap
@@ -379,17 +383,18 @@ private:
         void Set(uint32_t R, bool Pick);
         void Clear();
         void Add(const DiskGame::Selection& Assets);
-        // onto other rows (an index rebuilt): the same assets picked in them
-        void Rebind(std::shared_ptr<const AssetRows> NewRows, std::shared_ptr<const DiskGame::ZoneIndex> NewIx);
+        // onto other rows: the assets of Wanted picked in them; returns those they do not list
+        DiskGame::Selection Rebind(std::shared_ptr<const AssetRows> NewRows, std::shared_ptr<const DiskGame::ZoneIndex> NewIx,
+                                   const DiskGame::Selection& Wanted);
         DiskGame::Selection Assets() const;
     };
     RowPicks AssetPicks;
-    std::map<std::string, DiskGame::Selection> PicksOf;   // "<game>|<folder>" -> its picks, while another game is looked at
     // the first row shown, for the list to stay where it is when other rows come in
     DiskGame::AssetId TopAsset;
     int TopRow = -1;
     float RowHeight = 0.0f;
     int AssetFocus = -1;                         // the row shown in the side pane (index into Rows)
+    int PreviewQueued = -1;                      // the row clicked, previewed once no other work runs
     bool ExportByAsset = true;                   // the tab shown: what the bar exports
     int WantTab = -1;                            // a tab to select on the next frame (0 asset, 1 zone)
     // a film file's row previewed: listed in the shell's Library and played from where it is stored
@@ -404,7 +409,24 @@ private:
     bool OpenOptions = false;
     bool OpenLanguages = false;   // the Languages list dropped down at its next draw (ui-record)
     bool DrewIndicator = false;                  // a spinner or progress bar this frame (ShowedProgress)                    // "Formats & options" opened on the next frame (ui-record)
-    std::string AssetPicksFor;                   // the zone list (DiskZonesFor) AssetPicks were made in
+    std::string AssetPicksFor;                   // the zone list (DiskZonesFor) AssetFocus is a row of
+    // The session (SessionStore.h). Picks are put by per game and picked again in whatever rows
+    // list them, so another game, folder or setting loses none.
+    const bool KeepSession;
+    Session::View ViewKept;                      // as saved last
+    std::map<std::string, Session::Picks> PicksKept;   // per game, as saved last
+    std::string PicksGame;                       // the game AssetPicks are of
+    DiskGame::Selection PicksUnlisted;           // its picks the rows do not list (not indexed, or gone from it)
+    uint64_t PicksKeptAt = ~0ull;                // the AssetPicks.Version saved
+    int FocusRestored = -1;                      // a row focused by the restore: a click still previews it
+    bool ScrollToFocus = false;                  // the list scrolled to it once
+    // AssetPicks moved onto Rows, the current game's picks picked in them and its clicked asset focused
+    void ShowPicks(const std::shared_ptr<const AssetRows>& Rows, const std::shared_ptr<const DiskGame::ZoneIndex>& Ix);
+    // once a frame: what changed is saved
+    void SaveSession();
+    // before picks are removed all at once: put by for UndoClear
+    void KeepForUndo();
+    void UndoClear();
     // what the asset tab's export runs with, snapshotted for the worker: the index's assets, and the
     // film files picked (their index in ExportFilmsOf->Lib.Entries()), written as stored (Library::Save)
     std::shared_ptr<const DiskGame::Selection> ExportOnly;
@@ -415,12 +437,14 @@ private:
     DiskGame::AssetId PreviewWanted;
     std::string PreviewZone;   // its zone when the index does not hold it (a zone only the game's CDN holds)
     std::string PreviewDir, PreviewName;
-    // the previewed model's camos (under Mutex), the one its next preview wears, and its zone kept read
-    // from one camo to the next (the worker's; dropped by any other job)
+    // the previewed model's camos (under Mutex), the one its next preview wears
     PreviewCamos Camos;
     std::string CamoWanted;
     bool CamoListing = false;   // DoPreview only to have the zone read: nothing to show
-    std::shared_ptr<DiskGame::Context::HeldZone> CamoZone;
+    // the zones previews read, kept for the next ones (the worker's; dropped by any other job), and
+    // the last preview's: where its camos are listed from
+    PreviewCache::Zones PreviewZones;
+    std::string PreviewPrint, PreviewZonePath;
     std::atomic<bool> PreviewReady{false};
     // the last export's result, for the banners above the bar (under Mutex)
     struct LastRunInfo

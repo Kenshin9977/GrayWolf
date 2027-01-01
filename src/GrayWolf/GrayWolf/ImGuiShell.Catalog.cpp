@@ -481,6 +481,10 @@ namespace ShellUi
             const std::string W = ExportNaming::Lower(Want);
             // an effect: its file under the preview's folder ("fx/dlc1/castle/fx_x.json")
             const std::string File = W.ends_with(".json") ? "/" + ExportNaming::Lower(S.SelectWhenListed) : std::string();
+            // a sound under its folders ("amb\x" is written sounds/amb/x.wav): by the end of its path
+            std::string Under = ExportNaming::Lower(S.SelectWhenListed);
+            std::replace(Under.begin(), Under.end(), '\\', '/');
+            Under = File.empty() && Under.find('/') != std::string::npos ? "/" + Under : std::string();
             int Best = -1, BestRank = 3;
             for (int k = 0; k < (int)S.Catalog.Models.size() && BestRank > 0; k++)
             {
@@ -493,6 +497,13 @@ namespace ShellUi
                     if (Path.ends_with(File)) Best = k, BestRank = 0;
                     continue;
                 }
+                if (!Under.empty())
+                {
+                    std::string Path = ExportNaming::Lower(I.Path);
+                    std::replace(Path.begin(), Path.end(), '\\', '/');
+                    Path.resize(std::min(Path.size(), Path.find_last_of('.')));
+                    if (Path.ends_with(Under)) { Best = k, BestRank = 0; continue; }
+                }
                 if (!ContainsNoCase(I.Path, Want.c_str())) continue;
                 const std::string N = ExportNaming::Lower(I.Name);
                 const bool Lod = N.size() > W.size() && N.compare(0, W.size(), W) == 0 && N.compare(W.size(), 4, "_lod") == 0;
@@ -504,7 +515,7 @@ namespace ShellUi
                 LoadSelection(S, Best);
                 S.ScrollToSelected = true;
                 S.SelectWhenListed.clear();
-                ImGui::SetWindowFocus("Viewport");
+                if (!ImGui::GetIO().WantTextInput) ImGui::SetWindowFocus("Viewport");
             }
             if (!S.SelectWhenListed.empty() && --S.SelectWhenListedFrames <= 0) S.SelectWhenListed.clear();
         }
@@ -516,5 +527,6 @@ namespace ShellUi
         const int FirstKind = S.ShotMode && S.Assets.TypeFilter > 0 ? S.Assets.TypeFilter - 1 : 0;   // ui-grid-shot: the first of its tab
         for (int k = 0; k < (int)Models.size(); k++) if (Models[k].Kind == FirstKind) { First = k; break; }
         LoadSelection(S, First);
+        S.Viewport.Audio.Stop();   // nobody picked it: a folder of sounds opens quiet
     }
 }

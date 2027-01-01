@@ -3,6 +3,7 @@
 // The Viewport: what the selection loads (LoadSelection, LoadMerged) and how it is shown, one view per
 // asset kind (the 3D view for models, maps and an anim's model; the image, audio and effect views).
 #include "ImGuiShell.Internal.h"
+#include "Notes.h"             // the note under the view
 #include "AppLog.h"           // timed steps
 #include "ExportNaming.h"      // CharacterBaseName
 #include "CastReader.h"        // ReadAnimClip
@@ -554,6 +555,7 @@ namespace ShellUi
         LoadPreviewEnvironmentSettings(Lighting);
         Lighting.Shadow = LoadPreviewShadowSettings();
         ShowDetails = SettingsManager::GetSetting("viewport_details", "false") == "true";
+        ShowNote = SettingsManager::GetSetting("viewport_note", "true") == "true";
     }
 
     void ResetCamera(ViewportState& V)
@@ -620,7 +622,7 @@ namespace ShellUi
         else if (Sel.Kind == 2) // audio: decode straight to PCM for playback + waveform
         {
             AppLog::Timer Decode("audio decode");
-            V.Audio.Load(Sel.Path, Sel.Format);
+            if (V.Audio.Load(Sel.Path, Sel.Format)) V.Audio.Play();   // heard as it is picked
         }
         else if (Sel.Kind == 4) // map: one standalone .glb scene, no multi-part assembly
         {
@@ -673,7 +675,7 @@ namespace ShellUi
             ImGui::TextUnformatted(Text);
         };
         const char* Steps[] = {
-            "Extract: pick a game, search its assets, double-click one to preview it",
+            "Extract: pick a game, search its assets, click one to preview it",
             "Library: open a folder of exports, then click an asset",
         };
         const float Line = ImGui::GetTextLineHeightWithSpacing();
@@ -693,6 +695,29 @@ namespace ShellUi
         ImGui::PopStyleColor();
     }
 
+    // The note on the asset shown, under the view: a header that folds it away (its first line then
+    // beside it), and its box
+    static float NoteBoxHeight() { return ImGui::GetTextLineHeight() * 4.0f + ImGui::GetStyle().FramePadding.y * 2.0f; }
+
+    static void DrawNoteStrip(ShellState& S)
+    {
+        ViewportState& V = S.Viewport;
+        const Item& Sel = S.Catalog.Models[S.Selected];
+        const Notes::Asset Of = Notes::OfFile(Sel.Path, Sel.Kind, Sel.Game, Sel.Name);
+        const std::string Head = std::string(V.ShowNote ? Theme::Icon::ChevronDown : Theme::Icon::ChevronRight) + "  Note###notehead";
+        if (ImGui::SmallButton(Head.c_str()))
+        {
+            V.ShowNote = !V.ShowNote;
+            SettingsManager::SetSetting("viewport_note", V.ShowNote ? "true" : "false");
+        }
+        if (V.ShowNote) Notes::Box(Of, ImVec2(-FLT_MIN, NoteBoxHeight()));
+        else if (const std::string* Note = Notes::Find(Of))
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", Note->substr(0, Note->find('\n')).c_str());
+        }
+    }
+
     void DrawViewportPanel(ShellState& S)
     {
         ViewportState& V = S.Viewport;
@@ -702,7 +727,17 @@ namespace ShellUi
         if (SelKind >= 0) DrawSelectionHeader(S);
         // the sidebar's width, taken from the view's
         const float SideW = SelKind >= 0 && V.ShowDetails ? std::min(ImGui::GetFontSize() * 18.0f, ImGui::GetContentRegionAvail().x * 0.45f) : 0.0f;
-        if (SideW > 0) ImGui::BeginChild("##view", ImVec2(ImGui::GetContentRegionAvail().x - SideW - ImGui::GetStyle().ItemSpacing.x, 0));
+        // an asset shown: its view in a child, the note's strip under it
+        const bool Framed = SelKind >= 0;
+        if (Framed)
+        {
+            const float Width = SideW > 0 ? ImGui::GetContentRegionAvail().x - SideW - ImGui::GetStyle().ItemSpacing.x : 0.0f;
+            const float Strip = ImGui::GetTextLineHeightWithSpacing() + (V.ShowNote ? NoteBoxHeight() + ImGui::GetStyle().ItemSpacing.y : 0.0f);
+            ImGui::BeginGroup();
+            // (the 3D view takes the wheel: it must not scroll its child too)
+            const bool Orbit = SelKind == 0 || SelKind == 4 || SelKind == 3;
+            ImGui::BeginChild("##view", ImVec2(Width, -Strip), 0, Orbit ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0);
+        }
         if (SelKind == 3) DrawAnimControls(S);
 
         if (SelKind == 0 || SelKind == 4 || (SelKind == 3 && V.AnimBindOk)) Draw3DView(S, SelKind);
@@ -724,9 +759,16 @@ namespace ShellUi
         else if (SelKind == 3) {} // anim with no model picked yet (or it failed to load) - the picker
                                    // UI above already covers this; nothing more to show here.
         else DrawEmptyView();
-        if (SideW > 0)
+        if (Framed)
         {
             ImGui::EndChild();
+            // (the strip as wide as the view)
+            if (ImGui::BeginChild("##note", ImVec2(ImGui::GetItemRectSize().x, 0))) DrawNoteStrip(S);
+            ImGui::EndChild();
+            ImGui::EndGroup();
+        }
+        if (SideW > 0)
+        {
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_ChildBg, Theme::Raised);
             if (ImGui::BeginChild("##details", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding))

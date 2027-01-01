@@ -10,6 +10,7 @@
 #include "SettingsManager.h"   // the list or the grid, the anims' rig
 #include "ImGuiTheme.h"        // the fonts and colours
 #include "UiTest.h"            // ui-test's driver
+#include "Notes.h"             // saved as they are typed
 
 #include "imgui.h"
 #include "imgui_internal.h"   // FindWindowByName
@@ -180,7 +181,8 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
     ImGui_ImplWin32_Init(Hwnd);
     ImGui_ImplDX11_Init(Dev.Get(), Ctx.Get());
 
-    LoadGamePanel LoadGame;
+    // ui-grid-shot and ui-record leave the user's session alone, unless GRAYWOLF_SESSION names one
+    LoadGamePanel LoadGame(!Hidden || Session::Named());
     ShellState S(Dev.Get(), Ctx.Get(), ModelsDir, ShotMode);
     if (Record) S.Recorder = std::make_unique<UiRecorder>(*Record, Dev.Get(), Ctx.Get());
 
@@ -253,6 +255,7 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
             else if (RestartToUpdate()) State.Quit = true;
         }
         LoadGame.SyncCamos(S.Camos);
+        Notes::Tick();
         S.LoadGameWorking = S.Recorder && LoadGame.Working();
         S.LoadGameIndicator = LoadGame.ShowedProgress();
 
@@ -296,6 +299,7 @@ bool RunImGuiShell(const std::string& ModelsDir, const GridShotOptions* ShotMode
         AppLog::FrameEnd();
     }
 
+    Notes::Flush();
     S.Catalog.Stop();
     UiAsync::Shutdown();
 
