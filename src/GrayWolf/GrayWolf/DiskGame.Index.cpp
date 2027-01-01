@@ -1054,7 +1054,8 @@ namespace
         const std::string Versions = SideVersions(Game, Shelf);
         const std::string Beside = File + Shelf.Suffix;
         const auto Begin = Clock::now();
-        const auto Told = Reporting();
+        // (not behind the GUI: the reporter there is a preview's or an export's, whose objects end with it)
+        const auto Told = Options.IndexInBackground ? std::shared_ptr<const ZoneIndex::Reporter>() : Reporting();
         const auto Log = Told && Told->Log ? Told->Log : std::function<void(const std::string&)>();
         // one process reads them at a time (its own lock, apart from the build's: For holds that
         // one while it calls this); one that waited finds the side file made
