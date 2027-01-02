@@ -253,5 +253,15 @@ int MeshDecode::SelfTest(std::string& Failures)
               "no budget left: bone 0");
         Check(!ReadVertexWeights({ Rec, sizeof(Rec) }, 4, 1, 0xFFFF, Max, nullptr, W), "vertex weights past the end");
     }
+    // a subdivided surface: the mesh its bone weights cover, not the finer one behind it
+    {
+        XModelSubmesh_t Sub;
+        const auto Is = [&](uint32_t V, uint32_t F, uint32_t T) { return Sub.VertexCount == V && Sub.FaceCount == F && Sub.PackedIndexTableCount == T; };
+        Sub.VertexCount = 1360, Sub.FaceCount = 2136, Sub.PackedIndexTableCount = 34;
+        KeepBaseMesh(Sub, 0, 312, 424, 7);
+        Check(Is(1360, 2136, 34), "no subdivision: whole");
+        KeepBaseMesh(Sub, 1, 312, 424, 7);
+        Check(Is(312, 424, 7), "a subdivided surface: its base mesh");
+    }
     return Failed;
 }

@@ -145,6 +145,12 @@ namespace MeshDecode
         bool SkinnedInBuffer = true;
     };
     SubmeshStreams StreamsOf(const XModelSubmesh_t& Sub, bool Colors);
+
+    // A subdivided surface (Black Ops 6 and later: the surface's u8 0xd) holds its mesh, then the same one subdivided, whose
+    // faces count their vertices from its own first one: the streams' counts cover both, the u16 counts at 2, 4 and 6 and the
+    // bone weights the first alone. The first is kept: read as one mesh, the second's faces join the first's vertices
+    // (Black Ops 6's head_sc_m_colvin: lashes drawn as a black band over the eyes)
+    void KeepBaseMesh(XModelSubmesh_t& Sub, uint8_t Subdivisions, uint16_t Vertices, uint16_t Faces, uint16_t Tables);
     // Whether a reader keeps the vertices' colours: the user's setting (exportvtxcolor), or a map being read on this
     // thread, which keeps those a material's shader reads (Maps::AddModel's Colors)
     bool KeepsColors();

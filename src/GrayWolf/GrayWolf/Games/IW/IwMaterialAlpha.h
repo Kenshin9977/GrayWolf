@@ -16,10 +16,21 @@
 
 namespace IwMaterialAlpha
 {
+    // an eye: its infrared image is the one every eye shares (by name, or by its id when no name is known). Its opacity
+    // slot is the map of its veins, no shape: eyes with and without it have the same technique set (Black Ops 6's
+    // head_sc_m_tanner_eyes and head_sc_f_stokes_eyes); taken for a cutout it removed 81 % of the eye
+    inline bool IsEye(const Materials::Source& M)
+    {
+        for (const auto& I : M.Images)
+            if (I.Path.find("base_eye_infrared") != std::string::npos || I.Path.find("ximage_4ce9ccdb14b08173") != std::string::npos) return true;
+        return false;
+    }
+
     // false when the sort key is unknown (D left as it is)
     inline bool Apply(const Materials::Source& M, const Materials::Source::Image* OpacityMap, Materials::Description& D)
     {
         if (M.SortKey < 0) return false;
+        if (M.SortKey <= 2 && OpacityMap && IsEye(M)) OpacityMap = nullptr;
         if (OpacityMap) D.AlphaMap.Image = { OpacityMap->Path, 0, false };
         if (M.SortKey > 2) D.Alpha = Materials::AlphaMode::Blend;
         else D.Alpha = OpacityMap ? Materials::AlphaMode::Cutout : Materials::AlphaMode::Opaque;

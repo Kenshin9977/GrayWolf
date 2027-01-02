@@ -228,6 +228,7 @@ std::unique_ptr<XModel_t> GameBlackOps7::ReadXModel(const CoDModel_t* Model, con
             Sub.VertexCount = Info.VertexCount;
             Sub.FaceCount = Info.FacesCount;
             Sub.PackedIndexTableCount = Info.PackedIndexTableCount;
+            MeshDecode::KeepBaseMesh(Sub, Info.SubdivCount, Info.VertexCount16, Info.FacesCount16, Info.PackedIndexTableCount16);
             Sub.VertexPtr = Info.Offsets[0];
             Sub.VertexUVsPtr = Info.Offsets[1];
             Sub.VertexSecondUVsPtr = Info.Offsets[8];

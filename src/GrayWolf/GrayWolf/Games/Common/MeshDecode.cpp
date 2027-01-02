@@ -458,6 +458,13 @@ bool KeepsColors()
     return MapsRead > 0 || SettingsManager::GetSetting("exportvtxcolor", "true") == "true";
 }
 
+void KeepBaseMesh(XModelSubmesh_t& Sub, uint8_t Subdivisions, uint16_t Vertices, uint16_t Faces, uint16_t Tables)
+{
+    if (Subdivisions == 0 || Vertices == 0 || Faces == 0 || Tables == 0) return;
+    if (Vertices > Sub.VertexCount || Faces > Sub.FaceCount || Tables > Sub.PackedIndexTableCount) return;
+    Sub.VertexCount = Vertices, Sub.FaceCount = Faces, Sub.PackedIndexTableCount = Tables;
+}
+
 SubmeshStreams StreamsOf(const XModelSubmesh_t& Sub, bool Colors)
 {
     SubmeshStreams S;

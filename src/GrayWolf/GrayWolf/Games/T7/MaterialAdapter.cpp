@@ -86,6 +86,14 @@ namespace
             return;
         }
         const std::string T = TechsetName(M);
+        // the forward-only skins, eyes and hair caps: no shader of theirs drops a texel, depth included. The colour
+        // map's alpha is the tint's mask (skin), read by nothing (eye), or written over what it covers whole (hair_opaque)
+        const std::string Set = T.substr(T.find('/') + 1);
+        if (Set.rfind("skin", 0) == 0 || Set.rfind("eye", 0) == 0 || Set.rfind("hair_opaque", 0) == 0)
+        {
+            D.Alpha = Materials::AlphaMode::Opaque;
+            return;
+        }
         const Materials::Recipe* Row = M.Techset.empty() ? nullptr : Materials::ShadingRecipe("t7", T);
         const bool Decal = Row != nullptr && Row->count("blend") != 0;
         if (Decal && !Row->count("reveal_technique"))

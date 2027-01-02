@@ -617,6 +617,7 @@ static int SelfTest(std::string& Failures)
     Failed += MeshDecode::SelfTest(Failures);
     Failed += IwBlended::SelfTest(Failures);
     Failed += IwLit::SelfTest(Failures);
+    Failed += Materials::AlphaSelfTest(Failures);
     Failed += TreyarchMaterials::WaterSelfTest(Failures);
 
     // the CDN images' consent (ask / on / off, the GUI's question)

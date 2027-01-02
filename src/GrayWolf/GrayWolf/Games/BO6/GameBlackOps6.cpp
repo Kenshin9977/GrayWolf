@@ -58,7 +58,7 @@ namespace
         uint16_t VertexCount0, FaceCount0, TableCount0;
         uint8_t Padding[6];
         uint8_t VertListCount;
-        uint8_t Unk2;
+        uint8_t Subdivisions;
         uint32_t Unk3;
         uint32_t VertexCount;
         uint32_t FaceCount;
@@ -224,6 +224,7 @@ std::unique_ptr<XModel_t> GameBlackOps6::ReadXModel(const CoDModel_t* Model)
             Sub.VertexCount = Info.VertexCount;
             Sub.FaceCount = Info.FaceCount;
             Sub.PackedIndexTableCount = Info.TableCount;
+            MeshDecode::KeepBaseMesh(Sub, Info.Subdivisions, Info.VertexCount0, Info.FaceCount0, Info.TableCount0);
             Sub.VertexPtr = Info.Offsets[0];
             Sub.VertexUVsPtr = Info.Offsets[1];
             Sub.VertexSecondUVsPtr = Info.Offsets[8];

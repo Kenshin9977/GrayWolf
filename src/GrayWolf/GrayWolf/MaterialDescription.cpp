@@ -701,10 +701,14 @@ Role RoleFromName(const std::string& FileName)
 
 bool LooksAlphaTested(const std::string& Name)
 {
-    const std::string S = ExportNaming::Lower(Name);
+    std::string S = ExportNaming::Lower(Name);
     static const char* Words[] = { "hair", "beard", "brow", "lash", "fur", "card", "foliage", "leaf",
                                    "leaves", "grass", "plant", "fern", "ivy", "branch", "decal", "alphatest",
                                    "cloud" };
+    // longer words that hold one of them and say nothing of the alpha (c_gen_eye_brown: its irises were holes)
+    static const char* Others[] = { "brown", "furniture", "furnace", "cardboard" };
+    for (const char* O : Others)
+        for (size_t At = S.find(O); At != std::string::npos; At = S.find(O, At)) S.replace(At, std::string(O).size(), "_");
     for (const char* W : Words)
         if (S.find(W) != std::string::npos) return true;
     return false;

@@ -733,6 +733,7 @@ namespace Materials
     Role RoleFromName(const std::string& FileName);
     // Hair, beard, fur, cards, foliage, decals: names of alpha-tested surfaces.
     bool LooksAlphaTested(const std::string& Name);
+    int AlphaSelfTest(std::string& Failures);   // MaterialAlpha.Tests.cpp
 
     // For games whose materials give each texture a semantic hash: the roles those semantics
     // mean (one semantic may feed two roles, e.g. a specular map's alpha read as gloss). Images

@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <map>
 #include <mutex>
 #include <set>
 #include <unordered_map>
@@ -417,6 +418,14 @@ std::string IwctxReaders::SlotScriptString(uint64_t Slot)
 
 std::string IwctxReaders::HashedName(const char* Type, uint64_t Hash)
 {
+    // the engine's fill-ins for a slot a material leaves empty: known without a name list, or every surface would read
+    // them as its own maps (Black Ops 6's skins full of holes)
+    static const std::map<uint64_t, std::string> FillIns = [] {
+        std::map<uint64_t, std::string> Out;
+        for (const char* Name : { "$white", "$black", "$identitynormalmap", "$identitypackednog" }) Out[AssetHash(Name)] = Name;
+        return Out;
+    }();
+    if (const auto It = FillIns.find(Hash & 0x7FFFFFFFFFFFFFFFull); It != FillIns.end()) return It->second;
     constexpr uint64_t Mask = 0x7FFFFFFFFFFFFFFFull;   // 63-bit name hashes (bit 63: a reference)
     auto& Db = CoDAssets::AssetNameCache.NameDatabase;
     for (const uint64_t Key : { Hash & Mask, Hash & 0xFFFFFFFFFFFFFFFull })

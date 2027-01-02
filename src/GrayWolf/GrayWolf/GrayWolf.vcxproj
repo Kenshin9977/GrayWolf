@@ -274,6 +274,7 @@
     <ClCompile Include="PreviewTextures.cpp" />
     <ClCompile Include="PreviewShadows.cpp" />
     <ClCompile Include="MaterialDescription.cpp" />
+    <ClCompile Include="MaterialAlpha.Tests.cpp" />
     <ClCompile Include="CamoDescription.cpp" />
     <ClCompile Include="PreviewCamo.cpp" />
     <ClCompile Include="PreviewCamoStack.cpp" />
